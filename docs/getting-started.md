@@ -72,12 +72,12 @@ fireparq build \
   --output 's3://my-bucket/v1/{chain}'
 
 # One bucket per network: the dataset is the bucket root
-# (s3://ethereum-mainnet/blocks/..., see single-network buckets)
+# (s3://eth-v1-datasets/blocks/..., see single-network buckets)
 fireparq build \
   --network mainnet \
   --start-block 20000000 \
   --stop-block 20001000 \
-  --output s3://ethereum-mainnet
+  --output s3://eth-v1-datasets
 
 # Stream Antelope blocks
 fireparq build \

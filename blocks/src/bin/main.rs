@@ -3098,7 +3098,7 @@ mod tests {
             "Used exactly as given",
             "`{chain}` expands to the endpoint's chain_name",
             "--output 's3://datasets/v1/{chain}'",
-            "--output s3://ethereum-mainnet",
+            "--output s3://eth-v1-datasets",
         ] {
             assert!(build.contains(snippet), "{snippet}: {build}");
         }
@@ -3157,7 +3157,7 @@ mod tests {
         for snippet in [
             "latest Delta snapshot",
             "never a directory listing",
-            "fireparq validate s3://ethereum-mainnet/blocks",
+            "fireparq validate s3://eth-v1-datasets/blocks",
         ] {
             assert!(validate.contains(snippet), "{snippet}: {validate}");
         }
@@ -4327,7 +4327,7 @@ mod tests {
             "./output",
             "./output/",
             "/data/output",
-            "s3://ethereum-mainnet",
+            "s3://eth-v1-datasets",
             "s3://bucket/v1",
         ] {
             let resolved = resolve_output(&PathBuf::from(base), &ei).unwrap();
@@ -4335,7 +4335,7 @@ mod tests {
             assert_eq!(resolved, PathBuf::from(base), "{base}");
         }
         for (base, expected) in [
-            ("s3://ethereum-mainnet/", "s3://ethereum-mainnet"),
+            ("s3://eth-v1-datasets/", "s3://eth-v1-datasets"),
             ("s3://bucket/v1/", "s3://bucket/v1"),
         ] {
             let resolved = resolve_output(&PathBuf::from(base), &ei).unwrap();

@@ -2171,7 +2171,7 @@ fn test_output_root_default_is_byte_identical_to_output() {
         "/data/output",
         "/data/output/",
         "./out put/mainnet-v1",
-        "s3://ethereum-mainnet",
+        "s3://eth-v1-datasets",
         "s3://bucket/v1",
         "s3://bucket/v1/raw",
     ] {
@@ -2188,8 +2188,8 @@ fn test_output_root_default_is_byte_identical_to_output() {
 #[test]
 fn test_output_root_normalizes_s3_trailing_slashes() {
     for (output, root) in [
-        ("s3://ethereum-mainnet/", "s3://ethereum-mainnet"),
-        ("s3://ethereum-mainnet//", "s3://ethereum-mainnet"),
+        ("s3://eth-v1-datasets/", "s3://eth-v1-datasets"),
+        ("s3://eth-v1-datasets//", "s3://eth-v1-datasets"),
         ("s3://bucket/v1/", "s3://bucket/v1"),
         ("s3://bucket/{chain}/", "s3://bucket/mainnet"),
         ("./output/", "./output/"),

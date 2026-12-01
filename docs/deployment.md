@@ -11,7 +11,7 @@ deployment.
 # blocks. The first run starts at the endpoint's first streamable block or the
 # network's data origin (or pass --start-block); every later run resumes from
 # the output authority.
-OUTPUT=s3://ethereum-mainnet \
+OUTPUT=s3://eth-v1-datasets \
 FLUSH_INTERVAL_SECS=60 \
 FLUSH_BYTES=33554432 \
 FLUSH_MEMORY_BYTES=268435456 \

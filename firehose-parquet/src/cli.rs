@@ -486,7 +486,7 @@ Examples:
 
   # One bucket per network: --output is the dataset root, here the bucket root
   fireparq build --network mainnet \\
-    --output s3://ethereum-mainnet
+    --output s3://eth-v1-datasets
 
   # Several networks in one bucket: {chain} expands to the endpoint's
   # chain_name, here s3://datasets/v1/mainnet (bound at creation)
@@ -758,10 +758,10 @@ Examples:
   fireparq validate ./output/mainnet/blocks
 
   # Validate the blocks table of a dataset at a bucket root
-  fireparq validate s3://ethereum-mainnet/blocks
+  fireparq validate s3://eth-v1-datasets/blocks
 
   # Resolve a shorthand key via S3_BUCKET when no local match exists
-  S3_BUCKET=ethereum-mainnet fireparq validate blocks
+  S3_BUCKET=eth-v1-datasets fireparq validate blocks
 
   # Solana: allow skipped slots
   fireparq validate s3://solana-mainnet-beta/blocks --allow-gaps
@@ -798,7 +798,7 @@ Examples:
   fireparq inspect ./output/mainnet/blocks/date=2026-09-25/part-v1-<...>.parquet
 
   # Inspect a data file of an S3 table
-  fireparq inspect s3://ethereum-mainnet/blocks/date=2026-09-25/part-v1-<...>.parquet
+  fireparq inspect s3://eth-v1-datasets/blocks/date=2026-09-25/part-v1-<...>.parquet
 
   # Resolve a shorthand key via S3_BUCKET when no local match exists
   S3_BUCKET=my-bucket fireparq inspect eth-mainnet/_fireparq/cursor.parquet
