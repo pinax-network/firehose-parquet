@@ -140,6 +140,51 @@ FROM delta_scan('<root>/blocks')
 WHERE date = DATE '2026-09-25';
 ```
 
+## Derived tables
+
+The tables of [`fireparq derive`](derived-tables.md) live in a root of their
+own and are read the same way, through their logs. Their root has no `blocks`
+table, so the frontier rule does not apply to them:
+
+- Each table advances on its own. Its progress is in its own log: the `txn`
+  record `fireparq-derive:head` is the newest block it holds,
+  `fireparq-derive:low` the oldest date derived so far, and
+  `fireparq-derive:first` the first block that date was derived from. While
+  a run is between them, the two tables' heads differ. To read both up to the
+  same block, bound both by the smaller head.
+- Every block from the first block to the head is derived, each once: the
+  low date from its first block, the dates above it whole up to the head's
+  date, and that date up to the head. The dates below the low date are not
+  derived yet, so a count over the whole history is a count over the
+  dates derived so far until the backfill is done.
+- The tables are not append-only: a rebuild at a higher decoder version
+  replaces a date (`dataChange: true` removes), so does a refill (the low
+  date derived again from a lower first block, once the lake holds blocks
+  below the one it was derived from), and the seal of a date that closed
+  rewrites it with the same rows (`dataChange: false`).
+
+```sql
+-- DuckDB: the smaller of the two heads first, then both tables up to it
+SET VARIABLE head = (
+  SELECT min(head) FROM (
+    SELECT max_by(txn.version, filename) AS head
+    FROM read_json('s3://ethereum-mainnet-core/erc20_transfers/_delta_log/*.json', format = 'newline_delimited',
+                   filename = true, columns = {txn: 'STRUCT(appId VARCHAR, version BIGINT)'})
+    WHERE txn.appId = 'fireparq-derive:head'
+    UNION ALL
+    SELECT max_by(txn.version, filename)
+    FROM read_json('s3://ethereum-mainnet-core/native_transfers/_delta_log/*.json', format = 'newline_delimited',
+                   filename = true, columns = {txn: 'STRUCT(appId VARCHAR, version BIGINT)'})
+    WHERE txn.appId = 'fireparq-derive:head'
+  )
+);
+SELECT count(*) FROM delta_scan('s3://ethereum-mainnet-core/native_transfers')
+WHERE date = DATE '2026-11-29' AND block_num <= getvariable('head');
+```
+
+[Derived tables](derived-tables.md#example-queries) has the queries, the
+union view of both tables, their order and their amounts.
+
 ## Engine compatibility
 
 DuckDB and Polars are the supported engines. CI builds real EVM (final and

@@ -21,6 +21,9 @@ fireparq-maintenance = { path = "../maintenance" }
 # `fireparq hypercore-reference` (reference/), likewise: no DataFusion, and no
 # feature the binary does not already enable.
 fireparq-reference = { path = "../reference" }
+# `fireparq derive` (derive/), likewise: no DataFusion, delta-rs's own Arrow and
+# Parquet, and no feature the binary does not already enable.
+fireparq-derive = { path = "../derive" }
 arrow.workspace = true
 prost.workspace = true
 prost-types.workspace = true
@@ -40,6 +43,8 @@ num-bigint = "0.5"
 # (`hypercore::decimal`); its fakes serve the `/info` the reference tests need
 # (`test-support` only adds them; the binary is built without it).
 fireparq-reference = { path = "../reference", features = ["test-support"] }
+# The lakes the derive tests read (`fireparq_derive::testing`), likewise.
+fireparq-derive = { path = "../derive", features = ["test-support"] }
 futures = "0.3"
 parquet = { version = "60", features = ["arrow"] }
 tempfile = "3"

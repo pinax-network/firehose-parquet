@@ -11,7 +11,7 @@ For a failed or reverted transaction, `fireparq` writes:
 | Table | Rows written |
 |---|---|
 | `transactions` | the transaction, with `status` `FAILED` or `REVERTED` |
-| `logs` | none (failed transactions have no receipt logs) |
+| `logs` | none observed: the mapper writes whatever receipt logs Firehose gives, and none has been seen for a failed transaction (Ethereum, Base and BSC samples). That is the data, not a rule `fireparq` enforces: filter on `transactions.status`, as the [derived tables](../derived-tables.md) do |
 | `calls` | every call (`status_failed` / `state_reverted` tell you what happened) |
 | `gas_changes` | every gas change (the gas was consumed and paid for), with `--with-gas-changes` |
 | `balance_changes` | root-call changes with reason `GAS_BUY`, `GAS_REFUND`, `REWARD_TRANSACTION_FEE`, or `INCREASE_MINT` (OP Stack deposits keep their mint when they fail) |
@@ -195,4 +195,4 @@ Three tables hold block and transaction data that is not a column of `blocks` or
 - Fields introduced by a fork are `NULL` in blocks and transactions from before it: `withdrawals_root` (Shanghai), `blob_gas_used` / `excess_blob_gas` and `parent_beacon_root` (Cancun), and `requests_hash` (Prague).
 - The blob columns of `transactions` are `NULL` for non-blob transactions, and `blob_hashes` is an empty list. `transactions.logs_bloom` comes from the receipt and is `NULL` without one.
 - `failure_reason` on `calls` and `system_calls` is `NULL` when the call did not fail; `address_delegates_to` is the EIP-7702 delegation target of the called account.
-- `begin_ordinal` / `end_ordinal` on transactions and calls, and `ordinal` on logs, give the execution order in the block. Ordinals are unique within a block, so `(block_number, ordinal)` orders every log, call and state change of a block. They are not reliable for anything inside a reverted call.
+- `begin_ordinal` / `end_ordinal` on transactions and calls, and `ordinal` on logs, give the execution order in the block. Ordinals are unique within a block, so `(block_number, ordinal)` orders every log, call and state change of a block, with one exception: Firehose block version 3 (on Ethereum, every block up to 22,431,083; older BSC blocks too) records `begin_ordinal = 0` for every root call (`depth = 0`), as `proto/ethereum.proto` documents, so the root calls of a block tie at 0 and sort before everything else. Take the transaction's `begin_ordinal` for such a root call, as the [derived tables](../derived-tables.md) do. Ordinals are not reliable for anything inside a reverted call.

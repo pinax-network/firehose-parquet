@@ -584,7 +584,7 @@ async fn handle(state: Arc<State>, request: Request<Incoming>) -> Option<Respons
         Err(_) => Bytes::new(),
     };
     let latency = state.latency;
-    let delay_ms = if latency.slow_every > 0 && seq % latency.slow_every == 0 {
+    let delay_ms = if latency.slow_every > 0 && seq.is_multiple_of(latency.slow_every) {
         latency.slow_ms
     } else {
         latency.base_ms

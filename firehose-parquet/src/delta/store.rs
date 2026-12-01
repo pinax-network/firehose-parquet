@@ -21,7 +21,10 @@
 //!   again, a bounded number of times, after a transient failure, below
 //!   object_store, while every write still goes out once (#680).
 //!   [`s3_data_client`] is the same client with bounded retries of every
-//!   request, for data files, which are never commits.
+//!   request, for data files, which are never commits. [`s3_read_client`] is
+//!   the one for a table that is only read (`validate`, the source lake of
+//!   `fireparq derive`): object_store's own retries, and unsigned requests
+//!   when no access key is given.
 //!
 //! Without `deltalake-aws` (and its AWS SDK) delta-rs has no log store for
 //! `s3://` URLs; [`DeltaStore::log_store`] registers the default one.
@@ -271,6 +274,21 @@ pub fn s3_data_client(aws: &AwsConfig, bucket: &str) -> Result<Arc<dyn ObjectSto
     ))
 }
 
+/// A read-only client of `bucket` for a Delta log and its data files:
+/// [`s3_log_client`]'s builder (credentials, region, endpoint, timeout) with
+/// object_store's default retries, since nothing it sends is a commit.
+/// Without an access key its requests are unsigned (a public bucket), like
+/// fireparq's other read-only clients, instead of waiting on the AWS provider
+/// chain. `validate` reads a table through it, and `fireparq derive` its
+/// source lake. Never write through it.
+pub fn s3_read_client(aws: &AwsConfig, bucket: &str) -> Result<Arc<dyn ObjectStore>> {
+    let mut builder = s3_builder(aws, bucket)?.with_retry(RetryConfig::default());
+    if aws.aws_access_key_id.is_none() {
+        builder = builder.with_skip_signature(true);
+    }
+    Ok(Arc::new(builder.build()?))
+}
+
 /// [`s3_builder`] with the log client's read retries
 /// ([`read_retry::ReadRetryConnector`]).
 pub(crate) fn s3_log_builder(aws: &AwsConfig, bucket: &str) -> Result<AmazonS3Builder> {
@@ -376,5 +394,30 @@ mod tests {
         let log = s3_log_client(&bound, "reference").unwrap_err().to_string();
         assert_eq!(data, log);
         assert!(data.contains("is bound to bucket `other`"), "{data}");
+    }
+
+    #[test]
+    fn the_read_client_is_unsigned_without_a_key_and_retries_like_object_store() {
+        let endpoint = "https://datasets-rgw.example";
+        let signed = format!("{:?}", s3_read_client(&aws(endpoint), "lake").unwrap());
+        let keyless = AwsConfig {
+            aws_access_key_id: None,
+            aws_secret_access_key: None,
+            ..aws(endpoint)
+        };
+        let unsigned = format!("{:?}", s3_read_client(&keyless, "lake").unwrap());
+        assert!(signed.contains("skip_signature: false"), "{signed}");
+        assert!(unsigned.contains("skip_signature: true"), "{unsigned}");
+        // Nothing it sends is a commit, so object_store's own retries apply,
+        // not the log client's single attempt.
+        let retries = format!("max_retries: {}", RetryConfig::default().max_retries);
+        assert_ne!(retries, "max_retries: 0");
+        for client in [&signed, &unsigned] {
+            assert!(client.contains(&retries), "{client}");
+        }
+        // The endpoint rules are the other clients'.
+        let bound = aws("https://other.s3.us-east-1.amazonaws.com");
+        let read = s3_read_client(&bound, "lake").unwrap_err().to_string();
+        assert!(read.contains("is bound to bucket `other`"), "{read}");
     }
 }

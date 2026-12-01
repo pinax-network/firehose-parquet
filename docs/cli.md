@@ -1,7 +1,7 @@
 # CLI reference
 
 `fireparq build` streams Firehose blocks into the Delta tables. The other
-[subcommands](#subcommands) are `maintenance`, `hypercore-reference`,
+[subcommands](#subcommands) are `maintenance`, `derive`, `hypercore-reference`,
 `validate`, `inspect`, `recovery` and `completions`; DuckDB and Polars read the tables
 ([Reading the tables](reading-tables.md)). The global flags
 `--log-level` (`LOG_LEVEL`, default `info`), `--verbose` (`VERBOSE`) and
@@ -72,6 +72,8 @@ variables instead ([Delta maintenance](delta-maintenance.md)).
 `fireparq hypercore-reference` reads `HLREF_*`, `HL_INFO_URL` and, like
 `build`, `AWS_ENDPOINT_URL_S3` and the AWS credentials, through its flags; an
 empty value is unset for it ([HyperLiquid reference tables](hypercore-reference.md)).
+`fireparq derive core` reads `DERIVE_*`, `AWS_ENDPOINT_URL_S3` and the AWS
+credentials the same way ([Derived tables](derived-tables.md)).
 Since #617:
 
 - `fireparq` loads `.env` from the **current working directory only**. Parent
@@ -354,6 +356,56 @@ DRY_RUN=1 LAKE_ROOT=./output/mainnet LAKE_TABLES=blocks,transactions fireparq ma
 
 [Delta maintenance](delta-maintenance.md) has every setting, the schedule and
 the example CronJobs.
+
+### `derive` — derived tables
+
+Derives tables from the Delta tables of a lake that `build` wrote, never from
+Firehose, into a root of their own, never the lake's. Its one job, `core`,
+derives the EVM core tables `erc20_transfers` and `native_transfers` from an
+EVM lake: the newest blocks first, then history, newest date first, a bounded
+amount per run. It is run on a schedule beside `build`; a run takes no lock,
+and the next run goes on from the tables' own logs.
+
+```
+fireparq derive [OPTIONS] <JOB>
+fireparq derive core [OPTIONS]
+```
+
+Options come after the job. They are `--source` (`DERIVE_SOURCE`, required:
+the lake, only read), `--output` (`DERIVE_OUTPUT`, required: never the source,
+inside it or above it), both `s3://<bucket>[/<prefix>]` or an absolute local
+directory; `--tables` (`DERIVE_TABLES`), `--max-seconds`
+(`DERIVE_MAX_SECONDS`, default 600), `--max-dates` (`DERIVE_MAX_DATES`),
+`--concurrency` (`DERIVE_CONCURRENCY`, default 2), `--file-rows`
+(`DERIVE_FILE_ROWS`, default 4000000), `--adopt-source`
+(`DERIVE_ADOPT_SOURCE`) and the `AWS / S3` flags. The S3 endpoint of both
+roots is `AWS_ENDPOINT_URL_S3` (`https://` only), and `S3_ENDPOINT` or
+`AWS_ENDPOINT_URL` with another value is refused, as are a root with a
+control character, a bucket with a character a URL's host cannot hold or
+named `.` or `..`, an `s3://` prefix with a character other than ASCII
+letters, digits, spaces, `/` and `!$&'()+,-.:;=@_` (its data files and its
+log would be under two keys), and a key, token or region with whitespace or
+a control character (never trimmed).
+`--concurrency` is the dates of a backfill batch derived at once; heads,
+refills (a low date derived again because the lake now starts it lower) and
+seals run one date at a time. `--max-dates` caps the dates a table backfills,
+rebuilds or refills per run. It prints one JSON object per line and exits 0
+when every table reached the source's newest block as the run first saw it
+(or was skipped, or left to a run that is ahead; an exhausted time budget or
+date cap with history to backfill or a refill left included), 1 when a table
+failed, was refused or fell behind, and 2 for a configuration error (one
+`config_error` line; a value that is not a number, a list or a switch at all
+is clap's usage error on stderr instead).
+
+```bash
+DERIVE_SOURCE=s3://ethereum-mainnet DERIVE_OUTPUT=s3://ethereum-mainnet-core fireparq derive core
+fireparq derive core --source /lake/mainnet --output /lake/mainnet-core \
+  --tables erc20_transfers --max-seconds 0
+```
+
+[Derived tables](derived-tables.md) has the tables, their progress and
+versions, the source contract, every setting and line, maintenance on a
+derived root and the example CronJobs.
 
 ### `hypercore-reference` — HyperLiquid reference tables
 

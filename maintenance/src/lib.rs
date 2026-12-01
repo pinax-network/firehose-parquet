@@ -24,7 +24,12 @@
 //!    date is closed once `blocks` holds a later date: `blocks` commits last in
 //!    every fireparq transaction, so every earlier date is complete in every
 //!    table. The compacted files keep fireparq's dataset-level footer metadata
-//!    ([`carried_metadata`]).
+//!    ([`carried_metadata`]). A table whose property
+//!    `fireparq.maintenance.optimize` is `false` ([`OPTIMIZE_PROPERTY`]) is
+//!    never compacted, whatever `OPTIMIZE` and `OPTIMIZE_DATES` say: its own
+//!    writer is the only program that adds or removes its data files (the
+//!    derived tables of `fireparq derive`). Its line says so
+//!    (`optimize_skipped`), and the steps below still run.
 //! 2. VACUUM. Lite (the default) deletes only files that a `remove` tombstone
 //!    older than the retention names, and never a part that fireparq
 //!    published but has not committed yet. Full (`FULL_VACUUM=1`, weekly)
@@ -34,7 +39,11 @@
 //!    top-level `metadata/` directory ([`ICEBERG_METADATA_DIR`]), the Iceberg
 //!    metadata of an Apache XTable sync: delta-rs plans it (a dry run), and
 //!    the job deletes the other planned files itself, without delta-rs's
-//!    `VACUUM START` and `VACUUM END` commits. `VACUUM=0` skips this step
+//!    `VACUUM START` and `VACUUM END` commits. A lite VACUUM whose
+//!    `VACUUM START` or `VACUUM END` commit loses to a concurrent commit (a
+//!    writer that replaced files of the table meanwhile, as `fireparq
+//!    derive` does) is a conflict like a lost compaction race, not a failure:
+//!    the next run vacuums. `VACUUM=0` skips this step
 //!    (#702): a lite VACUUM with a retention below the table's deletes again,
 //!    every run, the files of every tombstone between the two ages, so
 //!    frequent runs leave it to a daily one.
@@ -154,6 +163,17 @@ pub const CARRIED_METADATA_PREFIX: &str = "firehose-parquet.";
 /// The most dates of a table that `OPTIMIZE_CONCURRENT_DATES` compacts at
 /// once.
 pub const MAX_CONCURRENT_DATES: u64 = 64;
+
+/// Table property (`metaData.configuration`): `false` turns OPTIMIZE off for
+/// the table, whatever `OPTIMIZE` and `OPTIMIZE_DATES` say. It is for a table
+/// whose data files only its own writer may add or remove: a derived table of
+/// `fireparq derive`, whose files carry tags, footer keys and Bloom filters
+/// that a compaction would drop. VACUUM, the checkpoint and the log cleanup
+/// still run on such a table.
+pub const OPTIMIZE_PROPERTY: &str = "fireparq.maintenance.optimize";
+
+/// The value of [`OPTIMIZE_PROPERTY`] that turns OPTIMIZE off.
+pub const OPTIMIZE_OFF: &str = "false";
 
 /// Footers read at once while planning a compaction.
 const FOOTER_READS: usize = 16;
@@ -560,6 +580,30 @@ fn table_retention_hours(configuration: &HashMap<String, String>) -> Option<f64>
     Some(number * hours)
 }
 
+/// What a table's [`OPTIMIZE_PROPERTY`] says.
+#[derive(Debug, PartialEq, Eq)]
+enum TableOptimize {
+    /// Absent or `true`: the run's settings decide.
+    On,
+    /// `false`: the table is never compacted.
+    Off,
+    /// Anything else, as it is written. The table is not compacted either:
+    /// whoever set the property meant something by it, and a compaction
+    /// cannot be undone.
+    Unknown(String),
+}
+
+fn table_optimize(configuration: &HashMap<String, String>) -> TableOptimize {
+    let Some(value) = configuration.get(OPTIMIZE_PROPERTY) else {
+        return TableOptimize::On;
+    };
+    match value.trim().to_lowercase().as_str() {
+        "true" => TableOptimize::On,
+        OPTIMIZE_OFF => TableOptimize::Off,
+        _ => TableOptimize::Unknown(value.clone()),
+    }
+}
+
 /// The number of active files per `date` partition.
 fn active_files_per_date(table: &DeltaTable) -> DeltaResult<BTreeMap<String, u64>> {
     let snapshot = table.snapshot()?;
@@ -903,6 +947,107 @@ impl DateJob {
     }
 }
 
+/// Step 2 of [`maintain`]: the VACUUM of `table` as the settings ask for it,
+/// lite unless `FULL_VACUUM=1` and none with `VACUUM=0`. Returns the `vacuum`
+/// field of the table's line and whether a VACUUM ran to its end, which is
+/// what the checkpoint waits for.
+///
+/// A VACUUM that fails is in the report, as a conflict when one of its
+/// commits (delta-rs's `VACUUM START` and `VACUUM END` of a lite VACUUM)
+/// lost to a concurrent commit ([`is_conflict`]): a writer that replaced
+/// files of the table meanwhile makes delta-rs give the VACUUM up, nothing is
+/// wrong with the table, and the next run vacuums.
+async fn vacuum(
+    settings: &Settings,
+    table: &mut DeltaTable,
+    report: &mut Report<'_>,
+) -> (Map<String, Value>, bool) {
+    let table_hours = table
+        .snapshot()
+        .ok()
+        .and_then(|snapshot| table_retention_hours(snapshot.metadata().configuration()));
+    let hours = settings.retention_hours;
+    let mut vacuum = Map::new();
+    let mut vacuumed = false;
+    if settings.vacuum {
+        vacuum.insert(
+            "mode".into(),
+            json!(if settings.full_vacuum { "full" } else { "lite" }),
+        );
+        vacuum.insert("retention_hours".into(), json!(hours));
+        if settings.full_vacuum
+            && table_hours.is_none_or(|table_hours| table_hours < MIN_FULL_VACUUM_HOURS as f64)
+        {
+            report.refused(
+                "vacuum",
+                &format!(
+                    "refusing a full VACUUM: delta.deletedFileRetentionDuration is below \
+                     {MIN_FULL_VACUUM_HOURS} h"
+                ),
+            );
+        } else {
+            // A full VACUUM always enforces the table's retention; a lite one may
+            // go below it (it never deletes an untracked part).
+            let enforce = settings.full_vacuum
+                || hours.is_none()
+                || table_hours.is_some_and(|table_hours| hours.unwrap() as f64 >= table_hours);
+            let mut builder = table
+                .clone()
+                .vacuum()
+                // A full VACUUM only plans here: the job deletes the planned
+                // files itself, keeping the Iceberg metadata (`delete_planned`).
+                .with_dry_run(settings.dry_run || settings.full_vacuum)
+                .with_enforce_retention_duration(enforce)
+                .with_mode(if settings.full_vacuum {
+                    VacuumMode::Full
+                } else {
+                    VacuumMode::Lite
+                })
+                .with_commit_properties(no_post_commit_hooks());
+            if let Some(hours) = hours {
+                builder = builder.with_retention_period(chrono::Duration::hours(
+                    i64::try_from(hours).unwrap_or(i64::MAX / 3_600_000),
+                ));
+            }
+            let deleted = match builder.await {
+                Ok((after, metrics)) if settings.full_vacuum => {
+                    *table = after;
+                    delete_planned(table, &metrics.files_deleted, settings.dry_run)
+                        .await
+                        .map(|(deleted, kept)| {
+                            vacuum.insert("iceberg_metadata_kept".into(), json!(kept));
+                            deleted
+                        })
+                }
+                Ok((after, metrics)) => {
+                    *table = after;
+                    Ok(metrics.files_deleted.len())
+                }
+                Err(error) => Err(error),
+            };
+            match deleted {
+                Ok(deleted) => {
+                    vacuum.insert("files_deleted".into(), json!(deleted));
+                    vacuumed = true;
+                }
+                Err(error) => {
+                    report.failed("vacuum", &error);
+                    // The VACUUM may have committed its `VACUUM START` before
+                    // it failed, and its handle is the one it read: reloaded,
+                    // `version_after` is never behind a commit of the job's
+                    // own. A reload that fails leaves the handle as it was;
+                    // the failure is in the report already.
+                    let _ = table.update_state().await;
+                }
+            }
+        }
+    } else {
+        // VACUUM=0: nothing is planned, deleted or committed.
+        vacuum.insert("mode".into(), json!("off"));
+    }
+    (vacuum, vacuumed)
+}
+
 /// One table. Never fails: every error is in the report.
 async fn maintain(
     settings: &Settings,
@@ -932,8 +1077,36 @@ async fn maintain(
         }
     };
     report.set("version_before", json!(table.version()));
+    // A table that turns OPTIMIZE off is never planned, whatever the settings
+    // say, and its line says why nothing was compacted.
+    let optimize = match table.snapshot() {
+        Ok(snapshot) => table_optimize(snapshot.metadata().configuration()),
+        Err(error) => {
+            report.failed("open", &error);
+            return Outcome::Maintained(report.finish(started));
+        }
+    };
+    match &optimize {
+        TableOptimize::On => {}
+        TableOptimize::Off => report.set(
+            "optimize_skipped",
+            json!(format!(
+                "the table property {OPTIMIZE_PROPERTY} is {OPTIMIZE_OFF}: only the table's own \
+                 writer adds or removes its data files"
+            )),
+        ),
+        TableOptimize::Unknown(value) => {
+            let reason = format!(
+                "the table property {OPTIMIZE_PROPERTY} is `{value}`, neither true nor \
+                 {OPTIMIZE_OFF}: the table is not compacted. Set it to {OPTIMIZE_OFF} (never \
+                 compact) or to true"
+            );
+            report.set("optimize_skipped", json!(reason));
+            report.refused("optimize", &reason);
+        }
+    }
     // OPTIMIZE=0 plans no date, so step 1 below does nothing.
-    let files = if settings.optimize {
+    let files = if settings.optimize && optimize == TableOptimize::On {
         match active_files_per_date(&table) {
             Ok(files) => files,
             Err(error) => {
@@ -1014,81 +1187,7 @@ async fn maintain(
 
     // 2. VACUUM, lite unless FULL_VACUUM=1 (weekly, >= 168 h enforced), and
     // none with VACUUM=0 (#702).
-    let table_hours = table
-        .snapshot()
-        .ok()
-        .and_then(|snapshot| table_retention_hours(snapshot.metadata().configuration()));
-    let hours = settings.retention_hours;
-    let mut vacuum = Map::new();
-    let mut vacuumed = false;
-    if settings.vacuum {
-        vacuum.insert(
-            "mode".into(),
-            json!(if settings.full_vacuum { "full" } else { "lite" }),
-        );
-        vacuum.insert("retention_hours".into(), json!(hours));
-        if settings.full_vacuum
-            && table_hours.is_none_or(|table_hours| table_hours < MIN_FULL_VACUUM_HOURS as f64)
-        {
-            report.refused(
-                "vacuum",
-                &format!(
-                    "refusing a full VACUUM: delta.deletedFileRetentionDuration is below \
-                     {MIN_FULL_VACUUM_HOURS} h"
-                ),
-            );
-        } else {
-            // A full VACUUM always enforces the table's retention; a lite one may
-            // go below it (it never deletes an untracked part).
-            let enforce = settings.full_vacuum
-                || hours.is_none()
-                || table_hours.is_some_and(|table_hours| hours.unwrap() as f64 >= table_hours);
-            let mut builder = table
-                .clone()
-                .vacuum()
-                // A full VACUUM only plans here: the job deletes the planned
-                // files itself, keeping the Iceberg metadata (`delete_planned`).
-                .with_dry_run(settings.dry_run || settings.full_vacuum)
-                .with_enforce_retention_duration(enforce)
-                .with_mode(if settings.full_vacuum {
-                    VacuumMode::Full
-                } else {
-                    VacuumMode::Lite
-                })
-                .with_commit_properties(no_post_commit_hooks());
-            if let Some(hours) = hours {
-                builder = builder.with_retention_period(chrono::Duration::hours(
-                    i64::try_from(hours).unwrap_or(i64::MAX / 3_600_000),
-                ));
-            }
-            let deleted = match builder.await {
-                Ok((after, metrics)) if settings.full_vacuum => {
-                    table = after;
-                    delete_planned(&table, &metrics.files_deleted, settings.dry_run)
-                        .await
-                        .map(|(deleted, kept)| {
-                            vacuum.insert("iceberg_metadata_kept".into(), json!(kept));
-                            deleted
-                        })
-                }
-                Ok((after, metrics)) => {
-                    table = after;
-                    Ok(metrics.files_deleted.len())
-                }
-                Err(error) => Err(error),
-            };
-            match deleted {
-                Ok(deleted) => {
-                    vacuum.insert("files_deleted".into(), json!(deleted));
-                    vacuumed = true;
-                }
-                Err(error) => report.failed("vacuum", &error),
-            }
-        }
-    } else {
-        // VACUUM=0: nothing is planned, deleted or committed.
-        vacuum.insert("mode".into(), json!("off"));
-    }
+    let (vacuum, vacuumed) = vacuum(settings, &mut table, &mut report).await;
     report.set("vacuum", Value::Object(vacuum));
 
     // 3. Checkpoint, only after a successful VACUUM (design §4.1), or with
@@ -1359,6 +1458,194 @@ mod tests {
         for refused in ["0", "65", "-1", "many", "1.5"] {
             let error = concurrent(Some(refused)).unwrap_err();
             assert!(error.0.contains("OPTIMIZE_CONCURRENT_DATES"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_table_turns_optimize_off_with_its_own_property() {
+        let said = |value: Option<&str>| {
+            let configuration: HashMap<String, String> = value
+                .map(|value| (OPTIMIZE_PROPERTY.to_string(), value.to_string()))
+                .into_iter()
+                .collect();
+            table_optimize(&configuration)
+        };
+        assert_eq!(said(None), TableOptimize::On);
+        assert_eq!(said(Some("true")), TableOptimize::On);
+        assert_eq!(said(Some("false")), TableOptimize::Off);
+        // As Delta reads its own boolean properties: any case, and trimmed.
+        assert_eq!(said(Some(" False ")), TableOptimize::Off);
+        assert_eq!(said(Some("TRUE")), TableOptimize::On);
+        // Anything else is not a reason to compact.
+        for unknown in ["", "0", "no", "off", "never"] {
+            assert_eq!(
+                said(Some(unknown)),
+                TableOptimize::Unknown(unknown.to_string()),
+                "{unknown:?}"
+            );
+        }
+        // Another table's property says nothing of this one.
+        let other = HashMap::from([("delta.appendOnly".to_string(), "false".to_string())]);
+        assert_eq!(table_optimize(&other), TableOptimize::On);
+    }
+
+    mod vacuum_conflicts {
+        //! A lite VACUUM beside a writer that replaces files (`fireparq
+        //! derive`): delta-rs gives the VACUUM up when one of its two commits
+        //! finds a file of its snapshot removed with a data change, which is
+        //! a conflict and never a failed table.
+
+        use std::time::Duration;
+
+        use deltalake_core::kernel::transaction::CommitBuilder;
+        use deltalake_core::kernel::{Action, Add, DataType, StructField};
+        use deltalake_core::protocol::{DeltaOperation, SaveMode};
+        use object_store::ObjectStoreExt as _;
+
+        use super::*;
+
+        const TABLE: &str = "erc20_transfers";
+
+        fn settings(root: &Path) -> Settings {
+            let env = BTreeMap::from([
+                ("LAKE_ROOT", root.display().to_string()),
+                ("LAKE_TABLES", TABLE.to_string()),
+                // Every tombstone has expired: only a lite VACUUM may go
+                // below the table's retention.
+                ("VACUUM_RETENTION_HOURS", "0".to_string()),
+            ]);
+            let lookup = |name: &str| env.get(name).cloned();
+            Settings::from_env(&lookup).unwrap()
+        }
+
+        fn report(settings: &Settings) -> Report<'_> {
+            Report {
+                settings,
+                name: TABLE,
+                fields: Map::new(),
+                compacted: Vec::new(),
+                conflicts: Vec::new(),
+                errors: Vec::new(),
+            }
+        }
+
+        /// One commit of a writer on top of `table`: the files `removed`
+        /// taken out with a data change, as a replace of a date does, and the
+        /// files `added` written and added.
+        async fn commit(table: &mut DeltaTable, removed: &[&str], added: &[&str]) {
+            let snapshot = table.snapshot().unwrap();
+            let mut actions = Vec::new();
+            for file in snapshot.log_data().iter() {
+                if removed.contains(&file.path().as_ref()) {
+                    actions.push(Action::Remove(file.remove_action(true)));
+                }
+            }
+            assert_eq!(actions.len(), removed.len(), "every removed file is active");
+            for path in added {
+                table
+                    .object_store()
+                    .put(&ObjectPath::from(*path), b"rows".to_vec().into())
+                    .await
+                    .unwrap();
+                actions.push(Action::Add(Add {
+                    path: (*path).to_string(),
+                    size: 4,
+                    data_change: true,
+                    ..Default::default()
+                }));
+            }
+            let operation = DeltaOperation::Write {
+                mode: SaveMode::Append,
+                partition_by: None,
+                predicate: None,
+            };
+            CommitBuilder::from(no_post_commit_hooks())
+                .with_actions(actions)
+                .build(Some(snapshot), table.log_store(), operation)
+                .await
+                .unwrap();
+            table.load().await.unwrap();
+        }
+
+        /// A table with the files `a` and `b`, of which `a` was then
+        /// replaced by `c`: one tombstone for a VACUUM to act on.
+        async fn replaced_once(lake: &Lake) -> DeltaTable {
+            let mut table = DeltaTable::new(lake.log_store(TABLE).unwrap())
+                .create()
+                .with_columns([StructField::new("block_num", DataType::LONG, false)])
+                .await
+                .unwrap();
+            commit(&mut table, &[], &["a.parquet", "b.parquet"]).await;
+            commit(&mut table, &["a.parquet"], &["c.parquet"]).await;
+            // A tombstone expires when it is older than the retention, by at
+            // least a millisecond.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            table
+        }
+
+        fn on_disk(root: &Path, file: &str) -> bool {
+            root.join(TABLE).join(file).exists()
+        }
+
+        #[tokio::test]
+        async fn a_vacuum_that_loses_to_a_replace_is_a_conflict_and_the_next_run_vacuums() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let lake = Lake::local(root).unwrap();
+            let mut writer = replaced_once(&lake).await;
+            let settings = settings(root);
+
+            // The job opens the table, and before its VACUUM commits a
+            // writer replaces another file.
+            let mut job = lake.open(TABLE).await.unwrap();
+            commit(&mut writer, &["b.parquet"], &["d.parquet"]).await;
+            let mut found = report(&settings);
+            let (line, vacuumed) = vacuum(&settings, &mut job, &mut found).await;
+            assert!(!vacuumed, "the checkpoint waits for a VACUUM that ran");
+            assert_eq!(found.errors, Vec::<String>::new(), "no failed table");
+            assert_eq!(found.conflicts.len(), 1, "{:?}", found.conflicts);
+            assert!(
+                found.conflicts[0].starts_with("vacuum: "),
+                "{:?}",
+                found.conflicts
+            );
+            assert_eq!(line.get("files_deleted"), None, "{line:?}");
+            assert!(on_disk(root, "a.parquet"), "nothing was deleted");
+            // The job's handle, which `version_after` reports, is the table
+            // as the VACUUM left it: the writer's commit included, never
+            // behind a commit of the job's own.
+            assert_eq!(job.version(), writer.version());
+
+            // The next run reads the table as it is now and vacuums both
+            // replaced files.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let mut job = lake.open(TABLE).await.unwrap();
+            let mut found = report(&settings);
+            let (line, vacuumed) = vacuum(&settings, &mut job, &mut found).await;
+            assert!(vacuumed, "{:?} {:?}", found.conflicts, found.errors);
+            assert_eq!(line["files_deleted"], 2, "{line:?}");
+            assert!(found.conflicts.is_empty() && found.errors.is_empty());
+            assert!(!on_disk(root, "a.parquet") && !on_disk(root, "b.parquet"));
+            assert!(on_disk(root, "c.parquet") && on_disk(root, "d.parquet"));
+        }
+
+        #[tokio::test]
+        async fn a_vacuum_commits_on_top_of_an_append() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let lake = Lake::local(root).unwrap();
+            let mut writer = replaced_once(&lake).await;
+            let settings = settings(root);
+
+            // An append removes nothing the VACUUM read: no conflict.
+            let mut job = lake.open(TABLE).await.unwrap();
+            commit(&mut writer, &[], &["d.parquet"]).await;
+            let mut found = report(&settings);
+            let (line, vacuumed) = vacuum(&settings, &mut job, &mut found).await;
+            assert!(vacuumed, "{:?} {:?}", found.conflicts, found.errors);
+            assert_eq!(line["files_deleted"], 1, "{line:?}");
+            assert!(!on_disk(root, "a.parquet"));
+            assert!(on_disk(root, "d.parquet"));
         }
     }
 

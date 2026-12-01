@@ -10,7 +10,8 @@ bucket. Ingestion is crash-safe: every flush commits all tables in one
 protected transaction, and a restart finishes an interrupted one exactly once
 before it streams again. DuckDB (`delta_scan`) and Polars (`scan_delta`) read
 the tables directly, and `fireparq maintenance`, the same binary, compacts,
-vacuums and checkpoints them beside the writer.
+vacuums and checkpoints them beside the writer. `fireparq derive` derives
+ERC-20 and native transfers from an EVM lake into a root of their own.
 
 ## Supported chains
 
@@ -43,6 +44,7 @@ tables.
 - **Finalized output by default**; non-final streams write an append-only event history with a documented live view ([non-final streams](docs/non-final-streams.md)).
 - **Failed transactions modeled explicitly** on every chain that has them ([failed transaction filtering](docs/chains/failed-transactions.md)).
 - **Adaptive flushing**: an interval at the chain head, full-size files while catching up ([flush interval and catch-up](docs/cli.md#flush-interval-and-catch-up)).
+- **Derived tables**: `erc20_transfers` and `native_transfers` derived from an EVM lake's Delta tables by a scheduled job, with their progress in their own logs ([derived tables](docs/derived-tables.md)).
 - **Operations**: Prometheus metrics with `/health` and `/ready` ([metrics](docs/metrics.md)), and the maintenance job with example CronJobs ([Delta maintenance](docs/delta-maintenance.md)).
 
 The [full feature list](docs/features.md) links each feature to its page.
@@ -137,7 +139,9 @@ fireparq build --network mainnet
 [Recommended deployment](docs/deployment.md) has the settings, memory sizing,
 alerts and Kubernetes notes, and
 [`deploy/examples/delta-maintenance-cronjob.yaml`](deploy/examples/delta-maintenance-cronjob.yaml)
-the maintenance CronJobs.
+the maintenance CronJobs, and
+[`deploy/examples/derive-cronjob.yaml`](deploy/examples/derive-cronjob.yaml)
+the derived tables' CronJobs.
 
 ## Documentation
 
@@ -145,12 +149,13 @@ the maintenance CronJobs.
 |---|---|---|
 | Using fireparq | [Getting started](docs/getting-started.md) | Install, `build` examples, Docker |
 | | [Authentication](docs/authentication.md) | Provider-scoped Firehose credentials and explicit selectors |
-| | [CLI reference](docs/cli.md) | Flags, network aliases, environment variables, flush sizing, the `inspect`, `validate`, `recovery`, `maintenance`, `hypercore-reference` and `completions` subcommands |
+| | [CLI reference](docs/cli.md) | Flags, network aliases, environment variables, flush sizing, the `inspect`, `validate`, `recovery`, `maintenance`, `derive`, `hypercore-reference` and `completions` subcommands |
 | | [Non-final streams and reorgs](docs/non-final-streams.md) | `--final-blocks-only=false`, `fork_step`, `stream_ordinal`, the canonical live view |
 | | [Features](docs/features.md) | The full feature list |
 | Output and schemas | [Output layout](docs/output-layout.md) | Dataset root and `{chain}`, directory tree, single-network buckets, identity columns, encodings, file metadata |
 | | [Reading the tables](docs/reading-tables.md) | DuckDB and Polars reads, the frontier rule, engine compatibility |
-| | [Schema reference](docs/schemas/README.md) | Every table, column, Delta type and nullability (generated) |
+| | [Schema reference](docs/schemas/README.md) | Every table, column, Delta type and nullability (generated), the derived tables' included |
+| | [Derived tables](docs/derived-tables.md) | `fireparq derive core`: `erc20_transfers` and `native_transfers` from an EVM lake, coverage, progress and decoder versions, the source contract, maintenance, CronJobs, example queries |
 | | [Partition vocabulary](docs/partition-vocabulary.md) | The `date=YYYY-MM-DD` key, and the layouts and commands it replaced |
 | Chain-specific notes | [Chain notes](docs/chains/README.md) | Index of the chain pages |
 | | [Failed transaction filtering](docs/chains/failed-transactions.md) | Flags, failure conditions and outcome columns per chain |

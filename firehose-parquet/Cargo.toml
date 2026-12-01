@@ -8,6 +8,11 @@ description = "Core library for converting Firehose gRPC streams to Apache Parqu
 name = "generate-networks"
 path = "../scripts/generate_networks.rs"
 
+[features]
+# The fakes of `job` (`FakeClock`, `MemoryLog`) for the tests of the job
+# crates; no behaviour change.
+test-support = []
+
 [dependencies]
 async-trait = "0.1"
 firehose-protos = { path = "../firehose-protos" }

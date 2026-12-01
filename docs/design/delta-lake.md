@@ -1008,6 +1008,21 @@ additions ([Delta maintenance](../delta-maintenance.md) lists every setting):
   "No files in log segment", or no local table directory) is skipped with a
   `skipped` line, not failed (#680); a table that exists but cannot be read
   still fails;
+- a table whose property `fireparq.maintenance.optimize` is `false` is never
+  planned for OPTIMIZE, whatever `OPTIMIZE` and `OPTIMIZE_DATES` say, and its
+  `table` line says so (`optimize_skipped`); VACUUM, the checkpoint and the
+  log cleanup still run. It is how a table whose files only its own writer may
+  add or remove opts out: the derived tables of `fireparq derive` (#745),
+  whose add tags, footer keys and Bloom filters a compaction would drop, and
+  whose root has no `blocks` table, so its maintenance runs with
+  `OPTIMIZE=0` ([Derived tables](../derived-tables.md)), and with a daily
+  lite VACUUM at `VACUUM_RETENTION_HOURS=144`, the tables' 7 days less the
+  daily interval, since derive writes its own checkpoints between the runs
+  ([Tables of another writer](../delta-maintenance.md#tables-of-another-writer));
+- a lite VACUUM whose `VACUUM START` or `VACUUM END` commit loses to a
+  concurrent commit is a conflict like a lost compaction race, not an error
+  (a derive replace with `dataChange: true` landing inside a VACUUM makes
+  delta-rs fail it with `ConcurrentDeleteRead`): the next run vacuums;
 - the file counts per date come from the active files of one snapshot per
   table;
 - `deltalake-core` is pinned (`=1.0.0`) in `maintenance/Cargo.toml` (the
