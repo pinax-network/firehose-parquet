@@ -82,6 +82,23 @@ empty when the release is cut.
 - `fireparq maintenance`: after a VACUUM that failed or lost a race (one of
   its commits beside a writer that replaced files), a table's `version_after`
   is the table read again, never behind the job's own `VACUUM START`.
+- **A maintenance run no longer compacts a day from a stale plan (follow-up
+  to #717).** A run plans every day of a table from the table it opened, and
+  starts each later day from the table as reloaded after its own commits. In
+  v1.8.0 a day that another run compacted in between was compacted again from
+  the old plan: delta-rs accepts a `remove` of a file that is no longer
+  active, and the commits read after a lost race start at the reloaded table,
+  so the day's rows were in the table twice. This needs two overlapping runs
+  that each have several days to compact, one of which commits a day and then
+  starts a day the other compacted meanwhile.
+  - A compaction now first checks that the table it starts from holds every
+    file of its plan. A missing file is a conflict, reported as before
+    (`conflict: true` on its `date_error` line, the table's `conflicts`, exit
+    status 0), with nothing written.
+  - Overlapping runs are safe once **every** job that compacts a lake runs
+    this fix (docs/delta-maintenance.md, "Overlapping runs"). Until then keep
+    compaction runs of one lake from overlapping. To check a lake, use the
+    queries of [v1.8.0's notes](v1.8.0.md#fixes).
 
 ## Performance
 
