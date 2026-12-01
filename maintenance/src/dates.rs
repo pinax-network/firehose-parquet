@@ -8,12 +8,15 @@
 //!   work would be wasted, which is why a table's dates are spread over the
 //!   tasks of one run rather than over two jobs.
 //! - Each date is one task on the runtime's threads, with a clone of the table
-//!   as it was when the date started, and is one commit. Only that task
-//!   removes the date's files, so they are all in that snapshot, and its
-//!   commit is checked against every commit since, as with one date at a
-//!   time. A file belongs to one date, so the commits of two dates never touch
-//!   the same file: one that loses the version race commits again on top of
-//!   the other, and one still losing after
+//!   as it was when the date started, and is one commit. In this run only
+//!   that task removes the date's files, but its plan is of the table the run
+//!   opened, and another run, or a job that rewrites dates, may have removed
+//!   them before the reload the date starts from: the compaction first checks
+//!   that this table holds every file of the plan, and a missing one is a
+//!   conflict. Its commit is then checked against every commit since, as with
+//!   one date at a time. A file belongs to one date, so the commits of two
+//!   dates never touch the same file: one that loses the version race commits
+//!   again on top of the other, and one still losing after
 //!   [`COMMIT_ATTEMPTS`](crate::compact::COMMIT_ATTEMPTS) is a conflict, left
 //!   to the next run. A failed date stops no other. Each running date keeps
 //!   its snapshot's file list in memory (about 40 MB per 100,000 files).

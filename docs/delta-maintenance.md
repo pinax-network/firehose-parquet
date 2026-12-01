@@ -183,11 +183,14 @@ time.
   on top of the writer's; a day that still loses, or fails, is reported
   (`date_error`, and in the table's `conflicts` or `errors`) and left to the
   next run, and the other days go on.
-- A day compacts and commits from the table as it was when the day started,
-  which holds all of its files: nothing else removes them. The table is
-  reloaded after each commit, and again if a day commits while it loads; a
-  new day starts only from a table reloaded after every commit so far. Days
-  that finish during a reload are reported at once.
+- A day compacts and commits from the table as it was when the day started.
+  Its plan is older, of the table the run opened: a day whose planned files
+  that table no longer holds, because another run compacted it meanwhile, is
+  a conflict, and nothing is written for it
+  ([Overlapping runs](#overlapping-runs)). The table is reloaded after each
+  commit, and again if a day commits while it loads; a new day starts only
+  from a table reloaded after every commit so far. Days that finish during a
+  reload are reported at once.
 - A repair takes one of the `OPTIMIZE_REPAIR_DATES` turns when it starts and
   gives it back if it fails, so no more repairs run or commit than that.
   Another day to repair waits for the turn meanwhile, so the same days are
@@ -220,13 +223,24 @@ of tables (#717):
   its response), and the day is committed. Otherwise (the writer's appends,
   another day's compaction) the commit is tried again on top of them, up to 16
   attempts in all.
+- A run plans every day of a table from the table it opened, and starts each
+  later day from the table as reloaded after its own commits. A day that
+  another run compacted in between, or that another job rewrote, is already in
+  that table, so no commit after it names the day's files. A compaction
+  therefore first checks that the table it starts from still holds every file
+  of its plan. A missing file is the same conflict, before anything is
+  written. v1.8.0 has no such check: of two overlapping runs that each had
+  several days to compact, one that committed a day and then started a day
+  the other had compacted meanwhile committed that day again, and its rows
+  were in the table twice.
 - delta-rs's own conflict checker ignores `remove` actions with
   `dataChange: false`, which every OPTIMIZE writes. Up to v1.7.0 the job
   relied on that checker, so two runs that compacted the same day both
   committed and duplicated the day's rows. A lake is safe only once **every**
-  job that compacts it runs a version with this fix: when an older job loses
-  the race to a newer one, it still commits the day again. Retire or upgrade
-  the old jobs before letting runs overlap.
+  job that compacts it runs a version with both fixes: a job up to v1.7.0 that
+  loses the race to a newer one still commits the day again, and so does a
+  v1.8.0 job whose plan of the day is stale. Retire or upgrade the old jobs
+  before letting runs overlap.
 
 ## Running the job
 
