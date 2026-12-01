@@ -49,6 +49,14 @@ fn rules_chain() -> ProtoChain {
 const RULES_FIRST: u64 = 1_000;
 const RULES_LAST: u64 = 1_011;
 
+/// The hashes of the two retained mainnet blocks, `0x` and the
+/// `identity.block_id` of their fixtures' `metadata.json`: what the lake's
+/// `block_id` holds and every derived row of the block copies.
+const MAINNET_26049575_ID: &str =
+    "0x75711ef3918c8a730afb8bdeea4e29643637709de2fdaa7d38b5ed5b20d78749";
+const MAINNET_26000004_ID: &str =
+    "0xe50fb9eabec550c5fcc558314a67421d05ad5bcc838bc064c015bc6893947735";
+
 /// Asserts what every successful run here leaves: exit 0, nothing but JSON
 /// lines, no refusal, conflict, failed date or inconsistency, and both tables
 /// `ok`.
@@ -94,10 +102,11 @@ fn assert_date_counts(run: &Run, counts: impl Fn(&str, u64, u64) -> Counts) {
 
 /// One retained mainnet block through `build` and `derive`, compared row for
 /// row and column for column with the oracle; returns the derived rows of
-/// both tables.
-async fn mainnet(payload: Vec<u8>, erc20: usize, native: usize) -> [Rows; 2] {
+/// both tables. Every row's `block_id` is `id`, the block's hash.
+async fn mainnet(payload: Vec<u8>, id: &str, erc20: usize, native: usize) -> [Rows; 2] {
     let dir = Scratch::new();
     let block = chain::decode(&payload);
+    assert_eq!(common::derive::oracle::hex(&block.hash), id);
     let oracle = Oracle::new(std::slice::from_ref(&block));
     let run = build_and_derive(&dir, &[payload], &Build::of_chain("mainnet")).await;
     let date = oracle.date_of(block.number);
@@ -119,6 +128,7 @@ async fn mainnet(payload: Vec<u8>, erc20: usize, native: usize) -> [Rows; 2] {
         assert_eq!(read.dates(), std::slice::from_ref(&date), "{table}");
         let rows = read.rows().await;
         assert_rows(&rows, &oracle.rows(table), table);
+        assert_eq!(rows.column("block_id"), vec![json!(id); count], "{table}");
         assert_eq!(read.records_of(&date), count as u64, "{table}");
         assert_eq!(run.steps(table), [("start".to_owned(), date.clone())]);
         derived.push(rows);
@@ -130,13 +140,14 @@ async fn mainnet(payload: Vec<u8>, erc20: usize, native: usize) -> [Rows; 2] {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mainnet_block_26049575_derives_what_the_oracle_derives() {
-    let [erc20, native] = mainnet(chain::mainnet_26049575(), 190, 115).await;
+    let [erc20, native] = mainnet(chain::mainnet_26049575(), MAINNET_26049575_ID, 190, 115).await;
     // #720's pinned values: transaction 0's USDT transfer of 399,700,000,
     // and call 1 of transaction 2, 267,080,795,608,303 wei.
     assert_eq!(
         erc20.object(0),
         json!({
             "block_num": 26_049_575,
+            "block_id": MAINNET_26049575_ID,
             "timestamp": 1_790_280_203_000_000_i64,
             "tx_hash": "0xeb47dfba77175bff19d6a2a75f0970702400a637f83d6beece8f8e1dc7d09973",
             "tx_index": 0,
@@ -156,6 +167,7 @@ async fn mainnet_block_26049575_derives_what_the_oracle_derives() {
         native.object(0),
         json!({
             "block_num": 26_049_575,
+            "block_id": MAINNET_26049575_ID,
             "timestamp": 1_790_280_203_000_000_i64,
             "tx_hash": "0x91e6da17017b0896e5c546aceb2e46e0014fa30f2f3d7e15778650a5b9ff58b1",
             "tx_index": 2,
@@ -175,13 +187,14 @@ async fn mainnet_block_26049575_derives_what_the_oracle_derives() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mainnet_block_26000004_derives_what_the_oracle_derives() {
-    let [erc20, native] = mainnet(chain::mainnet_26000004(), 1_909, 801).await;
+    let [erc20, native] = mainnet(chain::mainnet_26000004(), MAINNET_26000004_ID, 1_909, 801).await;
     // #720's pinned values: transaction 11's CRV transfer, and call 7 of
     // transaction 0, 0.0891 ether one level down.
     assert_eq!(
         erc20.object(0),
         json!({
             "block_num": 26_000_004,
+            "block_id": MAINNET_26000004_ID,
             "timestamp": 1_789_681_811_000_000_i64,
             "tx_hash": "0x88c5c964666e22d6ad90880ae21e924a85561a62686dd9e9255e4c4ad5c205f9",
             "tx_index": 11,
@@ -201,6 +214,7 @@ async fn mainnet_block_26000004_derives_what_the_oracle_derives() {
         native.object(0),
         json!({
             "block_num": 26_000_004,
+            "block_id": MAINNET_26000004_ID,
             "timestamp": 1_789_681_811_000_000_i64,
             "tx_hash": "0x270d3d0922f351e5f1c5307243c54916c4ebcfb2a3d205f64a4bec80dbcaaf37",
             "tx_index": 0,
@@ -310,6 +324,7 @@ fn catalogue_transfer(
     let log = &trace(block, tx::CATALOGUE).receipt.as_ref().unwrap().logs[position as usize];
     json!({
         "block_num": b,
+        "block_id": chain::block_hash(b),
         "timestamp": chain.seconds_of(b) * 1_000_000,
         "tx_hash": chain::tx_hash(b, tx::CATALOGUE),
         "tx_index": tx::CATALOGUE,
@@ -339,6 +354,7 @@ fn call_row(
     let call = &trace(block, index).calls[call_index as usize - 1];
     let mut row = json!({
         "block_num": b,
+        "block_id": chain::block_hash(b),
         "timestamp": chain.seconds_of(b) * 1_000_000,
         "tx_hash": chain::tx_hash(b, index),
         "tx_index": index,
@@ -668,6 +684,28 @@ async fn rules(how: Build) -> (Scratch, Run) {
         (&raw_root["depth"], &raw_root["begin_ordinal"]),
         (&json!(0), &json!(0))
     );
+
+    // Every derived row's `block_id` is its own source row's, as the lake
+    // holds it, and the hash of its block.
+    for (derived, source, key) in [
+        (&erc20, &logs, &["block_num", "block_index"][..]),
+        (
+            &native,
+            &raw_calls,
+            &["block_num", "tx_index", "call_index"][..],
+        ),
+    ] {
+        assert!(!derived.is_empty());
+        for row in derived.objects() {
+            let at: Vec<(&str, Value)> = key
+                .iter()
+                .map(|column| (*column, row[*column].clone()))
+                .collect();
+            assert_eq!(row["block_id"], source.one(&at)["block_id"], "{row}");
+            let block = row["block_num"].as_u64().unwrap();
+            assert_eq!(row["block_id"], json!(chain::block_hash(block)), "{row}");
+        }
+    }
     (dir, run)
 }
 

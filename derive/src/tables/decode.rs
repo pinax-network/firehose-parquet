@@ -19,8 +19,8 @@
 //! candidate is looked up, by its `block_num` and `tx_index`; every other
 //! value is read by the rule that needs it, and a column the derived row
 //! only copies is read once every rule has passed, as text: it is checked
-//! for a NULL, not as hex (`tx_hash`, and the transaction's `from` and `to`,
-//! are copied as the lake holds them). So a candidate an earlier rule
+//! for a NULL, not as hex (`block_id`, `tx_hash`, and the transaction's
+//! `from` and `to`, are copied as the lake holds them). So a candidate an earlier rule
 //! rejected is counted under that rule, whatever its other values hold: text
 //! that is not hex, or a NULL, in a value no rule read for it fails nothing.
 

@@ -6,18 +6,18 @@
 //! `codex/evm-transfer-tables`, `blocks/tests/evm_golden.rs`) ported to the
 //! tables of `fireparq derive`: the same explicit checks over
 //! `eth::Block` (prost) and `num_bigint::BigUint` for amounts, with the
-//! columns #720 lacked (`timestamp`, `depth`, `tx_from`, `tx_to`, `date`) and
-//! the two rules #720 skipped (20-byte caller and callee). It calls nothing
-//! of `fireparq_derive`, of the EVM mapper, of the decimal formatter or of a
-//! byte encoder, so a derived table that equals it was derived right, not
-//! merely derived the same way twice.
+//! columns #720 lacked (`block_id`, `timestamp`, `depth`, `tx_from`, `tx_to`,
+//! `date`) and the two rules #720 skipped (20-byte caller and callee). It
+//! calls nothing of `fireparq_derive`, of the EVM mapper, of the decimal
+//! formatter or of a byte encoder, so a derived table that equals it was
+//! derived right, not merely derived the same way twice.
 //!
 //! Every column of design section 4.3 is produced, in the tables' column
 //! order, with `date` last:
 //!
-//! - `block_num` is `Block.number`; `timestamp` is `Block.header.timestamp`
-//!   in microseconds, cut to the millisecond as the lake stores block times;
-//!   `date` is its UTC day;
+//! - `block_num` is `Block.number`; `block_id` is `Block.hash`;
+//!   `timestamp` is `Block.header.timestamp` in microseconds, cut to the
+//!   millisecond as the lake stores block times; `date` is its UTC day;
 //! - `tx_hash`, `tx_index`, `tx_from`, `tx_to` are the transaction trace's
 //!   `hash`, `index`, `from`, `to` (for a creation transaction Firehose
 //!   records the created contract in `to`);
@@ -60,8 +60,9 @@ pub const NATIVE: &str = "native_transfers";
 pub const TABLES: [&str; 2] = [ERC20, NATIVE];
 
 /// The columns of `erc20_transfers` in order, the partition column last.
-pub const ERC20_COLUMNS: [&str; 14] = [
+pub const ERC20_COLUMNS: [&str; 15] = [
     "block_num",
+    "block_id",
     "timestamp",
     "tx_hash",
     "tx_index",
@@ -78,8 +79,9 @@ pub const ERC20_COLUMNS: [&str; 14] = [
 ];
 
 /// The columns of `native_transfers` in order, the partition column last.
-pub const NATIVE_COLUMNS: [&str; 14] = [
+pub const NATIVE_COLUMNS: [&str; 15] = [
     "block_num",
+    "block_id",
     "timestamp",
     "tx_hash",
     "tx_index",
@@ -251,6 +253,7 @@ fn erc20_reject(succeeded: bool, log: &eth::Log) -> Option<&'static str> {
 
 fn expect(block: &eth::Block) -> Expected {
     let (timestamp, date) = (block_micros(block), block_date(block));
+    let block_id = hex(&block.hash);
     let mut expected = Expected {
         number: block.number,
         date: date.clone(),
@@ -284,6 +287,7 @@ fn expect(block: &eth::Block) -> Expected {
             }
             expected.erc20.push(vec![
                 json!(block.number),
+                json!(block_id),
                 json!(timestamp),
                 json!(hex(&tx.hash)),
                 json!(tx.index),
@@ -344,6 +348,7 @@ fn expect(block: &eth::Block) -> Expected {
             };
             expected.native.push(vec![
                 json!(block.number),
+                json!(block_id),
                 json!(timestamp),
                 json!(hex(&tx.hash)),
                 json!(tx.index),

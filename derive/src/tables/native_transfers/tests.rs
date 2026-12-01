@@ -9,7 +9,7 @@ use deltalake_core::arrow::datatypes::DataType as ArrowType;
 
 use super::super::hex::HexError;
 use super::super::testing::{
-    address, bytes, calls, canonical, cell, cells, derive, derive_batches, mixed_calls,
+    address, block_id, bytes, calls, canonical, cell, cells, derive, derive_batches, mixed_calls,
     mixed_transactions, pushed_down, reordered, retyped, split, tx_hash, with_null, without, Call,
     Txs, BLOCK_TIME, U256_MAX,
 };
@@ -38,9 +38,9 @@ fn row_ref(block_num: i64, tx_index: i64, call_index: i64) -> RowRef {
 }
 
 /// #720: `native_root_internal_call_and_create_values_are_emitted_once`,
-/// plus the columns #720 did not have (`depth`, `tx_from`, `tx_to`,
-/// `timestamp`). The transaction's own value is no column the rules read, so
-/// it cannot be emitted a second time.
+/// plus the columns #720 did not have (`block_id`, `depth`, `tx_from`,
+/// `tx_to`, `timestamp`). The transaction's own value is no column the rules
+/// read, so it cannot be emitted a second time.
 #[test]
 fn root_and_internal_call_and_create_values_are_rows_once_each() {
     let (rows, counters) = transfers(&[
@@ -54,6 +54,7 @@ fn root_and_internal_call_and_create_values_are_rows_once_each() {
         let index = row as i64 + 1;
         let expected = [
             ("block_num", "100".to_owned()),
+            ("block_id", block_id(100)),
             ("timestamp", BLOCK_TIME.to_string()),
             ("tx_hash", tx_hash(100, 0)),
             ("tx_index", "0".to_owned()),
@@ -74,6 +75,35 @@ fn root_and_internal_call_and_create_values_are_rows_once_each() {
     }
     assert_eq!((counters.candidates, counters.rows), (3, 3));
     assert_eq!(counters.rejected_total(), 0);
+}
+
+/// A row's `block_id` is its own source row's, copied as the lake holds it:
+/// never another row's, even when a rejected candidate or a call that is no
+/// candidate lies between them.
+#[test]
+fn each_row_carries_the_block_id_of_its_own_call() {
+    // A lake has one id per block; the rules copy whatever the row holds, so
+    // here every call has its own. The second is rejected (a caller of 19
+    // bytes), the third is no candidate (a DELEGATE).
+    let mut input = vec![
+        Call::new(1, "CALL", "1"),
+        Call::new(2, "CALL", "2").between(bytes(0x11, 19), address(0x22)),
+        Call::new(3, "DELEGATE", "3"),
+        Call::new(4, "CREATE", "4"),
+        Call::new(5, "CALL", "5"),
+    ];
+    for (at, call) in input.iter_mut().enumerate() {
+        call.block_id = bytes(0xd0 + at as u8, 32);
+    }
+    // Digits in uppercase, which no lake holds, stay as they are.
+    input[4].block_id = format!("0x{}", "AB".repeat(32));
+    let (rows, counters) = transfers(&input);
+    assert_eq!((counters.rows, counters.rejected("address_length")), (3, 1));
+    assert_eq!(cells(&rows, "call_index"), ["1", "4", "5"]);
+    assert_eq!(
+        cells(&rows, "block_id"),
+        [&input[0], &input[3], &input[4]].map(|call| call.block_id.clone())
+    );
 }
 
 /// #720: `native_filters_reverted_failed_nontransferring_and_zero_calls`, the
@@ -325,7 +355,8 @@ fn non_hex_or_null_in_a_candidate_an_earlier_rule_rejects_is_counted() {
     // Read for every candidate: the key of its transaction.
     const KEY: [&str; 2] = ["block_num", "tx_index"];
     // Read once every rule has passed: what the row only copies.
-    const COPIED: [&str; 5] = [
+    const COPIED: [&str; 6] = [
+        "block_id",
         "timestamp",
         "tx_hash",
         "call_index",
@@ -422,6 +453,7 @@ fn a_null_in_a_not_null_column_fails_the_batch_and_names_the_row() {
     let batch = calls(&[Call::new(1, "CALL", "1"), Call::new(2, "CALL", "2")]);
     for column in [
         "block_num",
+        "block_id",
         "timestamp",
         "tx_hash",
         "tx_index",
@@ -453,6 +485,12 @@ fn a_null_in_a_not_null_column_fails_the_batch_and_names_the_row() {
         error(&with_null(&batch, "caller", 1)).to_string(),
         "the `calls` row at block 100, tx_index 0, call_index 2: `calls.caller` is NULL, in a \
          column the raw lake declares NOT NULL; the source is not a lake `fireparq build` \
+         wrote, or the file is damaged"
+    );
+    assert_eq!(
+        error(&with_null(&batch, "block_id", 1)).to_string(),
+        "the `calls` row at block 100, tx_index 0, call_index 2: `calls.block_id` is NULL, in \
+         a column the raw lake declares NOT NULL; the source is not a lake `fireparq build` \
          wrote, or the file is damaged"
     );
 }
@@ -537,6 +575,10 @@ fn the_fixed_input_derives_its_seven_transfers_and_counts_every_reject() {
     assert_eq!(
         cells(&rows, "block_num"),
         ["100", "100", "100", "101", "101", "101", "101"]
+    );
+    assert_eq!(
+        cells(&rows, "block_id"),
+        [100, 100, 100, 101, 101, 101, 101].map(block_id)
     );
     assert_eq!(
         cells(&rows, "tx_index"),
@@ -700,14 +742,17 @@ fn nothing_derived_is_an_empty_batch_of_the_tables_schema() {
 }
 
 /// A value the rules only copy is copied as the lake holds it, as text: a
-/// `tx_hash` or a transaction's `from` that is not hex fails nothing. Only a
-/// value a rule reads is read as hex (docs/derived-tables.md, "Tables").
+/// `block_id`, a `tx_hash` or a transaction's `from` that is not hex fails
+/// nothing. Only a value a rule reads is read as hex
+/// (docs/derived-tables.md, "Tables").
 #[test]
 fn a_value_the_rules_only_copy_is_copied_as_text_not_read_as_hex() {
     let mut call = Call::new(1, "CALL", "1");
+    call.block_id = "not a hash".to_owned();
     call.tx_hash = "not hex".to_owned();
     let (rows, counters) = transfers(&[call]);
     assert_eq!((counters.candidates, counters.rows), (1, 1));
+    assert_eq!(cell(&rows, "block_id", 0), "not a hash");
     assert_eq!(cell(&rows, "tx_hash", 0), "not hex");
 
     let txs = Txs::default().with(100, 0, "not hex", &address(0xb0), "SUCCEEDED", 7);

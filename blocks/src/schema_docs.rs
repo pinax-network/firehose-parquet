@@ -2841,7 +2841,8 @@ fn render_derived(reference: &DerivedReference) -> String {
             let _ = writeln!(
                 out,
                 "- Of the canonical block identity columns of a `fireparq build` table, these \
-                 tables have {}, and not {}.",
+                 tables have {}, and not {}: join the source lake's `blocks` on `block_num` for \
+                 those.",
                 code_list(&have),
                 code_list(&lack)
             );
@@ -3449,16 +3450,18 @@ mod tests {
                 );
             }
         }
-        // 13 columns of `logs`, 14 of `calls`, 6 of `transactions` twice.
-        assert_eq!(read.len(), 13 + 6 + 14 + 6);
+        // 14 columns of `logs`, 15 of `calls`, 6 of `transactions` twice.
+        assert_eq!(read.len(), 14 + 6 + 15 + 6);
         for (column, delta_type, nullable) in [
             ("logs.block_num", "long", false),
+            ("logs.block_id", "string", false),
             ("logs.timestamp", "timestamp", false),
             ("logs.block_index", "long", false),
             ("logs.address", "string", false),
             ("logs.topic0", "string", true),
             ("logs.topic3", "string", true),
             ("logs.data", "string", true),
+            ("calls.block_id", "string", false),
             ("calls.depth", "long", false),
             ("calls.call_type", "string", false),
             ("calls.value", "string", false),
@@ -3605,16 +3608,17 @@ mod tests {
         assert!(markdown.contains("\n# EVM core tables\n"));
         assert!(markdown.contains(
             "- Of the canonical block identity columns of a `fireparq build` table, these tables \
-             have `block_num`, `timestamp` and `date`, and not `block_id`, `parent_num`, \
-             `parent_id` and `lib_num`."
+             have `block_num`, `block_id`, `timestamp` and `date`, and not `parent_num`, \
+             `parent_id` and `lib_num`: join the source lake's `blocks` on `block_num` for \
+             those."
         ));
         assert!(markdown.contains(
-            "| [`erc20_transfers`](#erc20_transfers) | 1 | `(block_num, block_index)` | 14 | \
+            "| [`erc20_transfers`](#erc20_transfers) | 1 | `(block_num, block_index)` | 15 | \
              `logs` and `transactions` |"
         ));
         assert!(markdown.contains(
             "| [`native_transfers`](#native_transfers) | 1 | `(block_num, tx_index, call_index)` \
-             | 14 | `calls` and `transactions` |"
+             | 15 | `calls` and `transactions` |"
         ));
         for spec in fireparq_derive::tables::core() {
             let section = markdown

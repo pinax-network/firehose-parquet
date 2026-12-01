@@ -91,7 +91,7 @@ fn a_part_of_build_holds_the_columns_derive_reads_in_the_types_it_requires() {
             checked += 1;
         }
     }
-    // blocks 2 + 2, logs 13 + 1 and transactions 6 + 1, calls 14 + 2 and
+    // blocks 2 + 2, logs 14 + 1 and transactions 6 + 1, calls 15 + 2 and
     // transactions again.
-    assert_eq!(checked, 48);
+    assert_eq!(checked, 50);
 }

@@ -61,6 +61,7 @@ pub const CALLS: SourceTable = SourceTable {
     name: "calls",
     columns: &[
         SourceColumn::required("block_num", ColumnType::Long),
+        SourceColumn::required("block_id", ColumnType::String),
         SourceColumn::required("timestamp", ColumnType::Timestamp),
         SourceColumn::required("tx_hash", ColumnType::String),
         SourceColumn::required("tx_index", ColumnType::Long),
@@ -122,6 +123,12 @@ pub const SPEC: TableSpec = TableSpec {
             ColumnType::Long,
             "calls.block_num",
             "Block number.",
+        ),
+        column(
+            "block_id",
+            ColumnType::String,
+            "calls.block_id",
+            "Hash of the block, copied from the source: `0x` and lowercase hex.",
         ),
         column(
             "timestamp",
@@ -259,6 +266,7 @@ pub(super) struct Rules {
     schema: SchemaRef,
     counters: Counters,
     block_num: Int64Builder,
+    block_id: StringBuilder,
     timestamp: TimestampMicrosecondBuilder,
     tx_hash: StringBuilder,
     tx_index: Int64Builder,
@@ -279,6 +287,7 @@ impl Rules {
             schema: SPEC.file_schema(),
             counters: Counters::new(&SPEC),
             block_num: Int64Builder::new(),
+            block_id: StringBuilder::new(),
             timestamp: TimestampMicrosecondBuilder::new(),
             tx_hash: StringBuilder::new(),
             tx_index: Int64Builder::new(),
@@ -310,6 +319,7 @@ impl Rules {
     ) -> Result<(), DecodeError> {
         let source = Source::new(&CALLS, calls);
         let block_num = source.long("block_num")?;
+        let block_id = source.text("block_id")?;
         let timestamp = source.micros("timestamp")?;
         let tx_hash = source.text("tx_hash")?;
         let tx_index = source.long("tx_index")?;
@@ -378,6 +388,7 @@ impl Rules {
             }
 
             // Every value of the row before any is appended.
+            let block_hash = text(block_id, row).ok_or_else(|| null("block_id"))?;
             let time = micros(timestamp, row).ok_or_else(|| null("timestamp"))?;
             let hash = text(tx_hash, row).ok_or_else(|| null("tx_hash"))?;
             let index = long(call_index, row).ok_or_else(|| null("call_index"))?;
@@ -392,6 +403,7 @@ impl Rules {
             };
 
             self.block_num.append_value(block);
+            self.block_id.append_value(block_hash);
             self.timestamp.append_value(time);
             self.tx_hash.append_value(hash);
             self.tx_index.append_value(tx);
@@ -417,6 +429,7 @@ impl Rules {
     pub(super) fn finish(&mut self) -> Result<RecordBatch, ArrowError> {
         let columns: Vec<(&'static str, ArrayRef)> = vec![
             ("block_num", Arc::new(self.block_num.finish())),
+            ("block_id", Arc::new(self.block_id.finish())),
             (
                 "timestamp",
                 Arc::new(self.timestamp.finish().with_timezone("UTC")),

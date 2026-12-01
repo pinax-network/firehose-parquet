@@ -66,10 +66,13 @@ empty when the release is cut.
     separately. Quote `"from"` and `"to"`; addresses are
     lowercase hex; `amount` is decimal text, to sum as `amount::BIGNUM` in
     DuckDB (`UHUGEINT` overflows); order by `block_num, tx_index, ordinal`.
-    `native_transfers` is not a ledger: fees, rewards, withdrawals and other
-    value moved outside calls are not rows. The tables are not append-only:
-    a higher decoder version rebuilds them date by date, and an older
-    release then refuses them; a refill replaces the lowest date.
+    Each row carries its block's `block_num`, `block_id` (the block hash),
+    `timestamp` and `date`; join the lake's `blocks` on `block_num` for the
+    parent block and the LIB. `native_transfers` is not a ledger: fees,
+    rewards, withdrawals and other value moved outside calls are not rows.
+    The tables are not append-only: a higher decoder version rebuilds them
+    date by date, and an older release then refuses them; a refill replaces
+    the lowest date.
   - **Nothing changes for existing datasets:** `build`, its tables, schemas,
     table digests and dataset state are unchanged, and `fireparq maintenance`
     behaves as before on every table without the new property.

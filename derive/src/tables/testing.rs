@@ -74,10 +74,18 @@ pub fn tx_hash(block_num: i64, index: i64) -> String {
     format!("0x{block_num:032x}{index:032x}")
 }
 
+/// The hash of block `block_num` (`block_id`): 24 bytes of `0xb1`, then the
+/// number in 8 bytes, so that no two blocks share one and none is a
+/// transaction's hash.
+pub fn block_id(block_num: i64) -> String {
+    format!("0x{}{block_num:016x}", "b1".repeat(24))
+}
+
 /// A row of the source's `logs`, with the columns the rules read.
 #[derive(Clone, Debug)]
 pub struct Log {
     pub block_num: i64,
+    pub block_id: String,
     pub timestamp: i64,
     pub tx_hash: String,
     pub tx_index: i64,
@@ -96,6 +104,7 @@ impl Log {
     pub fn transfer(index: i64, from: u8, to: u8, data: String) -> Self {
         Self {
             block_num: 100,
+            block_id: block_id(100),
             timestamp: BLOCK_TIME,
             tx_hash: tx_hash(100, 0),
             tx_index: 0,
@@ -118,6 +127,7 @@ impl Log {
     pub fn of(mut self, block_num: i64, tx_index: i64, block_index: i64) -> Self {
         self.timestamp = BLOCK_TIME + (block_num - 100) * 12_000_000;
         self.block_num = block_num;
+        self.block_id = block_id(block_num);
         self.tx_index = tx_index;
         self.tx_hash = tx_hash(block_num, tx_index);
         self.block_index = block_index;
@@ -147,6 +157,7 @@ impl Log {
 #[derive(Clone, Debug)]
 pub struct Call {
     pub block_num: i64,
+    pub block_id: String,
     pub timestamp: i64,
     pub tx_hash: String,
     pub tx_index: i64,
@@ -170,6 +181,7 @@ impl Call {
     pub fn new(index: i64, call_type: &str, value: &str) -> Self {
         Self {
             block_num: 100,
+            block_id: block_id(100),
             timestamp: BLOCK_TIME,
             tx_hash: tx_hash(100, 0),
             tx_index: 0,
@@ -190,6 +202,7 @@ impl Call {
     pub fn of(mut self, block_num: i64, tx_index: i64) -> Self {
         self.timestamp = BLOCK_TIME + (block_num - 100) * 12_000_000;
         self.block_num = block_num;
+        self.block_id = block_id(block_num);
         self.tx_index = tx_index;
         self.tx_hash = tx_hash(block_num, tx_index);
         self
@@ -262,6 +275,7 @@ pub fn logs(rows: &[Log]) -> RecordBatch {
         &LOGS,
         vec![
             ("block_num", longs(rows, |log| log.block_num)),
+            ("block_id", texts(rows, |log| Some(&log.block_id))),
             ("timestamp", times(rows, |log| log.timestamp)),
             ("tx_hash", texts(rows, |log| Some(&log.tx_hash))),
             ("tx_index", longs(rows, |log| log.tx_index)),
@@ -284,6 +298,7 @@ pub fn calls(rows: &[Call]) -> RecordBatch {
         &CALLS,
         vec![
             ("block_num", longs(rows, |call| call.block_num)),
+            ("block_id", texts(rows, |call| Some(&call.block_id))),
             ("timestamp", times(rows, |call| call.timestamp)),
             ("tx_hash", texts(rows, |call| Some(&call.tx_hash))),
             ("tx_index", longs(rows, |call| call.tx_index)),

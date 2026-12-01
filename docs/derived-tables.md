@@ -50,9 +50,9 @@ each candidate row. In short:
   candidate an earlier rule rejected is counted under that rule, whatever the
   values it was not read for hold (`native_transfers` reads `address` as hex
   only when `caller` is 20 bytes). A value no rule reads is copied as it is,
-  as text: `tx_hash` and the transaction's `from` and `to` are not checked
-  as hex. No row is ever derived with a NULL in place of a value the rules
-  could not read.
+  as text: `block_id`, `tx_hash` and the transaction's `from` and `to` are
+  not checked as hex. No row is ever derived with a NULL in place of a value
+  the rules could not read.
 
 Each `date` line counts the candidates and the rejected rows by rule
 (`rejected`), so a rule that starts rejecting rows shows in the output. On
@@ -99,11 +99,12 @@ Ethereum's 2026-11-28, 621,377 of 4,198,408 ERC-20 candidates were rejected by
   to block 22,431,083, older BSC) records `begin_ordinal = 0` for every root
   call; a native row of such a root call takes the transaction's
   `begin_ordinal` instead, so the order holds there too.
-- **No block hash.** The tables have `block_num`, `timestamp` and `date` of the
-  canonical identity columns, not `block_id`, `parent_num`, `parent_id` or
-  `lib_num`. Join the lake's `blocks` on `block_num` for them. Every row is of
-  a final block: derive refuses a lake built with
-  `--final-blocks-only=false`.
+- **The block hash, not its parent.** Of the canonical identity columns, the
+  tables have `block_num`, `block_id`, `timestamp` and `date`, not
+  `parent_num`, `parent_id` or `lib_num`: join the lake's `blocks` on
+  `block_num` for those. `block_id` is the hash of the row's block, copied
+  from the source row (`logs.block_id`, `calls.block_id`). Every row is of a
+  final block: derive refuses a lake built with `--final-blocks-only=false`.
 - **`EXTENDED` blocks only.** A block a Firehose endpoint served without
   traces (`BASE` detail) has no calls, and its log indexes, ordinals and
   statuses mean something else: derive refuses the date (`detail_level`).
@@ -116,7 +117,8 @@ values differently. `native_transfers` has no counterpart there.
 | pinax-streams `erc20_transfers` | `erc20_transfers` here |
 |---|---|
 | `block_num` | `block_num` |
-| `block_id`, `parent_num`, `parent_id` | none (open decision, below) |
+| `block_id` | `block_id` |
+| `parent_num`, `parent_id` | none: join the lake's `blocks` on `block_num` |
 | `timestamp_seconds`, `timestamp_nanos` | `timestamp` (UTC, whole milliseconds, stored in microseconds) |
 | `network` | none: the table property `fireparq.derive.sourceChain` |
 | `decoder_revision` | the decoder version: the `txn` record, the `add` tag and the footer key (below) |
@@ -129,14 +131,6 @@ values differently. `native_transfers` has no counterpart there.
 | `log_index` | `log_index`, Firehose `Log.index`, per transaction (check which index pinax-streams means before joining on it; the block's JSON-RPC `logIndex` is `block_index`) |
 | none | `block_index` (pinax-streams calls it `block_log_index` in its `evm_swaps`) |
 | `ordinal` | `ordinal` |
-
-**Open decision: `block_id`.** Neither table has the block hash, which the
-pinax-streams header carries on every row. A table's columns are fixed in
-phase 1: a run refuses a table whose columns are not its release's (`shape`),
-so adding `block_id` later means a higher decoder version and a rebuild of
-every date, and either column evolution in place (not implemented) or the
-table derived again into an empty root. Decide before the first full
-backfill.
 
 ## Progress and versions
 
@@ -292,6 +286,11 @@ release with a higher version rebuilds the table date by date, without a new
 root: its `start` derives the open date again at the new version, then the
 backfill replaces the older dates, newest first. While it runs, the dates from
 `L` up are of the new version and the dates below `L` of the old one.
+
+That holds for a change of the rules. A change of a table's columns raises its
+decoder version too, but a run refuses a table whose columns are not its
+release's (`shape`), and column evolution in place is not implemented: such a
+release derives the table again into a new, empty root.
 
 There is no rollback below a raised decoder version: an older release refuses
 a table written at a higher version (`decoder_version_ahead`, exit 1), so that
@@ -646,12 +645,12 @@ ordinal`. `kind` says which table a row comes from; `contract_address` and
 
 ```sql
 CREATE OR REPLACE VIEW transfers AS
-SELECT 'erc20' AS kind, block_num, timestamp, date, tx_hash, tx_index, ordinal,
+SELECT 'erc20' AS kind, block_num, block_id, timestamp, date, tx_hash, tx_index, ordinal,
        contract_address, "from", "to", amount, tx_from, tx_to,
        block_index, CAST(NULL AS BIGINT) AS call_index
 FROM erc20_transfers
 UNION ALL
-SELECT 'native', block_num, timestamp, date, tx_hash, tx_index, ordinal,
+SELECT 'native', block_num, block_id, timestamp, date, tx_hash, tx_index, ordinal,
        NULL, "from", "to", amount, tx_from, tx_to,
        NULL, call_index
 FROM native_transfers;

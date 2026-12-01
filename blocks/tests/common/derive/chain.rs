@@ -242,6 +242,11 @@ pub fn tx_hash(block: u64, tx: u32) -> String {
     hex(&hash_of_tx(block, tx))
 }
 
+/// The hash of `block` (`block_id`), `0x` hex.
+pub fn block_hash(block: u64) -> String {
+    hex(&hash_of_block(block))
+}
+
 /// The amount of the transfer at log position `position` of transaction
 /// `tx`, where the catalogue does not say otherwise: `1_000_000 block +
 /// 10_000 tx + position + 1`.

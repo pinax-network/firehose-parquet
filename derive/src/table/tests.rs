@@ -441,8 +441,9 @@ async fn columns_of_another_shape_are_refused_and_both_shapes_are_shown() {
         (
             "a column more",
             Box::new(|fields| {
+                // A canonical column of the lake the tables do not carry.
                 let at = fields.len() - 1;
-                fields.insert(at, StructField::new("block_id", DataType::STRING, true));
+                fields.insert(at, StructField::new("parent_id", DataType::STRING, true));
             }),
         ),
         (
@@ -478,8 +479,8 @@ async fn columns_of_another_shape_are_refused_and_both_shapes_are_shown() {
         );
     }
     assert_eq!(
-        shapes(&SPEC.shape()[..2]),
-        "block_num long NOT NULL, timestamp timestamp NOT NULL"
+        shapes(&SPEC.shape()[..3]),
+        "block_num long NOT NULL, block_id string NOT NULL, timestamp timestamp NOT NULL"
     );
 }
 

@@ -95,6 +95,7 @@ fn the_tables_have_exactly_the_designed_columns_in_order() {
         columns(&erc20_transfers::SPEC),
         [
             ("block_num", "long", "logs.block_num"),
+            ("block_id", "string", "logs.block_id"),
             ("timestamp", "timestamp", "logs.timestamp"),
             ("tx_hash", "string", "logs.tx_hash"),
             ("tx_index", "long", "logs.tx_index"),
@@ -114,6 +115,7 @@ fn the_tables_have_exactly_the_designed_columns_in_order() {
         columns(&native_transfers::SPEC),
         [
             ("block_num", "long", "calls.block_num"),
+            ("block_id", "string", "calls.block_id"),
             ("timestamp", "timestamp", "calls.timestamp"),
             ("tx_hash", "string", "calls.tx_hash"),
             ("tx_index", "long", "calls.tx_index"),
@@ -402,19 +404,29 @@ fn a_shape_is_name_type_and_nullability_in_order() {
         shape_of(&fields[..fields.len() - 1])
     };
     assert_eq!(changed(&|_| {}), shape);
+    // Columns by name, so that a column added in front moves none of these.
+    let at = |name: &str| {
+        spec.columns
+            .iter()
+            .position(|column| column.name == name)
+            .unwrap_or_else(|| panic!("no column {name}"))
+    };
+    let (from, to, amount) = (at("from"), at("to"), at("amount"));
     let renamed =
-        changed(&|fields| fields[9] = StructField::new("recipient", DataType::STRING, false));
-    let retyped = changed(&|fields| fields[10] = StructField::new("amount", DataType::LONG, false));
+        changed(&|fields| fields[to] = StructField::new("recipient", DataType::STRING, false));
+    let retyped =
+        changed(&|fields| fields[amount] = StructField::new("amount", DataType::LONG, false));
     let nullable =
-        changed(&|fields| fields[10] = StructField::new("amount", DataType::STRING, true));
-    let swapped = changed(&|fields| fields.swap(8, 9));
+        changed(&|fields| fields[amount] = StructField::new("amount", DataType::STRING, true));
+    let swapped = changed(&|fields| fields.swap(from, to));
     let shorter = changed(&|fields| {
-        fields.remove(3);
+        fields.remove(at("tx_index"));
     });
     for other in [&renamed, &retyped, &nullable, &swapped, &shorter] {
         assert_ne!(*other, shape);
     }
-    assert_eq!(nullable[10].to_string(), "amount string");
+    assert_eq!(nullable[amount].to_string(), "amount string");
+    assert_eq!(renamed[to].to_string(), "recipient string NOT NULL");
     // Metadata, such as a description, is no part of it.
     let described = changed(&|fields| {
         fields[0] = StructField::new("block_num", DataType::LONG, false)
@@ -604,14 +616,14 @@ const PINS: [Pin; 2] = [
     Pin {
         table: "erc20_transfers",
         decoder_version: 1,
-        shape: "f5fc49dc99800ee334bfc5b26e2cae6ba9b258db1037f23ec19b690120030de9",
-        rows: "d03a87a1d5bbfaf9283275cd89042f755f04076a18335d62f9ce4d339d4c6017",
+        shape: "d9e3f41a16f50a2d7c7bdf2bf4c5d2798c059762f1b05a569fd7a44359202ac2",
+        rows: "7f0adf03779d7f395ef0f36e80eb56d3397a06643d9b552a9da13d99b5103beb",
     },
     Pin {
         table: "native_transfers",
         decoder_version: 1,
-        shape: "d5f22f022ba1a335decbac2262c1d2d47e5e674ac83a512e2fb61b90bf85151d",
-        rows: "ba1795d7892e0bf64bda3d58ff7eba888a9cf8e91de93187861dd7c8e2d4ef00",
+        shape: "8696b2020721cfb6be1eb6a55194d277ae924a5fd04d516e1b046b300ee6b6c1",
+        rows: "8f3cd9df52b796c0fff4ab6ae954ce560c163092e15485f63c7e229a48e76b6b",
     },
 ];
 
@@ -812,7 +824,9 @@ fn the_pinned_digests_cover_every_column_and_every_cell() {
     );
 
     let text = shape_text(spec);
-    assert!(text.starts_with("block_num\tlong\tnot null\ntimestamp\ttimestamp\tnot null\n"));
+    assert!(text.starts_with(
+        "block_num\tlong\tnot null\nblock_id\tstring\tnot null\ntimestamp\ttimestamp\tnot null\n"
+    ));
     assert!(text.ends_with("tx_to\tstring\tnot null\ndate\tdate\tnot null\n"));
     assert_eq!(text.lines().count(), spec.columns.len() + 1);
 
@@ -885,7 +899,9 @@ fn the_pinned_digests_cover_every_column_and_every_cell() {
     let (derived, _) = derive(spec, &calls(&input), &transactions).unwrap();
     let text = canonical(&derived);
     assert_eq!(text.lines().count(), derived.num_rows() + 1);
-    assert!(text.starts_with("block_num\ttimestamp\ttx_hash\ttx_index\tcall_index\tdepth\t"));
+    assert!(
+        text.starts_with("block_num\tblock_id\ttimestamp\ttx_hash\ttx_index\tcall_index\tdepth\t")
+    );
     assert_eq!(
         text.lines().nth(1).unwrap().split('\t').count(),
         spec.columns.len()

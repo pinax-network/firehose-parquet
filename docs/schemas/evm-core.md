@@ -7,7 +7,7 @@ Generated from the table specifications of `fireparq derive` (`fireparq_derive::
 - Written by `fireparq derive core` into a root of its own (`--output`), from the tables of a lake that `fireparq build --block-type evm` wrote ([evm.md](evm.md)). `fireparq build` writes none of these tables.
 - Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data files hold every other column. Read it through its log.
 - Types are Delta types. Byte values (hashes, addresses) are `string`: `hex` (lowercase hex with a `0x` prefix), as in the source lake.
-- Of the canonical block identity columns of a `fireparq build` table, these tables have `block_num`, `timestamp` and `date`, and not `block_id`, `parent_num`, `parent_id` and `lib_num`.
+- Of the canonical block identity columns of a `fireparq build` table, these tables have `block_num`, `block_id`, `timestamp` and `date`, and not `parent_num`, `parent_id` and `lib_num`: join the source lake's `blocks` on `block_num` for those.
 - **From** is the source column a value comes from, `<table>.<column>` of the source lake; the table's rules say what happens to it on the way.
 - Rows are in the order of the source table they are derived from, and a table's key is unique.
 - A table's decoder version is the version of its rules. All rows of a date are of one version, and a higher version rebuilds the table date by date; see [Derived tables](../derived-tables.md).
@@ -16,8 +16,8 @@ Generated from the table specifications of `fireparq derive` (`fireparq_derive::
 
 | Table | Decoder version | Key | Columns | Derived from |
 |---|---|---|---|---|
-| [`erc20_transfers`](#erc20_transfers) | 1 | `(block_num, block_index)` | 14 | `logs` and `transactions` |
-| [`native_transfers`](#native_transfers) | 1 | `(block_num, tx_index, call_index)` | 14 | `calls` and `transactions` |
+| [`erc20_transfers`](#erc20_transfers) | 1 | `(block_num, block_index)` | 15 | `logs` and `transactions` |
+| [`native_transfers`](#native_transfers) | 1 | `(block_num, tx_index, call_index)` | 15 | `calls` and `transactions` |
 
 ## `erc20_transfers`
 
@@ -26,13 +26,14 @@ ERC-20 `Transfer(address,address,uint256)` events of successful transactions: on
 - Decoder version: 1.
 - Key: `(block_num, block_index)`.
 - Derived from `logs`, at most one row from each of its rows, joined to `transactions` on `block_num` and `logs.tx_index` = `transactions.index`.
-- Columns read of `logs`: `block_num`, `timestamp`, `tx_hash`, `tx_index`, `log_index`, `block_index`, `address`, `topic0`, `topic1`, `topic2`, `topic3`, `data` and `ordinal`.
+- Columns read of `logs`: `block_num`, `block_id`, `timestamp`, `tx_hash`, `tx_index`, `log_index`, `block_index`, `address`, `topic0`, `topic1`, `topic2`, `topic3`, `data` and `ordinal`.
 - Columns read of `transactions`: `block_num`, `index`, `from`, `to`, `status` and `begin_ordinal`.
 - Pushed into the read of `logs`: `topic0 = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'`.
 
 | Column | Type | Nullable | From | Description |
 |---|---|---|---|---|
 | `block_num` | `long` | no | `logs.block_num` | Block number. |
+| `block_id` | `string` | no | `logs.block_id` | Hash of the block, copied from the source: `0x` and lowercase hex. |
 | `timestamp` | `timestamp` | no | `logs.timestamp` | Block time, UTC, copied from the source (whole milliseconds, stored in microseconds). Rows are in block order, never ordered by this. |
 | `tx_hash` | `string` | no | `logs.tx_hash` | Hash of the transaction that emitted the log. |
 | `tx_index` | `long` | no | `logs.tx_index` | Position of the transaction in its block. |
@@ -66,13 +67,14 @@ Transfers of the chain's native currency by the calls of successful transactions
 - Decoder version: 1.
 - Key: `(block_num, tx_index, call_index)`.
 - Derived from `calls`, at most one row from each of its rows, joined to `transactions` on `block_num` and `calls.tx_index` = `transactions.index`.
-- Columns read of `calls`: `block_num`, `timestamp`, `tx_hash`, `tx_index`, `call_index`, `depth`, `call_type`, `caller`, `address`, `value`, `status_failed`, `status_reverted`, `state_reverted` and `begin_ordinal`.
+- Columns read of `calls`: `block_num`, `block_id`, `timestamp`, `tx_hash`, `tx_index`, `call_index`, `depth`, `call_type`, `caller`, `address`, `value`, `status_failed`, `status_reverted`, `state_reverted` and `begin_ordinal`.
 - Columns read of `transactions`: `block_num`, `index`, `from`, `to`, `status` and `begin_ordinal`.
 - Pushed into the read of `calls`: `value <> '0'` AND `call_type IN ('CALL', 'CREATE')` AND `NOT status_failed` AND `NOT status_reverted` AND `NOT state_reverted`.
 
 | Column | Type | Nullable | From | Description |
 |---|---|---|---|---|
 | `block_num` | `long` | no | `calls.block_num` | Block number. |
+| `block_id` | `string` | no | `calls.block_id` | Hash of the block, copied from the source: `0x` and lowercase hex. |
 | `timestamp` | `timestamp` | no | `calls.timestamp` | Block time, UTC, copied from the source (whole milliseconds, stored in microseconds). Rows are in block order, never ordered by this. |
 | `tx_hash` | `string` | no | `calls.tx_hash` | Hash of the transaction the call belongs to. |
 | `tx_index` | `long` | no | `calls.tx_index` | Position of the transaction in its block. |

@@ -1169,7 +1169,7 @@ fn documented_columns(table: &str) -> Vec<DocColumn> {
             }
         })
         .collect();
-    assert_eq!(columns.len(), 14, "{table}: {columns:?}");
+    assert_eq!(columns.len(), 15, "{table}: {columns:?}");
     columns
 }
 
@@ -1395,7 +1395,7 @@ fn topic_of(address: &str) -> String {
 /// statistics; every row is read back as it was emitted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_of_more_than_65_536_rows_is_written_in_row_groups_of_65_536() {
-    use fireparq_derive::tables::testing::{address, tx_hash, word, Log};
+    use fireparq_derive::tables::testing::{address, block_id, tx_hash, word, Log};
     use fireparq_derive::testing::Chain;
     const ROWS: i64 = 70_000;
     const BLOCK: i64 = 101;
@@ -1429,6 +1429,7 @@ async fn a_file_of_more_than_65_536_rows_is_written_in_row_groups_of_65_536() {
     for at in 0..ROWS {
         expected.push(vec![
             json!(BLOCK),
+            json!(block_id(BLOCK)),
             json!(time),
             json!(tx_hash(BLOCK, 0)),
             json!(0),
@@ -1512,8 +1513,9 @@ fn returned(found: &BTreeMap<String, Vec<Value>>, tag: &str) -> Vec<Value> {
 /// text, NULL where a column is the other table's.
 type Transfer = BTreeMap<String, Value>;
 
-const TRANSFER_COLUMNS: [&str; 14] = [
+const TRANSFER_COLUMNS: [&str; 15] = [
     "block_num",
+    "block_id",
     "timestamp",
     "date",
     "tx_hash",
