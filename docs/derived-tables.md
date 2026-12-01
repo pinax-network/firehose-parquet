@@ -515,25 +515,28 @@ for each table is a `refill` of 2026-09-21 (`"blocks":[120,139]`,
 ### Measured on Ethereum
 
 A release build on a laptop read the production Ethereum lake over the
-internet, with read-only keys, into a local root (2026-11-29); the times
-include the internet's round trips.
+internet, with read-only keys, into a new local root (2026-12-01); the times
+include the internet's round trips. One run with `--max-dates 1` took 411 s
+and peaked at 868 MB:
 
-| Run | Step | Blocks | `erc20_transfers` | `native_transfers` | Peak RSS |
-|---|---|---|---|---|---|
-| 1, `--max-dates 0` | `start` of the open date, not compacted yet | 787 | 271,017 rows, 48.3 s | 96,739 rows, 79.5 s | 216 MB |
-| 2, `--max-dates 1` | `append` | 32 | 10,833 rows, 1.6 s | 3,143 rows, 1.5 s | |
-| 2 | `backfill` of 2026-11-28, compacted | 7,189 | 3,577,031 rows, 28.7 s | 1,139,186 rows, 49.9 s | 850 MB |
+| Step | Date | Blocks | `erc20_transfers` | `native_transfers` |
+|---|---|---|---|---|
+| `start` of the open date, not compacted yet | 2026-12-01 | 5,941 | 2,907,913 rows, 139.6 s | 1,157,542 rows, 229.9 s |
+| `backfill`, compacted | 2026-11-30 | 7,183 | 3,198,869 rows, 15.0 s | 1,191,150 rows, 19.2 s |
+| `append` | 2026-12-01 | 32 | 18,334 rows, 0.8 s | 6,291 rows, 1.4 s |
 
-- One day's files: 175 MB of `erc20_transfers` (49 bytes per row) and 81 MB
-  of `native_transfers`.
+- One day's files (2026-11-30): 167 MB of `erc20_transfers` (52 bytes per
+  row) and 87 MB of `native_transfers` (73 bytes per row). `block_id` is
+  0.2% and 0.3% of them: the rows of a block share one value.
 - A closed, compacted date reads fast. The first read of an open date that
   maintenance has not compacted yet is slow: many small files, each read
   with several round trips. Later appends read only the new files.
 - Ethereum's history from 2015-07-30 is about 4,140 dates; most are far
   smaller than 2026's. Each run's `table` lines say how many are left
   (`backfill_remaining_dates`).
-- Memory grows with the dates in flight: one 2026 Ethereum date peaked at
-  850 MB, so the default `--concurrency 2` needs about 2 GiB. Lower it on a
+- Memory grows with the dates in flight: with one 2026 Ethereum date in
+  flight, runs peaked at 850 to 870 MB, so the default `--concurrency 2`
+  needs about 2 GiB. Lower it on a
   busier chain.
 
 ### Kubernetes
