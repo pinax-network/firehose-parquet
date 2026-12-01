@@ -3527,9 +3527,9 @@ mod tests {
     fn derive_options_follow_the_job_and_reach_its_settings() {
         let settings = derive_settings(&[
             "--source",
-            "s3://ethereum-mainnet/",
+            "s3://eth-v1-datasets/",
             "--output",
-            "s3://ethereum-mainnet-core",
+            "s3://eth-core-v1-datasets",
             "--tables",
             "native_transfers, erc20_transfers",
             "--max-seconds",
@@ -3551,10 +3551,10 @@ mod tests {
             "https://datasets-rgw.example",
         ])
         .unwrap();
-        assert_eq!(settings.source.as_deref(), Some("s3://ethereum-mainnet/"));
+        assert_eq!(settings.source.as_deref(), Some("s3://eth-v1-datasets/"));
         assert_eq!(
             settings.output.as_deref(),
-            Some("s3://ethereum-mainnet-core")
+            Some("s3://eth-core-v1-datasets")
         );
         assert_eq!(
             settings.tables,

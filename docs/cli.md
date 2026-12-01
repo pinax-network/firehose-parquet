@@ -398,7 +398,7 @@ failed, was refused or fell behind, and 2 for a configuration error (one
 is clap's usage error on stderr instead).
 
 ```bash
-DERIVE_SOURCE=s3://ethereum-mainnet DERIVE_OUTPUT=s3://ethereum-mainnet-core fireparq derive core
+DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
 fireparq derive core --source /lake/mainnet --output /lake/mainnet-core \
   --tables erc20_transfers --max-seconds 0
 ```

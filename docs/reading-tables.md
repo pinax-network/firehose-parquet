@@ -168,17 +168,17 @@ table, so the frontier rule does not apply to them:
 SET VARIABLE head = (
   SELECT min(head) FROM (
     SELECT max_by(txn.version, filename) AS head
-    FROM read_json('s3://ethereum-mainnet-core/erc20_transfers/_delta_log/*.json', format = 'newline_delimited',
+    FROM read_json('s3://eth-core-v1-datasets/erc20_transfers/_delta_log/*.json', format = 'newline_delimited',
                    filename = true, columns = {txn: 'STRUCT(appId VARCHAR, version BIGINT)'})
     WHERE txn.appId = 'fireparq-derive:head'
     UNION ALL
     SELECT max_by(txn.version, filename)
-    FROM read_json('s3://ethereum-mainnet-core/native_transfers/_delta_log/*.json', format = 'newline_delimited',
+    FROM read_json('s3://eth-core-v1-datasets/native_transfers/_delta_log/*.json', format = 'newline_delimited',
                    filename = true, columns = {txn: 'STRUCT(appId VARCHAR, version BIGINT)'})
     WHERE txn.appId = 'fireparq-derive:head'
   )
 );
-SELECT count(*) FROM delta_scan('s3://ethereum-mainnet-core/native_transfers')
+SELECT count(*) FROM delta_scan('s3://eth-core-v1-datasets/native_transfers')
 WHERE date = DATE '2026-11-29' AND block_num <= getvariable('head');
 ```
 

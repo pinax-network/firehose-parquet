@@ -1481,7 +1481,7 @@ async fn a_file_of_more_than_65_536_rows_is_written_in_row_groups_of_65_536() {
 const DOC_ROOT: &str = "s3://\u{2026}/core";
 
 /// The root of docs/reading-tables.md's consistent read.
-const READING_ROOT: &str = "s3://ethereum-mainnet-core";
+const READING_ROOT: &str = "s3://eth-core-v1-datasets";
 
 /// `sql` with `from` replaced by `to`; `from` must be in it.
 #[track_caller]

@@ -5,20 +5,20 @@
 # docs/derived-tables.md, and docs/delta-maintenance.md ("Tables of another
 # writer").
 #
-# Placeholders: the namespace `lake`, the lake's bucket `ethereum-mainnet`
+# Placeholders: the namespace `lake`, the lake's bucket `eth-v1-datasets`
 # (its writer and maintenance are deploy/examples/delta-maintenance-cronjob.yaml),
-# the derived root's bucket `ethereum-mainnet-core`, the endpoint
+# the derived root's bucket `eth-core-v1-datasets`, the endpoint
 # `https://rgw.example.internal`, and the Secrets `derive-core-s3` and
 # `derive-core-maintenance-s3`.
 #
 # 1. Credentials: two RGW (S3) users, never the writer's or the lake
 #    maintenance's.
-#    - derive-core-s3, for derive: Get and List on `ethereum-mainnet` (the
+#    - derive-core-s3, for derive: Get and List on `eth-v1-datasets` (the
 #      source is only read; nothing derive sends there writes), and Get, Put,
-#      Delete and List on `ethereum-mainnet-core`. One set of keys serves both
+#      Delete and List on `eth-core-v1-datasets`. One set of keys serves both
 #      roots.
 #    - derive-core-maintenance-s3, for the derived root's maintenance: Get,
-#      Put, Delete and List on `ethereum-mainnet-core` only.
+#      Put, Delete and List on `eth-core-v1-datasets` only.
 #
 #      kubectl -n lake create secret generic derive-core-s3 \
 #        --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...
@@ -67,8 +67,8 @@ metadata:
 data:
   # The lake `fireparq build` writes (only read) and the derived tables' own
   # root: never the lake, inside it or above it.
-  DERIVE_SOURCE: s3://ethereum-mainnet
-  DERIVE_OUTPUT: s3://ethereum-mainnet-core
+  DERIVE_SOURCE: s3://eth-v1-datasets
+  DERIVE_OUTPUT: s3://eth-core-v1-datasets
   # The endpoint of both roots, https only. derive refuses an S3_ENDPOINT or
   # AWS_ENDPOINT_URL that differs from it.
   AWS_ENDPOINT_URL_S3: https://rgw.example.internal
@@ -172,7 +172,7 @@ metadata:
   name: derive-core-maintenance-settings
   namespace: lake
 data:
-  LAKE_BUCKET: ethereum-mainnet-core
+  LAKE_BUCKET: eth-core-v1-datasets
   LAKE_TABLES: erc20_transfers,native_transfers
   OPTIMIZE: "0"
   VACUUM_RETENTION_HOURS: "144"

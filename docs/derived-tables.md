@@ -14,7 +14,7 @@ tables' own logs.
 
 ```
 fireparq derive core [OPTIONS]
-DERIVE_SOURCE=s3://ethereum-mainnet DERIVE_OUTPUT=s3://ethereum-mainnet-core fireparq derive core
+DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
 ```
 
 ## Tables
