@@ -44,6 +44,16 @@
 //!   response was lost and whose request the S3 client sent again: committed.
 //! - Otherwise (a writer's append, another date's compaction) the commit is
 //!   tried again on top of them, at most [`COMMIT_ATTEMPTS`] times in all.
+//!
+//! Those are the commits after the table the compaction starts from. Its plan
+//! can be older than that table: the job plans every date of a table from the
+//! table it opened, and starts a later date from the table as reloaded after
+//! its own commits. A commit in between that removed a file of the plan
+//! (another run's compaction of the date, or a job that rewrote the date) is
+//! in that table already, and delta-rs accepts a `remove` of a file that is
+//! not active: the plan's rows would be committed beside the ones that
+//! replaced them. So a compaction first checks that its table holds every file
+//! of its plan, and a missing one is the same conflict, with nothing written.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
@@ -427,7 +437,18 @@ impl Compaction<'_> {
     /// the module documentation). Any other failed commit leaves its files:
     /// its outcome is unknown, so it may have landed, and an orphan is only
     /// space, which the weekly full VACUUM reclaims.
+    ///
+    /// `bins` may be older than the table: a plan with a file the table no
+    /// longer holds is a conflict, before anything is written (see the module
+    /// documentation).
     pub async fn run(&self, bins: &[Bin]) -> DeltaResult<DateCompaction> {
+        if !self.holds(bins)? {
+            return Err(DeltaTableError::Transaction {
+                source: TransactionError::CommitConflict(
+                    CommitConflictError::ConcurrentDeleteDelete,
+                ),
+            });
+        }
         let mut outcome = DateCompaction::default();
         let mut actions = Vec::new();
         for bin in bins {
@@ -461,6 +482,24 @@ impl Compaction<'_> {
             }
             Err(Failed::Unknown(error)) => Err(error),
         }
+    }
+
+    /// Whether every file `bins` removes is an active file of the table: the
+    /// commits up to the table's version, which [`Self::commit`] never reads,
+    /// removed none of them.
+    fn holds(&self, bins: &[Bin]) -> DeltaResult<bool> {
+        let mut missing: HashSet<&str> = bins
+            .iter()
+            .flat_map(|bin| &bin.files)
+            .map(|file| file.remove.path.as_str())
+            .collect();
+        for file in self.table.snapshot()?.log_data().iter() {
+            if missing.is_empty() {
+                break;
+            }
+            missing.remove(file.path().as_ref());
+        }
+        Ok(missing.is_empty())
     }
 
     /// Commits `actions`, each attempt with no delta-rs retry, on top of the

@@ -8,6 +8,7 @@
 //! `blocks/tests/delta_maintenance.rs`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
@@ -132,6 +133,56 @@ async fn write(table: DeltaTable, rows: &[Row], day: i32) -> DeltaTable {
 
 /// The same; `ordered` tags the file as in writer order, as a writer part is.
 async fn write_file(mut table: DeltaTable, rows: &[Row], day: i32, ordered: bool) -> DeltaTable {
+    let actions = data_file(&table, rows, day, ordered).await;
+    let snapshot = table.snapshot().unwrap();
+    let operation = DeltaOperation::Write {
+        mode: SaveMode::Append,
+        partition_by: None,
+        predicate: None,
+    };
+    CommitBuilder::default()
+        .with_actions(actions)
+        .build(Some(snapshot), table.log_store(), operation)
+        .await
+        .unwrap();
+    table.load().await.unwrap();
+    table
+}
+
+/// Replaces the day's files by one file of `rows`, as a job that rewrites a
+/// date does: every active file of the date is removed, with
+/// `dataChange: true`, in the commit that adds the new one.
+async fn replace_date(mut table: DeltaTable, rows: &[Row], day: i32) -> DeltaTable {
+    let date = DAYS.iter().find(|(_, days)| *days == day).unwrap().0;
+    let snapshot = table.snapshot().unwrap();
+    let mut actions: Vec<Action> = snapshot
+        .log_data()
+        .iter()
+        .filter(|file| {
+            let partition = file.partition_values_map().get("date").cloned().flatten();
+            partition.as_deref() == Some(date)
+        })
+        .map(|file| Action::Remove(file.remove_action(true)))
+        .collect();
+    assert!(!actions.is_empty(), "the date has files to replace");
+    actions.extend(data_file(&table, rows, day, true).await);
+    let operation = DeltaOperation::Write {
+        mode: SaveMode::Overwrite,
+        partition_by: None,
+        predicate: Some(format!("date = '{date}'")),
+    };
+    CommitBuilder::default()
+        .with_actions(actions)
+        .build(Some(snapshot), table.log_store(), operation)
+        .await
+        .unwrap();
+    table.load().await.unwrap();
+    table
+}
+
+/// Writes one data file of `rows`, in this order, into the day's partition:
+/// its `add`, not committed yet.
+async fn data_file(table: &DeltaTable, rows: &[Row], day: i32, ordered: bool) -> Vec<Action> {
     let date = DAYS.iter().find(|(_, days)| *days == day).unwrap().0;
     // The data file holds no partition column.
     let data = batch(rows, day).project(&[0, 1, 2]).unwrap();
@@ -159,7 +210,7 @@ async fn write_file(mut table: DeltaTable, rows: &[Row], day: i32, ordered: bool
     )
     .unwrap();
     writer.write(&data).await.unwrap();
-    let actions = writer
+    writer
         .close()
         .await
         .unwrap()
@@ -174,19 +225,7 @@ async fn write_file(mut table: DeltaTable, rows: &[Row], day: i32, ordered: bool
             }
             Action::Add(add)
         })
-        .collect();
-    let operation = DeltaOperation::Write {
-        mode: SaveMode::Append,
-        partition_by: None,
-        predicate: None,
-    };
-    CommitBuilder::default()
-        .with_actions(actions)
-        .build(Some(snapshot), table.log_store(), operation)
-        .await
-        .unwrap();
-    table.load().await.unwrap();
-    table
+        .collect()
 }
 
 /// A local file's rows, in their order in the file.
@@ -255,6 +294,13 @@ async fn job(root: &Path, settings: &[(&str, &str)]) -> (i32, Vec<Value>) {
 }
 
 async fn job_on(root: &Path, tables: &str, settings: &[(&str, &str)]) -> (i32, Vec<Value>) {
+    let mut out = Vec::new();
+    let status = job_to(root, tables, settings, &mut out).await;
+    (status, json_lines(out))
+}
+
+/// The job, writing its lines to `out`.
+async fn job_to(root: &Path, tables: &str, settings: &[(&str, &str)], out: &mut dyn Write) -> i32 {
     let mut env: BTreeMap<&str, String> = BTreeMap::from([
         ("LAKE_ROOT", root.display().to_string()),
         ("LAKE_TABLES", tables.to_string()),
@@ -265,14 +311,15 @@ async fn job_on(root: &Path, tables: &str, settings: &[(&str, &str)]) -> (i32, V
         env.insert(name, value.to_string());
     }
     let lookup = |name: &str| env.get(name).cloned();
-    let mut out = Vec::new();
-    let status = fireparq_maintenance::run(&lookup, &mut out).await;
-    let lines = String::from_utf8(out)
+    fireparq_maintenance::run(&lookup, out).await
+}
+
+fn json_lines(out: Vec<u8>) -> Vec<Value> {
+    String::from_utf8(out)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    (status, lines)
+        .collect()
 }
 
 fn table_line(lines: &[Value]) -> &Value {
@@ -888,4 +935,243 @@ async fn a_compaction_commits_on_top_of_appends_to_its_date() {
         "the compacted file and the late part"
     );
     assert_eq!(version(root).await, before + 1);
+}
+
+/// What another job commits to a date between this job's plan of it and the
+/// reload this job starts the date from.
+enum Meanwhile<'a> {
+    /// Another run of the job compacts the date, from the same plan.
+    Compacted,
+    /// A job that rewrites dates replaces the date's files by these rows.
+    Rewritten(&'a [Row]),
+}
+
+/// What a compaction of a date from a stale plan did, and the date after it.
+struct Stale {
+    /// Files removed and added and rows written, or its error.
+    result: Result<(usize, usize, u64), DeltaTableError>,
+    rows: Vec<(Row, String)>,
+    /// The date's active files.
+    files: usize,
+    on_disk: usize,
+    /// Commits to the table by the stale compaction.
+    commits: i64,
+}
+
+/// Three writer parts of a date, planned as the job plans them: from the table
+/// it opened. `meanwhile` then commits, and the job reloads its table, as it
+/// does after each commit of its own and before it starts the next date
+/// (`dates.rs`). With `raced`, the writer appends to another date after that
+/// reload, so the compaction's first attempt loses its race. Then the planned
+/// bins are compacted from the reloaded table.
+async fn stale_plan(root: &Path, rows: &[Row], meanwhile: Meanwhile<'_>, raced: bool) -> Stale {
+    let (date, day) = DAYS[0];
+    let mut table = create_logs(root).await;
+    for part in rows.chunks(300) {
+        table = write_file(table, part, day, true).await;
+    }
+    let planned = table.clone();
+    let bins = plan(date_files(&planned, date).unwrap(), 1 << 30);
+    assert_eq!(bins.len(), 1);
+    assert_eq!(bins[0].files.len(), 3);
+
+    match meanwhile {
+        Meanwhile::Compacted => {
+            compaction(&table, date).run(&bins).await.unwrap();
+            table.load().await.unwrap();
+        }
+        Meanwhile::Rewritten(rewritten) => table = replace_date(table, rewritten, day).await,
+    }
+    let mut reloaded = planned.clone();
+    reloaded.update_state().await.unwrap();
+    assert_eq!(reloaded.version(), table.version(), "reloaded past it");
+    if raced {
+        write_file(table, &writer_order(26_000_090, 10, 10), DAYS[1].1, true).await;
+    }
+    let before = version(root).await;
+
+    let result = compaction(&reloaded, date)
+        .run(&bins)
+        .await
+        .map(|done| (done.files_removed, done.files_added, done.rows));
+    let (rows, files, _) = date_rows(root, date).await;
+    Stale {
+        result,
+        rows,
+        files,
+        on_disk: files_on_disk(root, date),
+        commits: version(root).await - before,
+    }
+}
+
+/// The stale compaction committed nothing and left no file: the date holds
+/// `date_holds` in one file, and `on_disk` files.
+fn assert_dropped(stale: &Stale, date_holds: &[Row], on_disk: usize) {
+    assert_eq!(
+        (stale.rows.len(), stale.files, stale.commits),
+        (date_holds.len(), 1, 0),
+        "rows and active files of the date, and commits of the stale plan, which did {:?}",
+        stale.result
+    );
+    let lost = stale.result.as_ref().unwrap_err();
+    assert!(is_conflict(lost), "reported as a conflict: {lost}");
+    assert_eq!(stale.rows, expected(date_holds), "the date is unchanged");
+    assert_eq!(stale.on_disk, on_disk, "no file of the stale compaction");
+}
+
+/// The job plans every date of a table from the table it opened, and starts a
+/// later date from the table as reloaded after its own commits. A compaction of
+/// that date by another run, committed in between, is in the reloaded table: no
+/// commit after it names the date's files, and delta-rs accepts a `remove` of a
+/// file that is not active. Committing the plan would put the date's rows back
+/// beside the other run's file (#717 again, between two runs with a backlog).
+#[tokio::test]
+async fn a_plan_of_a_date_another_run_compacted_since_is_a_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = writer_order(26_000_000, 90, 10);
+    let stale = stale_plan(dir.path(), &rows, Meanwhile::Compacted, false).await;
+    // The three parts and the other run's file.
+    assert_dropped(&stale, &rows, 4);
+}
+
+/// The same when the stale compaction's first attempt loses its race to an
+/// append to another date: the commits that won it don't name the date's files
+/// either.
+#[tokio::test]
+async fn a_stale_plan_is_a_conflict_after_a_lost_race_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = writer_order(26_000_000, 90, 10);
+    let stale = stale_plan(dir.path(), &rows, Meanwhile::Compacted, true).await;
+    assert_dropped(&stale, &rows, 4);
+}
+
+/// The same when another job rewrote the date (a `remove` of each of its files
+/// with `dataChange: true`, and new rows): the plan's rows are not put back
+/// beside the new ones.
+#[tokio::test]
+async fn a_plan_of_a_date_rewritten_since_is_a_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = writer_order(26_000_000, 90, 10);
+    let rewritten = writer_order(26_000_000, 90, 5);
+    let stale = stale_plan(dir.path(), &rows, Meanwhile::Rewritten(&rewritten), false).await;
+    // The three parts and the file that replaced them.
+    assert_dropped(&stale, &rewritten, 4);
+}
+
+/// The stdout of a run that, at its first `date` line (its first date is
+/// committed, and its table not reloaded yet), waits for another whole run of
+/// the job on the same lake: `other` is that run's status and lines.
+struct WithAnotherRun<'a> {
+    root: &'a Path,
+    settings: &'a [(&'a str, &'a str)],
+    out: Vec<u8>,
+    other: Option<(i32, Vec<Value>)>,
+}
+
+impl Write for WithAnotherRun<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.out.extend_from_slice(buf);
+        let committed = self
+            .out
+            .strip_suffix(b"\n")
+            .and_then(|lines| lines.rsplit(|byte| *byte == b'\n').next())
+            .and_then(|line| serde_json::from_slice::<Value>(line).ok())
+            .is_some_and(|line| line["event"] == "date");
+        if committed && self.other.is_none() {
+            let (root, settings) = (self.root, self.settings);
+            // On a thread and a runtime of its own: this thread is inside the
+            // first run, which goes on when the other is done.
+            let other = || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(job(root, settings))
+            };
+            self.other = Some(std::thread::scope(|scope| {
+                scope.spawn(other).join().unwrap()
+            }));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Two runs of the job over a table with three dates to compact. The first
+/// plans the three and commits the newest; before it reloads its table, the
+/// second compacts the two dates left. The first then starts them from the
+/// reloaded table, with its plan of before: each is a conflict, and every date
+/// keeps its rows once.
+#[tokio::test]
+async fn two_runs_of_a_backlog_compact_each_date_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut table = create_logs(root).await;
+    let mut days = Vec::new();
+    for (index, (_, day)) in DAYS[..3].iter().enumerate() {
+        let rows = writer_order(26_000_000 + 90 * index as i64, 90, 10);
+        for part in rows.chunks(300) {
+            table = write_file(table, part, *day, true).await;
+        }
+        days.push(rows);
+    }
+    let dates: Vec<&str> = DAYS[..3].iter().map(|(date, _)| *date).collect();
+    // No VACUUM: the parts a compaction removed stay on disk, as they do for
+    // the table's retention.
+    let settings = [("VACUUM", "0")];
+    let mut out = WithAnotherRun {
+        root,
+        settings: &settings,
+        out: Vec::new(),
+        other: None,
+    };
+    let status = job_to(root, "logs", &settings, &mut out).await;
+    let lines = json_lines(out.out);
+    let (other_status, other_lines) = out.other.expect("the first run committed a date");
+    assert_eq!(other_status, 0, "{other_lines:?}");
+    assert_eq!(
+        table_line(&other_lines)["dates_to_compact"],
+        serde_json::json!(dates[..2]),
+        "the second run compacted the dates the first had not started"
+    );
+
+    let mut found = Vec::new();
+    for date in &dates {
+        let (rows, files, _) = date_rows(root, date).await;
+        found.push((*date, rows.len(), files));
+    }
+    let once: Vec<(&str, usize, usize)> = dates.iter().map(|date| (*date, 900, 1)).collect();
+    assert_eq!(
+        found, once,
+        "rows and active files of each date; the first run: {lines:?}"
+    );
+    for (date, rows) in dates.iter().zip(&days) {
+        let (after, _, ordered) = date_rows(root, date).await;
+        assert_eq!(after, expected(rows), "{date}");
+        assert!(ordered, "{date}");
+        // The three parts and one compacted file.
+        assert_eq!(files_on_disk(root, date), 4, "{date}");
+    }
+    assert_eq!(optimized_dates(root, "logs"), dates, "one commit a date");
+
+    assert_eq!(status, 0, "a conflict fails no run: {lines:?}");
+    let line = table_line(&lines);
+    assert_eq!(line["errors"], serde_json::json!([]), "{line}");
+    assert_eq!(line["conflicts"].as_array().unwrap().len(), 2, "{line}");
+    assert_eq!(line["dates_to_compact"], serde_json::json!(dates), "{line}");
+    let committed: Vec<&str> = events(&lines, "date")
+        .iter()
+        .map(|line| line["date"].as_str().unwrap())
+        .collect();
+    assert_eq!(committed, dates[2..], "{lines:?}");
+    let lost = events(&lines, "date_error");
+    let lost_dates: Vec<&str> = lost
+        .iter()
+        .map(|line| line["date"].as_str().unwrap())
+        .collect();
+    assert_eq!(lost_dates, [dates[1], dates[0]], "{lines:?}");
+    assert!(lost.iter().all(|line| line["conflict"] == true), "{lost:?}");
 }
