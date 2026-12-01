@@ -77,6 +77,7 @@ firehose-parquet/
 ├── blocks/                                 # chain mappers + unified binary
 │   ├── src/
 │   │   ├── bin/main.rs                     # `fireparq` entrypoint and command dispatch
+│   │   ├── bin/tests/                      # unit tests of the binary, one file per area (cli.rs, start_stop.rs, ...)
 │   │   ├── bin/ingestion/                  # `build`: mod.rs, setup.rs (endpoint/resume), runtime.rs
 │   │   ├── chain.rs                        # ChainKind / ChainProfile per chain family
 │   │   ├── schema_docs.rs                  # renders docs/schemas/ (examples/dump_schemas.rs writes it)
