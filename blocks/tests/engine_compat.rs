@@ -2100,7 +2100,7 @@ fn reading_tables_documents_every_checked_family_and_type() {
 /// lake:
 ///
 /// ```sh
-/// FIREPARQ_RGW_ENDPOINT=https://rgw.example.org FIREPARQ_RGW_BUCKET=ethereum-mainnet \
+/// FIREPARQ_RGW_ENDPOINT=https://rgw.example.org FIREPARQ_RGW_BUCKET=eth-v1-datasets \
 /// FIREPARQ_DUCKDB=/path/to/duckdb-2.0.1 \
 /// cargo test -p blocks --test engine_compat anonymous -- --nocapture
 /// ```

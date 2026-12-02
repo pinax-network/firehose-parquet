@@ -12,7 +12,7 @@ the `{chain}` placeholder anywhere in the path or S3 key prefix:
 |---|---|
 | `./output` | `./output` |
 | `./output/{chain}` | `./output/mainnet` |
-| `s3://ethereum-mainnet` or `s3://ethereum-mainnet/` | `s3://ethereum-mainnet` (the bucket root) |
+| `s3://eth-v1-datasets` or `s3://eth-v1-datasets/` | `s3://eth-v1-datasets` (the bucket root) |
 | `s3://datasets/{chain}` | `s3://datasets/mainnet` |
 | `s3://datasets/v1/{chain}/raw` | `s3://datasets/v1/mainnet/raw` |
 | `./output/{{chain}}` | `./output/{chain}` (escaped braces) |

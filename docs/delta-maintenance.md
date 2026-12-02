@@ -304,7 +304,7 @@ DRY_RUN=1 LAKE_ROOT=output/mainnet LAKE_TABLES=blocks,transactions,logs \
 In a container, the writer's image runs it, `fireparq` being its entrypoint:
 
 ```bash
-docker run --rm -e DRY_RUN=1 -e LAKE_BUCKET=ethereum-mainnet -e LAKE_TABLES=blocks \
+docker run --rm -e DRY_RUN=1 -e LAKE_BUCKET=eth-v1-datasets -e LAKE_TABLES=blocks \
   -e S3_ENDPOINT=https://rgw.example.internal -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
   ghcr.io/pinax-network/firehose-parquet:1.8.0 maintenance
 ```

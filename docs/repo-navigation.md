@@ -89,7 +89,8 @@ Related docs:
     - `src/metrics.rs`: Prometheus registry, `/metrics`, `/health` and `/ready`.
   - `tests/parquet_compatibility.rs`: reads the Parquet 58 files of `tests/fixtures/parquet58/` (never regenerate them) with the current Parquet crate.
 - `blocks/`: chain-specific mapping crate and the unified `fireparq` binary.
-  - `src/bin/main.rs`: `fireparq` entrypoint, command dispatch (`Commands::*`), shared ingestion helpers, and the `.env.example` drift test.
+  - `src/bin/main.rs`: `fireparq` entrypoint, command dispatch (`Commands::*`) and shared ingestion helpers.
+  - `src/bin/tests/`: unit tests of the binary's private items, one file per area (`cli.rs`, `start_stop.rs`, `cursor.rs`, `timestamps.rs`, ...), including the `.env.example` drift test in `cli.rs`.
   - `src/bin/ingestion/mod.rs`: `run_ingestion`, the `fireparq build` orchestration; dataset ownership outlives the session and runtime.
   - `src/bin/ingestion/setup.rs`: endpoint preflight (EndpointInfo, block type, encodings), resumed configuration and metrics labels.
   - `src/bin/ingestion/runtime.rs`: ordered receive/filter/routing state and flush windows; only the borrowed session commits authority and mirrors.
@@ -157,7 +158,7 @@ Related docs:
 - Add/change a CLI flag or subcommand:
   - `firehose-parquet/src/cli.rs` (flags and subcommands); `cli/configuration.rs` (config conversion and value validation); `cli/paths.rs` (input/output policy).
   - `blocks/src/bin/main.rs` (dispatch) and `blocks/src/bin/ingestion/setup.rs` (ingestion configuration).
-  - Update `.env.example` when a flag reads an environment variable (a test in `blocks/src/bin/main.rs` fails otherwise), the flag tables in `docs/cli.md`, and `docs/releases/unreleased.md`.
+  - Update `.env.example` when a flag reads an environment variable (a test in `blocks/src/bin/tests/cli.rs` fails otherwise), the flag tables in `docs/cli.md`, and `docs/releases/unreleased.md`.
 - Change a table schema (add, rename or retype a column, add a table):
   - `blocks/src/<chain>/schema.rs` and `mapper.rs`.
   - Regenerate the reference with `cargo run -p blocks --example dump_schemas` and commit `docs/schemas/<chain>.md`; the drift test fails otherwise.

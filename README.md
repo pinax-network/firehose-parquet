@@ -93,7 +93,7 @@ fireparq build \
   --network mainnet \
   --start-block 20000000 \
   --stop-block 20001000 \
-  --output s3://ethereum-mainnet
+  --output s3://eth-v1-datasets
 ```
 
 Without `--stop-block`, `build` keeps following finalized blocks, and a restart
@@ -130,7 +130,7 @@ writer on the bucket fails with `bucket ownership is held`), and the
 `fireparq maintenance` job hourly beside it, with a weekly full VACUUM.
 
 ```bash
-OUTPUT=s3://ethereum-mainnet \
+OUTPUT=s3://eth-v1-datasets \
 FLUSH_INTERVAL_SECS=60 \
 METRICS_PORT=9102 \
 fireparq build --network mainnet

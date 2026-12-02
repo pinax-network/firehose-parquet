@@ -115,3 +115,8 @@ empty when the release is cut.
   of the data Firehose gives, not a rule `fireparq` enforces; and the root
   calls of Firehose block version 3 (Ethereum up to block 22,431,083) all have
   `begin_ordinal = 0`, so ordinals are not unique within those blocks.
+- **The binary's unit tests have files of their own.** The 157 unit tests of
+  `blocks/src/bin/main.rs` moved, unchanged, to `blocks/src/bin/tests/`, one
+  file per area (`cli.rs`, `start_stop.rs`, `cursor.rs`, `timestamps.rs`,
+  `file_metadata.rs`, `block_types.rs`, `chain_features.rs`, `output.rs`,
+  `runtime.rs`). `main.rs` goes from 5,280 lines to 1,704.
