@@ -6,7 +6,7 @@
 # checkpoint and log cleanup, and a weekly full VACUUM with the enforced 168 h
 # retention. See docs/delta-maintenance.md and docs/design/delta-lake.md §9.
 #
-# Placeholders: the namespace `lake`, the bucket `ethereum-mainnet`, the
+# Placeholders: the namespace `lake`, the bucket `eth-v1-datasets`, the
 # endpoint `https://rgw.example.internal` and the Secret `delta-maintenance-s3`.
 #
 # 1. Credentials: an RGW (S3) user for maintenance only, limited to Get, Put,
@@ -36,7 +36,7 @@ metadata:
   name: delta-maintenance-settings
   namespace: lake
 data:
-  LAKE_BUCKET: ethereum-mainnet
+  LAKE_BUCKET: eth-v1-datasets
   # Every table of the network's block type (docs/schemas/evm.md for EVM).
   # A HyperCore network has twelve (docs/schemas/hypercore.md):
   # blocks,fills,outcome_fills,liquidations,transfers,bridge_transfers,

@@ -1365,7 +1365,7 @@ mod tests {
     #[test]
     fn credentials_are_redacted() {
         let env: BTreeMap<&str, &str> = BTreeMap::from([
-            ("LAKE_BUCKET", "ethereum-mainnet"),
+            ("LAKE_BUCKET", "eth-v1-datasets"),
             ("LAKE_TABLES", "blocks"),
             ("AWS_ACCESS_KEY_ID", "the-key"),
             ("AWS_SECRET_ACCESS_KEY", "the-secret"),
@@ -1373,7 +1373,7 @@ mod tests {
         ]);
         let lookup = |name: &str| env.get(name).map(|value| value.to_string());
         let settings = Settings::from_env(&lookup).unwrap();
-        assert_eq!(settings.root, "s3://ethereum-mainnet");
+        assert_eq!(settings.root, "s3://eth-v1-datasets");
         assert_eq!(
             settings.redact("the-key the-secret the-token"),
             "*** *** ***"

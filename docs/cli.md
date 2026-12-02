@@ -399,16 +399,16 @@ Displays the metadata of a single Parquet file, such as a table's data file, a D
 fireparq inspect ./output/mainnet/blocks/date=2026-01-15/part-v1-<...>.parquet
 
 # Resolve a shorthand key against S3_BUCKET when no local path matches
-S3_BUCKET=ethereum-mainnet fireparq inspect _fireparq/cursor.parquet
+S3_BUCKET=eth-v1-datasets fireparq inspect _fireparq/cursor.parquet
 
 # Inspect a data file of an S3 table
-fireparq inspect s3://ethereum-mainnet/blocks/date=2026-01-15/part-v1-<...>.parquet
+fireparq inspect s3://eth-v1-datasets/blocks/date=2026-01-15/part-v1-<...>.parquet
 
 # Show only schema fields, including explicit nullability
-fireparq inspect s3://ethereum-mainnet/_fireparq/cursor.parquet --schema-only
+fireparq inspect s3://eth-v1-datasets/_fireparq/cursor.parquet --schema-only
 
 # Emit machine-readable schema JSON for a single parquet artifact
-fireparq inspect s3://ethereum-mainnet/_fireparq/cursor.parquet --schema-only --json
+fireparq inspect s3://eth-v1-datasets/_fireparq/cursor.parquet --schema-only --json
 ```
 
 Lookup order: explicit `s3://...` URIs win, existing local paths win over shorthand S3 resolution, and only missing relative paths fall back to `s3://<S3_BUCKET>/<path>`.
@@ -431,8 +431,8 @@ Timestamp reversals (a block whose `timestamp` is earlier than the previous bloc
 
 ```bash
 fireparq validate ./output/mainnet/blocks
-S3_BUCKET=ethereum-mainnet fireparq validate blocks
-fireparq validate s3://ethereum-mainnet/blocks
+S3_BUCKET=eth-v1-datasets fireparq validate blocks
+fireparq validate s3://eth-v1-datasets/blocks
 
 # Solana: allow skipped slots (normal chain behavior, not data corruption)
 fireparq validate s3://solana-mainnet-beta/blocks --allow-gaps
@@ -481,14 +481,14 @@ fireparq recovery status ./output/mainnet
 fireparq recovery recover ./output/mainnet
 
 # Release one exact S3 owner after provider-confirmed request quiescence
-fireparq recovery release s3://ethereum-mainnet \
+fireparq recovery release s3://eth-v1-datasets \
   --expected-owner <owner-uuid-from-status> \
   --expected-generation <generation-from-status> \
   --stopped-writer-evidence <reference> \
   --provider-quiescence-evidence <reference>
 
 # Bind a stopped dataset, copied with `aws s3 sync`, to its new root
-fireparq recovery rebind s3://ethereum-mainnet-v2 --from s3://ethereum-mainnet
+fireparq recovery rebind s3://eth-v2-datasets --from s3://eth-v1-datasets
 
 # Bind a stopped dataset whose bucket was renamed in place to its new name
 fireparq recovery rebind s3://eth-v1-datasets --from s3://eth --renamed

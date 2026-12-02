@@ -26,7 +26,7 @@ SELECT count(*) FROM delta_scan('output/mainnet/blocks') WHERE date = DATE '2026
 -- unsigned requests. Set the endpoint and region of the S3-compatible service.
 CREATE SECRET lake (TYPE s3, KEY_ID '', SECRET '', REGION 'us-east-1',
                     ENDPOINT 'storage.example.com', URL_STYLE 'path');
-SELECT count(*) FROM delta_scan('s3://ethereum-mainnet/blocks')
+SELECT count(*) FROM delta_scan('s3://eth-v1-datasets/blocks')
 WHERE date = DATE '2026-02-25';
 ```
 
@@ -41,7 +41,7 @@ day = blocks.filter(pl.col("date") == datetime.date(2026, 2, 25)).collect()
 # From a bucket with anonymous public read (no credentials, unsigned
 # requests); set the endpoint and region of the S3-compatible service
 remote = pl.scan_delta(
-    "s3://ethereum-mainnet/blocks",
+    "s3://eth-v1-datasets/blocks",
     storage_options={
         "aws_endpoint_url": "https://storage.example.com",
         "aws_region": "us-east-1",
@@ -101,8 +101,8 @@ That gives the **frontier rule**:
 
 ```sql
 -- DuckDB: the frontier first, then the other tables up to it
-SET VARIABLE frontier = (SELECT max(block_num) FROM delta_scan('s3://ethereum-mainnet/blocks'));
-SELECT count(*) FROM delta_scan('s3://ethereum-mainnet/logs')
+SET VARIABLE frontier = (SELECT max(block_num) FROM delta_scan('s3://eth-v1-datasets/blocks'));
+SELECT count(*) FROM delta_scan('s3://eth-v1-datasets/logs')
 WHERE date >= DATE '2026-09-25' AND block_num <= getvariable('frontier');
 ```
 
@@ -190,7 +190,7 @@ only unsigned requests, reads the newest closed day of `blocks` and one other
 table, and compares the two readers' rows, block ranges and pruning:
 
 ```bash
-FIREPARQ_RGW_ENDPOINT=https://storage.example.com FIREPARQ_RGW_BUCKET=ethereum-mainnet \
+FIREPARQ_RGW_ENDPOINT=https://storage.example.com FIREPARQ_RGW_BUCKET=eth-v1-datasets \
 FIREPARQ_DUCKDB=/path/to/duckdb \
 cargo test -p blocks --test engine_compat anonymous -- --nocapture
 ```

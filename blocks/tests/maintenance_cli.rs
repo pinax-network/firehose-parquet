@@ -78,7 +78,7 @@ fn configuration_errors_exit_2_before_any_request() {
     };
     let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
         ("no root", vec![("LAKE_ROOT", "")]),
-        ("two roots", vec![("LAKE_BUCKET", "ethereum-mainnet")]),
+        ("two roots", vec![("LAKE_BUCKET", "eth-v1-datasets")]),
         ("another scheme", vec![("LAKE_ROOT", "gs://bucket/lake")]),
         ("no bucket", vec![("LAKE_ROOT", "s3://")]),
         ("no tables", vec![("LAKE_TABLES", " , ")]),
