@@ -575,7 +575,8 @@ const REPAIR: &str = "`fireparq maintenance` on the source sorts such a date bac
                       writer's order (a repair, `OPTIMIZE_REPAIR_DATES` dates per table per \
                       run); derive it after that";
 
-/// The duplication fixed in v1.8.0, for the messages.
+/// The duplication fixed in v1.8.0 (#717) and v1.9.0 (#756), for the
+/// messages.
 const OVERLAPPING_COMPACTIONS: &str = "two overlapping `fireparq maintenance` runs up to v1.8.0 \
                                        could both compact a date and leave its rows twice \
                                        (#717)";

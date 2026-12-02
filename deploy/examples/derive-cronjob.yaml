@@ -27,9 +27,10 @@
 #
 # 2. `kubectl -n lake apply -f deploy/examples/derive-cronjob.yaml`
 #
-# `fireparq derive` is new after v1.8.0: the image tag below is the one every
-# example of deploy/examples/ carries, and the release that ships derive bumps
-# it. The image is the writer's, ghcr.io/pinax-network/firehose-parquet, whose
+# `fireparq derive` is new in v1.9.0, and so is the maintenance job's
+# `fireparq.maintenance.optimize` rule that keeps it from compacting a derived
+# table: run all three CronJobs on 1.9.0 or later. The image is the writer's,
+# ghcr.io/pinax-network/firehose-parquet, whose
 # ENTRYPOINT is `fireparq`: `args` select the subcommand. The root filesystem
 # is read-only, /tmp is an emptyDir, and the jobs run as an unprivileged user
 # (65534).
@@ -119,7 +120,7 @@ spec:
             - name: derive
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production.
-              image: ghcr.io/pinax-network/firehose-parquet:1.8.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.9.0
               args: ["derive", "core"]
               envFrom:
                 - configMapRef:
@@ -216,7 +217,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: maintenance
-              image: ghcr.io/pinax-network/firehose-parquet:1.8.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.9.0
               args: ["maintenance"]
               envFrom:
                 - configMapRef:
@@ -278,7 +279,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: maintenance
-              image: ghcr.io/pinax-network/firehose-parquet:1.8.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.9.0
               args: ["maintenance"]
               env:
                 - name: FULL_VACUUM
