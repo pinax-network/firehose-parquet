@@ -14,6 +14,7 @@ pub mod encode;
 pub mod flush;
 pub mod grpc;
 pub mod ingest;
+pub mod job;
 mod maintenance;
 pub mod metrics;
 pub mod networks;

@@ -1,5 +1,6 @@
 //! Command-line declarations with stable re-exports of command operations.
 mod configuration;
+pub mod derive;
 pub mod hypercore_reference;
 mod inspect;
 mod paths;
@@ -677,10 +678,13 @@ Example:
     /// The Delta maintenance job, run on a schedule beside `build` (a
     /// Kubernetes CronJob in deploy/examples/delta-maintenance-cronjob.yaml).
     /// For each table: compact closed dates in the writer's row order, VACUUM,
-    /// checkpoint, and clean up the log. Settings are environment variables
-    /// (or an --env-file); it prints one JSON object per line and exits 0 when
-    /// every table was maintained or skipped, 1 when a table failed, 2 for a
-    /// configuration error. See docs/delta-maintenance.md.
+    /// checkpoint, and clean up the log. A table whose property
+    /// `fireparq.maintenance.optimize` is `false` (a derived table) is never
+    /// compacted, and a VACUUM that loses its commit to another writer is a
+    /// conflict for the next run, not a failure. Settings are environment
+    /// variables (or an --env-file); it prints one JSON object per line and
+    /// exits 0 when every table was maintained or skipped, 1 when a table
+    /// failed, 2 for a configuration error. See docs/delta-maintenance.md.
     #[command(after_long_help = "\
 Settings (environment variables):
   LAKE_ROOT or LAKE_BUCKET        Dataset root: s3://bucket[/prefix] or a local path (LAKE_BUCKET=b is s3://b)
@@ -706,6 +710,21 @@ Example:
   DRY_RUN=1 LAKE_ROOT=./output/mainnet LAKE_TABLES=blocks,transactions fireparq maintenance
 ")]
     Maintenance,
+    /// Derive the EVM core tables (ERC-20 and native transfers) from a dataset into a root of their own.
+    ///
+    /// The derive job, run on a schedule beside `build` (a Kubernetes CronJob
+    /// in deploy/examples/derive-cronjob.yaml). It reads the Delta tables that
+    /// `build` wrote, never Firehose, and writes `erc20_transfers` and
+    /// `native_transfers` as Delta tables to a root of their own, never the
+    /// dataset's: the newest blocks first, then history, newest date first, a
+    /// bounded amount per run. A run takes no lock and leaves nothing to
+    /// release when it is killed: every commit is one conditional put, and
+    /// the next run continues from the tables' own logs. It prints one JSON
+    /// object per line and exits 0 when every table reached the source's
+    /// newest block, 1 when a table failed, was refused or fell behind, 2 for
+    /// a configuration error. See docs/derived-tables.md.
+    #[command(after_long_help = derive::SETTINGS_HELP)]
+    Derive(derive::DeriveArgs),
     /// Snapshot HyperLiquid /info into the hl_* reference tables (Delta) beside a HyperCore lake.
     ///
     /// Names and labels HyperCore blocks do not carry (token and pair symbols,

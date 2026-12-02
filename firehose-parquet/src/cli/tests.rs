@@ -2446,3 +2446,404 @@ fn explicit_env_file_argument_is_found_before_clap_parsing() {
     assert!(parse(&["fireparq", "--env-file"]).is_err());
     assert!(parse(&["fireparq", "--env-file="]).is_err());
 }
+
+/// Every environment variable `fireparq derive core` reads.
+const DERIVE_CORE_ENV: [&str; 13] = [
+    "DERIVE_SOURCE",
+    "DERIVE_OUTPUT",
+    "DERIVE_TABLES",
+    "DERIVE_MAX_SECONDS",
+    "DERIVE_MAX_DATES",
+    "DERIVE_CONCURRENCY",
+    "DERIVE_FILE_ROWS",
+    "DERIVE_ADOPT_SOURCE",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_REGION",
+    "AWS_ENDPOINT_URL_S3",
+];
+
+/// `derive core` with none of its variables in the environment.
+fn without_derive_env() -> Vec<EnvVarGuard> {
+    DERIVE_CORE_ENV
+        .into_iter()
+        .map(EnvVarGuard::remove)
+        .collect()
+}
+
+fn derive_core(args: &[&str]) -> Result<derive::CoreArgs, clap::Error> {
+    let arguments = ["test-cli", "derive", "core"];
+    let arguments: Vec<&str> = arguments.iter().chain(args).copied().collect();
+    match try_parse(&arguments)?.command {
+        Some(Commands::Derive(derive::DeriveArgs {
+            job: derive::DeriveJob::Core(core),
+        })) => Ok(core),
+        other => panic!("expected derive core, got {other:?}"),
+    }
+}
+
+#[test]
+#[serial]
+fn derive_core_defaults_are_unset_roots_and_the_documented_numbers() {
+    let _env = without_derive_env();
+    let core = derive_core(&[]).unwrap();
+    assert_eq!((core.source, core.output, core.tables), (None, None, None));
+    assert_eq!(core.max_seconds, 600);
+    assert_eq!(core.max_dates, None);
+    assert_eq!(core.concurrency, 2);
+    assert_eq!(core.file_rows, 4_000_000);
+    assert!(!core.adopt_source);
+    let aws = AwsConfig::from(&core.aws);
+    assert_eq!(
+        (
+            aws.aws_access_key_id,
+            aws.aws_secret_access_key,
+            aws.aws_session_token,
+            aws.aws_region,
+            aws.aws_endpoint_url
+        ),
+        (None, None, None, None, None)
+    );
+}
+
+#[test]
+fn derive_core_declares_exactly_its_environment_names_and_hides_their_values() {
+    let command = TestCli::command();
+    let core = command
+        .find_subcommand("derive")
+        .and_then(|derive| derive.find_subcommand("core"))
+        .expect("derive core");
+    let mut declared: Vec<String> = core
+        .get_arguments()
+        .filter_map(|arg| {
+            let name = arg.get_env()?.to_string_lossy().into_owned();
+            assert!(arg.is_hide_env_values_set(), "{name} would show its value");
+            Some(name)
+        })
+        .collect();
+    declared.sort();
+    let mut expected = DERIVE_CORE_ENV.map(str::to_owned).to_vec();
+    expected.sort();
+    assert_eq!(declared, expected);
+    // Every option of the job follows the job: `derive` itself has none.
+    let derive = command.find_subcommand("derive").unwrap();
+    assert!(derive.get_arguments().all(|arg| arg.get_env().is_none()));
+    assert!(derive
+        .get_arguments()
+        .all(|arg| arg.get_long().is_none_or(|long| long == "help")));
+}
+
+/// `derive core --help` says which region the job uses without one; the
+/// shared AWS arguments of every other command keep their own text.
+#[test]
+fn derive_core_states_its_region_default_and_no_other_command_changes() {
+    fn regions(command: &clap::Command, path: &str, found: &mut Vec<(String, String)>) {
+        for arg in command.get_arguments() {
+            if arg.get_id() == "aws_region" {
+                let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
+                found.push((path.to_owned(), help));
+            }
+        }
+        for subcommand in command.get_subcommands() {
+            let path = format!("{path} {}", subcommand.get_name());
+            regions(subcommand, &path, found);
+        }
+    }
+    let mut found = Vec::new();
+    regions(&TestCli::command(), "test-cli", &mut found);
+    assert!(found.len() > 2, "{found:?}");
+    for (path, help) in &found {
+        if path == "test-cli derive core" {
+            assert_eq!(help, derive::AWS_REGION_HELP);
+        } else {
+            assert_eq!(help, "AWS region (for S3 access)", "{path}");
+        }
+    }
+    assert!(found.iter().any(|(path, _)| path == "test-cli derive core"));
+    assert_eq!(
+        derive::AWS_REGION_HELP,
+        "AWS region of both roots (default: us-east-1)"
+    );
+    // The value stays hidden, as every credential's is.
+    let core = TestCli::command();
+    let core = core
+        .find_subcommand("derive")
+        .and_then(|derive| derive.find_subcommand("core"))
+        .unwrap();
+    let region = core
+        .get_arguments()
+        .find(|arg| arg.get_id() == "aws_region")
+        .unwrap();
+    assert!(region.is_hide_env_values_set());
+    assert_eq!(region.get_help_heading(), Some("AWS / S3"));
+}
+
+#[test]
+#[serial]
+fn derive_core_reads_every_setting_from_its_variable_and_a_flag_overrides_it() {
+    let _env = without_derive_env();
+    let _set: Vec<EnvVarGuard> = [
+        ("DERIVE_SOURCE", "s3://ethereum-mainnet"),
+        ("DERIVE_OUTPUT", "s3://ethereum-mainnet-core/"),
+        ("DERIVE_TABLES", "native_transfers, erc20_transfers"),
+        ("DERIVE_MAX_SECONDS", "0"),
+        ("DERIVE_MAX_DATES", "30"),
+        ("DERIVE_CONCURRENCY", "4"),
+        ("DERIVE_FILE_ROWS", "1000"),
+        ("DERIVE_ADOPT_SOURCE", "true"),
+        ("AWS_ACCESS_KEY_ID", "synthetic-env-key"),
+        ("AWS_SECRET_ACCESS_KEY", "synthetic-env-secret"),
+        ("AWS_SESSION_TOKEN", "synthetic-env-token"),
+        ("AWS_REGION", "synthetic-env-region"),
+        ("AWS_ENDPOINT_URL_S3", "https://ordinary.example"),
+    ]
+    .into_iter()
+    .map(|(name, value)| EnvVarGuard::set(name, value))
+    .collect();
+    let core = derive_core(&[]).unwrap();
+    assert_eq!(core.source.as_deref(), Some("s3://ethereum-mainnet"));
+    assert_eq!(core.output.as_deref(), Some("s3://ethereum-mainnet-core/"));
+    assert_eq!(
+        core.tables,
+        Some(derive::TableList(vec![
+            "native_transfers".into(),
+            "erc20_transfers".into()
+        ]))
+    );
+    assert_eq!(core.max_seconds, 0);
+    assert_eq!(core.max_dates, Some(derive::DateCap(Some(30))));
+    assert_eq!(core.concurrency, 4);
+    assert_eq!(core.file_rows, 1000);
+    assert!(core.adopt_source);
+    let aws = AwsConfig::from(&core.aws);
+    assert_eq!(aws.aws_access_key_id.as_deref(), Some("synthetic-env-key"));
+    assert_eq!(
+        aws.aws_secret_access_key.as_deref(),
+        Some("synthetic-env-secret")
+    );
+    assert_eq!(
+        aws.aws_session_token.as_deref(),
+        Some("synthetic-env-token")
+    );
+    assert_eq!(aws.aws_region.as_deref(), Some("synthetic-env-region"));
+    assert_eq!(
+        aws.aws_endpoint_url.as_deref(),
+        Some("https://ordinary.example")
+    );
+
+    let core = derive_core(&[
+        "--source",
+        "/lake/mainnet",
+        "--output",
+        "/lake/mainnet-core",
+        "--tables",
+        "erc20_transfers",
+        "--max-seconds",
+        "86400",
+        "--max-dates",
+        "0",
+        "--concurrency",
+        "1",
+        "--file-rows",
+        "2000000",
+        "--aws-endpoint-url",
+        "https://explicit.example",
+    ])
+    .unwrap();
+    assert_eq!(core.source.as_deref(), Some("/lake/mainnet"));
+    assert_eq!(core.output.as_deref(), Some("/lake/mainnet-core"));
+    assert_eq!(
+        core.tables,
+        Some(derive::TableList(vec!["erc20_transfers".into()]))
+    );
+    assert_eq!(core.max_seconds, 86_400);
+    assert_eq!(core.max_dates, Some(derive::DateCap(Some(0))));
+    assert_eq!(core.concurrency, 1);
+    assert_eq!(core.file_rows, 2_000_000);
+    assert_eq!(
+        core.aws.aws_endpoint_url.as_deref(),
+        Some("https://explicit.example")
+    );
+    // A switch has no value on the command line; the variable alone set it.
+    assert!(core.adopt_source);
+    for off in ["false", "0", "no", "off"] {
+        let _off = EnvVarGuard::set("DERIVE_ADOPT_SOURCE", off);
+        assert!(!derive_core(&[]).unwrap().adopt_source, "{off}");
+        assert!(derive_core(&["--adopt-source"]).unwrap().adopt_source);
+    }
+}
+
+/// An empty variable of a ConfigMap is unset: a number is its default, a
+/// list is no list, a switch is off, and a root or a key is passed through
+/// empty for the job to treat as missing.
+#[test]
+#[serial]
+fn derive_core_empty_values_are_unset() {
+    let _env = without_derive_env();
+    let _empty: Vec<EnvVarGuard> = DERIVE_CORE_ENV
+        .into_iter()
+        .map(|name| EnvVarGuard::set(name, ""))
+        .collect();
+    let core = derive_core(&[]).unwrap();
+    assert_eq!(core.source.as_deref(), Some(""));
+    assert_eq!(core.output.as_deref(), Some(""));
+    assert_eq!(core.tables, Some(derive::TableList(Vec::new())));
+    assert_eq!(core.max_seconds, 600);
+    assert_eq!(core.max_dates, Some(derive::DateCap(None)));
+    assert_eq!(core.concurrency, 2);
+    assert_eq!(core.file_rows, 4_000_000);
+    assert!(!core.adopt_source);
+    assert_eq!(core.aws.aws_access_key_id.as_deref(), Some(""));
+    // The same on the command line.
+    let _env = without_derive_env();
+    let core = derive_core(&[
+        "--tables",
+        "",
+        "--max-seconds",
+        "",
+        "--max-dates",
+        " ",
+        "--concurrency",
+        "",
+        "--file-rows",
+        "",
+    ])
+    .unwrap();
+    assert_eq!(core.tables, Some(derive::TableList(Vec::new())));
+    assert_eq!(
+        (core.max_seconds, core.max_dates),
+        (600, Some(derive::DateCap(None)))
+    );
+    assert_eq!((core.concurrency, core.file_rows), (2, 4_000_000));
+}
+
+#[test]
+#[serial]
+fn derive_core_debug_never_shows_a_credential() {
+    let _env = without_derive_env();
+    let _key = EnvVarGuard::set("AWS_ACCESS_KEY_ID", "synthetic-env-key");
+    let _secret = EnvVarGuard::set("AWS_SECRET_ACCESS_KEY", "synthetic-env-secret");
+    let cli = try_parse(&[
+        "test-cli",
+        "derive",
+        "core",
+        "--source",
+        "s3://ethereum-mainnet",
+        "--output",
+        "s3://ethereum-mainnet-core",
+        "--aws-session-token",
+        "synthetic-cli-token",
+        "--aws-endpoint-url",
+        "https://user:synthetic-password@rgw.example",
+    ])
+    .unwrap();
+    let command = cli.command.expect("derive");
+    // `Commands` is what a panic or a log line would print.
+    let debug = format!("{command:?} {command:#?}");
+    assert!(debug.contains("s3://ethereum-mainnet-core"), "{debug}");
+    assert!(debug.contains("max_seconds: 600"), "{debug}");
+    for secret in [
+        "synthetic-env-key",
+        "synthetic-env-secret",
+        "synthetic-cli-token",
+        "synthetic-password",
+    ] {
+        assert!(!debug.contains(secret), "{debug}");
+    }
+    let Commands::Derive(derive::DeriveArgs {
+        job: derive::DeriveJob::Core(core),
+    }) = command
+    else {
+        panic!("expected derive core");
+    };
+    // The values are there; only `Debug` leaves them out.
+    assert_eq!(
+        core.aws.aws_access_key_id.as_deref(),
+        Some("synthetic-env-key")
+    );
+    assert_eq!(
+        core.aws.aws_session_token.as_deref(),
+        Some("synthetic-cli-token")
+    );
+    let help = [
+        try_parse(&["test-cli", "derive", "--help"]),
+        try_parse(&["test-cli", "derive", "core", "--help"]),
+    ]
+    .map(|help| help.expect_err("help").to_string())
+    .join("\n");
+    assert!(help.contains("DERIVE_SOURCE"), "{help}");
+    for secret in ["synthetic-env-key", "synthetic-env-secret"] {
+        assert!(!help.contains(secret), "{help}");
+    }
+}
+
+#[test]
+#[serial]
+fn derive_core_usage_errors_are_claps() {
+    use clap::error::ErrorKind;
+    let _env = without_derive_env();
+    for (arguments, kind) in [
+        // A job is required, and every option follows it.
+        (
+            &["test-cli", "derive"][..],
+            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand,
+        ),
+        (
+            &["test-cli", "derive", "decoded"],
+            ErrorKind::InvalidSubcommand,
+        ),
+        (
+            &["test-cli", "derive", "--source", "/lake", "core"],
+            ErrorKind::UnknownArgument,
+        ),
+        (
+            &["test-cli", "derive", "core", "--max-seconds=-1"],
+            ErrorKind::ValueValidation,
+        ),
+        (
+            &["test-cli", "derive", "core", "--max-seconds", "soon"],
+            ErrorKind::ValueValidation,
+        ),
+        (
+            &["test-cli", "derive", "core", "--max-dates", "all"],
+            ErrorKind::ValueValidation,
+        ),
+        (
+            &["test-cli", "derive", "core", "--concurrency=-2"],
+            ErrorKind::ValueValidation,
+        ),
+        (
+            &["test-cli", "derive", "core", "--concurrency", "two"],
+            ErrorKind::ValueValidation,
+        ),
+        (
+            &["test-cli", "derive", "core", "--file-rows", "4e6"],
+            ErrorKind::ValueValidation,
+        ),
+        (
+            &["test-cli", "derive", "core", "--tables", " , "],
+            ErrorKind::ValueValidation,
+        ),
+        // No shorthand of the read-only commands.
+        (
+            &["test-cli", "derive", "core", "--s3-bucket", "lake"],
+            ErrorKind::UnknownArgument,
+        ),
+    ] {
+        let error = try_parse(arguments)
+            .err()
+            .unwrap_or_else(|| panic!("{arguments:?} should be refused"));
+        assert_eq!(error.kind(), kind, "{arguments:?}: {error}");
+        // Exit status 2, as the help says, with clap's message on stderr.
+        assert_eq!(error.exit_code(), 2, "{arguments:?}");
+        assert!(error.use_stderr(), "{arguments:?}");
+    }
+    // Zero is a number: the job refuses it with a `config_error` line.
+    let core = derive_core(&["--concurrency", "0", "--file-rows", "0"]).unwrap();
+    assert_eq!((core.concurrency, core.file_rows), (0, 0));
+    // A switch that accepts a recreated source is not turned on by a typo.
+    let _typo = EnvVarGuard::set("DERIVE_ADOPT_SOURCE", "ture");
+    let error = derive_core(&[]).expect_err("a typo is not a switch");
+    assert_eq!(error.kind(), ErrorKind::ValueValidation, "{error}");
+}

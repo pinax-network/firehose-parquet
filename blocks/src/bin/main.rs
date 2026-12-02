@@ -73,6 +73,8 @@ Primary workflow:
   `validate` and `recovery` are the utility subcommands.
   `fireparq hypercore-reference` writes HyperLiquid's /info names and labels to
   their own reference tables, beside a HyperCore lake.
+  `fireparq derive` writes the EVM core tables (ERC-20 and native transfers) from
+  a dataset's own tables to a separate root.
   Read the tables with DuckDB (`delta_scan`) or Polars (`scan_delta`).
 
 Examples:
@@ -1664,6 +1666,12 @@ async fn main() -> Result<()> {
                 // pool, so a run cannot hang into its activeDeadlineSeconds.
                 let env = |name: &str| std::env::var(name).ok();
                 let status = fireparq_reference::run(args, &env, Box::new(std::io::stdout())).await;
+                std::process::exit(status);
+            }
+            Commands::Derive(args) => {
+                // Likewise: JSON lines on stdout, and the job's exit status.
+                let env = |name: &str| std::env::var(name).ok();
+                let status = fireparq_derive::run(args, &env, Box::new(std::io::stdout())).await;
                 std::process::exit(status);
             }
             Commands::Inspect {

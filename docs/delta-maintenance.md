@@ -36,7 +36,9 @@ For each table it runs, in order:
    (reported as an error) rather than compacted without its metadata. Days
    compacted by an earlier job keep no metadata until they are compacted
    again. `OPTIMIZE=0` skips this step
-   ([Checkpoint-only runs](#checkpoint-only-runs)).
+   ([Checkpoint-only runs](#checkpoint-only-runs)), and a table whose own
+   property says so is never compacted
+   ([Tables of another writer](#tables-of-another-writer)).
 2. **VACUUM**, lite by default: it deletes only files that a `remove`
    tombstone older than the retention names, and never a part that `build`
    published but has not committed yet. A full VACUUM (`FULL_VACUUM=1`, run
@@ -86,9 +88,13 @@ line goes to stdout:
   left as they are), `vacuum` (`mode`: `lite`, `full` or `off`;
   `retention_hours`, `files_deleted`, and for a full VACUUM
   `iceberg_metadata_kept`: the files in `metadata/` that were old enough to
-  delete and were kept), `checkpoint_version`, `version_after`,
-  `conflicts`, `errors`, `open_date` and `seconds`; or `skipped` with `table`,
-  `reason` and `open_date` for a table that does not exist yet;
+  delete and were kept), `checkpoint_version`, `version_after` (the
+  table's version as the job leaves it: after a VACUUM that failed or lost a
+  race, read again, so its own `VACUUM START` and another writer's commits
+  are counted), `conflicts`, `errors`, `open_date` and `seconds`, and
+  `optimize_skipped` (the reason) for a table whose own property turns
+  OPTIMIZE off; or `skipped` with `table`, `reason` and `open_date` for a
+  table that does not exist yet;
 - `blocks_error` when `blocks` cannot be read (no date is closed then);
 - `done`: `tables`, `failed`, `skipped`, `conflicts` and `seconds`.
 
@@ -96,8 +102,9 @@ The exit status is 0 when every table was maintained or skipped, 1 when a
 table failed, or 2 for a configuration error (a single `config_error` line,
 before any request). A conflict is a lost commit race only (another
 compaction of the same day, a metadata or protocol change, too many commit
-attempts, or a version that already exists), left to the next run; any other
-commit error fails the table. See [Overlapping runs](#overlapping-runs). Credentials are read from
+attempts, a version that already exists, or a lite VACUUM whose `VACUUM START`
+or `VACUUM END` commit lost to a writer that replaced files meanwhile), left
+to the next run; any other commit error fails the table. See [Overlapping runs](#overlapping-runs). Credentials are read from
 the environment and redacted from every error.
 
 On S3, log commits are conditional creates (`If-None-Match: *`), as the
@@ -241,6 +248,50 @@ of tables (#717):
   loses the race to a newer one still commits the day again, and so does a
   v1.8.0 job whose plan of the day is stale. Retire or upgrade the old jobs
   before letting runs overlap.
+
+## Tables of another writer
+
+A table that only its own writer may add files to or remove files from says so
+with the table property `fireparq.maintenance.optimize = false` (in the
+table's `metaData.configuration`). The derived tables of
+[`fireparq derive`](derived-tables.md) are created with it: their files carry
+tags, footer keys and Bloom filters that a compaction would drop, and derive
+rewrites a date whole itself once the date closes (its seal, a rewrite with
+`dataChange: false`).
+
+- **Such a table is never compacted**, whatever `OPTIMIZE` and
+  `OPTIMIZE_DATES` say. Its `table` line says why (`optimize_skipped`) and
+  plans no date. VACUUM, the checkpoint and the log cleanup run as on any
+  table. A value that is neither `true` nor `false` is not compacted either,
+  and is an error on the table's line until it is corrected.
+- **A lite VACUUM beside such a writer can lose a commit race.** A commit that
+  removes files with `dataChange: true` (derive replacing a date) between the
+  VACUUM's read of the table and its `VACUUM START` or `VACUUM END` commit
+  makes delta-rs give the VACUUM up. That is a conflict, in the table's
+  `conflicts` and not in its `errors`: the run exits 0, the checkpoint is
+  skipped for that table, and the next run vacuums. The tables of
+  `fireparq build` never see it, because nothing removes their files with a
+  data change.
+
+A root of derived tables has no `blocks` table, which a run with OPTIMIZE on
+reads first to find the closed dates: a store that answers 404 leaves no date
+closed, but one whose policy denies the read answers 403, a `blocks_error`
+that fails the run. Run its maintenance with `OPTIMIZE=0`, `LAKE_TABLES`
+naming the derived tables, and `VACUUM_RETENTION_HOURS=144`: a daily lite
+VACUUM, the weekly `FULL_VACUUM=1` (with `VACUUM_RETENTION_HOURS=168` in its
+own environment), and the checkpoint and log cleanup of every run.
+
+The 144 hours are the tables' 7 days less the daily interval, the rule of the
+[`VACUUM=0` checkpoints](#vacuum-retention-and-schedule): derive writes a
+checkpoint itself after every hundredth commit, at any hour, and a checkpoint
+drops a tombstone once it is older than the 7 days. With the 7 days as the
+daily run's retention, a checkpoint between a tombstone's expiry and the next
+daily run hides its file from the lite VACUUM, and only the weekly full VACUUM
+deletes it, as an untracked file. At 144 hours the daily run deletes it while
+the tombstone is still in the log; a file may be deleted once more the next
+day, which succeeds.
+[`deploy/examples/derive-cronjob.yaml`](../deploy/examples/derive-cronjob.yaml)
+has both CronJobs beside the derive one.
 
 ## Running the job
 

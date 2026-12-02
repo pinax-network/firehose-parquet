@@ -18,7 +18,15 @@ cargo test -p fireparq-reference --locked
 FIREPARQ_DUCKDB=/path/to/duckdb-2.0.1 cargo test -p blocks --locked \
   --test hypercore_reference_cli --test hypercore_reference_s3 --test engine_compat
 
-# Build release (`fireparq`, the maintenance and reference jobs included)
+# The derive job: the crate (rules, planner, commits, source contract, whole
+# runs on disk, the decoder-version guard), the generated schema reference,
+# then the real binary
+cargo test -p fireparq-derive --lib --locked
+cargo test -p blocks --lib schema_docs --locked
+cargo test -p blocks --locked --test derive_cli --test derive_source_columns --test derive_equivalence \
+  --test derive_progress
+
+# Build release (`fireparq`, the maintenance, reference and derive jobs included)
 cargo build --release -p blocks
 
 # Install
@@ -39,7 +47,7 @@ CI pins and the focused test commands.
 ```
 firehose-parquet/
 ├── Cargo.toml                              # workspace root (firehose-protos, firehose-parquet, blocks, maintenance,
-│                                           #   reference)
+│                                           #   reference, derive)
 ├── rust-toolchain.toml                     # the pinned Rust toolchain
 ├── Dockerfile                              # multi-stage Docker build of `fireparq`
 ├── .env.example                            # environment variables template (drift-tested against the CLI)
@@ -52,13 +60,19 @@ firehose-parquet/
 │                                           #   compaction, delta-rs VACUUM, checkpoints, log cleanup)
 ├── reference/                              # `fireparq hypercore-reference`: the HyperLiquid /info reference
 │                                           #   tables (hl_*), their jobs, Delta store, OPTIMIZE and VACUUM
-├── deploy/examples/                        # example Kubernetes manifests (the maintenance and reference CronJobs)
+├── derive/                                 # `fireparq derive`: the derived tables (erc20_transfers,
+│                                           #   native_transfers) from a lake's Delta tables, into a root
+│                                           #   of their own
+├── deploy/examples/                        # example Kubernetes manifests (the maintenance, reference and
+│                                           #   derive CronJobs)
 ├── docs/                                   # user guides, chain notes, design, schema reference (generated),
 │                                           #   release notes, audit records
 ├── firehose-parquet/                       # core library
 │   └── src/
 │       ├── cli.rs, cli/                    # shared Clap args and subcommands; configuration, paths,
-│       │                                   #   inspect and validate helpers, hypercore-reference arguments
+│       │                                   #   inspect and validate helpers, hypercore-reference and
+│       │                                   #   derive arguments
+│       ├── job.rs, job/                    # what the scheduled jobs share: JSON lines, roots, clock
 │       ├── ingest/                         # all-table transactions, output authority, cursor mirror, recovery
 │       ├── date_partition.rs               # the date=YYYY-MM-DD key, formatted and parsed in one place
 │       ├── writer.rs, writer/              # Arrow -> Parquet part encoding, partition routing, protected parts
@@ -118,7 +132,7 @@ use firehose_parquet::cli::{build_config, init_tracing, Commands};
 #[derive(Parser)]
 struct Cli {
     #[command(subcommand)]
-    command: Option<Commands>, // Build(BuildArgs), Maintenance, HypercoreReference, Validate, Inspect, Recovery, Completions
+    command: Option<Commands>, // Build(BuildArgs), Maintenance, Derive, HypercoreReference, Validate, Inspect, Recovery, Completions
 
     #[command(flatten)]
     global: GlobalArgs, // --log-level, --verbose, --env-file
@@ -138,3 +152,24 @@ from the environment ([Delta maintenance](delta-maintenance.md)).
 `firehose-parquet/src/cli/hypercore_reference.rs` and runs
 `fireparq_reference::run` (`reference/`), which prints JSON lines and exits
 with the job's status ([HyperLiquid reference tables](hypercore-reference.md)).
+`Commands::Derive` takes the arguments of
+`firehose-parquet/src/cli/derive.rs` (the job, `core`, and its options) and
+runs `fireparq_derive::run` (`derive/`), which also prints JSON lines and
+exits with the job's status ([Derived tables](derived-tables.md)).
+
+### Changing a derived table
+
+A derived table's columns, source columns, pushed-down filter and rules are
+its `TableSpec` and its module in `derive/src/tables/`. Every row of a date is
+of one decoder version, and a run rebuilds a table only when its version
+rises, so a change to the columns, or to the rows derived from the same
+source, needs a higher `decoder_version` in the table's module. The guard
+`tables::tests::a_changed_shape_or_changed_rows_need_a_higher_decoder_version`
+pins each version to the table's shape and to the rows its rules derive from a
+fixed input; its failure prints the pin to paste. A decoder version never goes
+down. Then regenerate the reference (`cargo run -p blocks --example
+dump_schemas`) and commit `docs/schemas/evm-core.md`.
+
+```bash
+cargo test -p fireparq-derive --lib a_changed_shape_or_changed_rows_need_a_higher_decoder_version --locked
+```

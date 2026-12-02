@@ -6,7 +6,7 @@
 //! count a file that OPTIMIZE replaced (tombstoned, not yet vacuumed) beside
 //! its replacement, and would find the log's checkpoint Parquet files.
 use super::*;
-use crate::delta::store::DeltaStore;
+use crate::delta::store::{s3_read_client, DeltaStore};
 
 // ---------------------------------------------------------------------------
 // Validate
@@ -673,21 +673,6 @@ pub async fn validate_block_range(
     }
     join_block_runs(runs, start, stop, &mut check);
     Ok(check)
-}
-
-/// A read-only client of `bucket` for the Delta log and its data files, on
-/// delta-rs's object_store: default retries, and anonymous requests without
-/// an access key, like fireparq's other read-only clients.
-fn s3_read_client(
-    aws: &AwsConfig,
-    bucket: &str,
-) -> anyhow::Result<std::sync::Arc<dyn object_store_delta::ObjectStore>> {
-    let mut builder = crate::delta::store::s3_builder(aws, bucket)?
-        .with_retry(object_store_delta::RetryConfig::default());
-    if aws.aws_access_key_id.is_none() {
-        builder = builder.with_skip_signature(true);
-    }
-    Ok(std::sync::Arc::new(builder.build()?))
 }
 
 /// One pinned snapshot of a Delta table: its version and active data files.

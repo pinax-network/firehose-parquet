@@ -60,9 +60,27 @@ async fn create_table_with(
     name: &str,
     properties: Vec<(TableProperty, &str)>,
 ) -> DeltaTable {
+    create_table_of(root, name, properties, &[]).await
+}
+
+/// The same, with entries of the table's `metaData.configuration` that are
+/// not Delta's own properties.
+async fn create_table_of(
+    root: &Path,
+    name: &str,
+    properties: Vec<(TableProperty, &str)>,
+    configuration: &[(&str, &str)],
+) -> DeltaTable {
     let lake = Lake::local(root).unwrap();
     let table = DeltaTable::new(lake.log_store(name).unwrap());
-    let mut create = table.create();
+    let mut create = table
+        .create()
+        .with_raise_if_key_not_exists(false)
+        .with_configuration(
+            configuration
+                .iter()
+                .map(|(key, value)| (key.to_string(), Some(value.to_string()))),
+        );
     for (property, value) in properties {
         create = create.with_configuration_property(property, Some(value));
     }
@@ -544,6 +562,144 @@ async fn optimize_off_checkpoints_and_compacts_nothing() {
     );
     let (after, files, _) = date_rows(root, DAYS[0].0).await;
     assert_eq!((after, files), (expected(&rows), 1));
+}
+
+/// The actions of `kind` in every commit of the table's log.
+fn logged(root: &Path, name: &str, kind: &str) -> Vec<Value> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root.join(name).join("_delta_log")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        for line in std::fs::read_to_string(&path).unwrap().lines() {
+            let action: Value = serde_json::from_str(line).unwrap();
+            found.extend(action.get(kind).cloned());
+        }
+    }
+    found
+}
+
+/// A table that turns OPTIMIZE off with its own property, as `fireparq
+/// derive` creates its tables (#745): only its writer adds or removes its
+/// data files. It is never compacted, whatever the settings say, and it is
+/// still vacuumed and checkpointed.
+#[tokio::test]
+async fn a_table_that_turns_optimize_off_is_never_compacted_and_still_vacuumed() {
+    let rows = writer_order(100, 80, 4);
+    // Two parts of one date in the writer's order: what `OPTIMIZE_DATES=all`
+    // concatenates into one file.
+    let two_parts = |root: &Path, configuration: &'static [(&'static str, &'static str)]| {
+        let (root, rows) = (root.to_path_buf(), rows.clone());
+        async move {
+            let table = create_table_of(&root, "logs", Vec::new(), configuration).await;
+            let table = write_file(table, &rows[..160], DAYS[0].1, true).await;
+            write_file(table, &rows[160..], DAYS[0].1, true).await
+        }
+    };
+    let everything_on = [("OPTIMIZE", "1"), ("OPTIMIZE_DATES", "all")];
+
+    // Without the property the date is compacted: the settings above are a
+    // run that compacts.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    two_parts(root, &[]).await;
+    let (status, lines) = job(root, &everything_on).await;
+    assert_eq!(status, 0, "{lines:?}");
+    let line = table_line(&lines);
+    assert_eq!(line["compacted"][0]["files_added"], 1, "{line}");
+    assert_eq!(line.get("optimize_skipped"), None, "{line}");
+    assert_eq!(optimized_dates(root, "logs"), [DAYS[0].0]);
+    assert_eq!(date_rows(root, DAYS[0].0).await.1, 1, "one file");
+
+    // With it, the same table and the same run: nothing is planned.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let table = two_parts(root, &[("fireparq.maintenance.optimize", "false")]).await;
+    let version = table.version();
+    let (status, lines) = job(root, &everything_on).await;
+    assert_eq!(status, 0, "{lines:?}");
+    assert_eq!(lines[0]["optimize"], true, "the run itself compacts");
+    let line = table_line(&lines);
+    assert_eq!(
+        line["optimize_skipped"],
+        "the table property fireparq.maintenance.optimize is false: only the table's own writer \
+         adds or removes its data files",
+        "{line}"
+    );
+    assert_eq!(line["dates_to_compact"], serde_json::json!([]), "{line}");
+    assert_eq!(line["compacted"], serde_json::json!([]), "{line}");
+    assert_eq!(line["errors"], serde_json::json!([]), "{line}");
+    assert_eq!(line["conflicts"], serde_json::json!([]), "{line}");
+    // No add and no remove but the writer's own two files.
+    assert!(optimized_dates(root, "logs").is_empty());
+    assert_eq!(logged(root, "logs", "add").len(), 2);
+    assert!(logged(root, "logs", "remove").is_empty());
+    assert_eq!(line["version_before"], line["version_after"], "{line}");
+    let (after, files, ordered) = date_rows(root, DAYS[0].0).await;
+    assert_eq!((after, files, ordered), (expected(&rows), 2, true));
+    // VACUUM and the checkpoint ran.
+    assert_eq!(line["vacuum"]["mode"], "lite", "{line}");
+    assert_eq!(line["vacuum"]["files_deleted"], 0, "{line}");
+    assert_eq!(
+        line["checkpoint_version"],
+        serde_json::json!(version),
+        "{line}"
+    );
+    assert!(root.join("logs/_delta_log/_last_checkpoint").exists());
+
+    // The writer replaces a file, as a derive run replaces a date: the next
+    // run deletes the replaced file and still compacts nothing.
+    let mut table = DeltaTable::new(Lake::local(root).unwrap().log_store("logs").unwrap());
+    table.load().await.unwrap();
+    let snapshot = table.snapshot().unwrap();
+    let replaced = snapshot.log_data().iter().next().unwrap();
+    let gone = root.join("logs").join(replaced.path().as_ref());
+    let operation = DeltaOperation::Write {
+        mode: SaveMode::Overwrite,
+        partition_by: None,
+        predicate: None,
+    };
+    CommitBuilder::default()
+        .with_actions(vec![Action::Remove(replaced.remove_action(true))])
+        .build(Some(snapshot), table.log_store(), operation)
+        .await
+        .unwrap();
+    assert!(gone.exists());
+    // A tombstone expires when it is older than the retention (0 h here).
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let (status, lines) = job(root, &everything_on).await;
+    assert_eq!(status, 0, "{lines:?}");
+    let line = table_line(&lines);
+    assert_eq!(line["vacuum"]["files_deleted"], 1, "{line}");
+    assert!(!gone.exists(), "the replaced file is deleted");
+    assert_eq!(line["compacted"], serde_json::json!([]), "{line}");
+    assert!(line["optimize_skipped"].is_string(), "{line}");
+    assert!(optimized_dates(root, "logs").is_empty());
+
+    // A value that is neither true nor false is no reason to compact, and is
+    // reported: the table fails until someone says what was meant.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    two_parts(root, &[("fireparq.maintenance.optimize", "sometimes")]).await;
+    let (status, lines) = job(root, &everything_on).await;
+    assert_eq!(status, 1, "{lines:?}");
+    let line = table_line(&lines);
+    assert_eq!(
+        line["errors"],
+        serde_json::json!([
+            "optimize: the table property fireparq.maintenance.optimize is `sometimes`, neither \
+             true nor false: the table is not compacted. Set it to false (never compact) or to \
+             true"
+        ]),
+        "{line}"
+    );
+    assert_eq!(line["compacted"], serde_json::json!([]), "{line}");
+    assert_eq!(
+        date_rows(root, DAYS[0].0).await.1,
+        2,
+        "both parts are there"
+    );
 }
 
 #[tokio::test]

@@ -6,6 +6,7 @@ members = [
     "blocks",
     "maintenance",
     "reference",
+    "derive",
 ]
 
 [workspace.package]

@@ -1,0 +1,313 @@
+# Example Kubernetes CronJobs for the derived tables (#745), to adopt in a
+# deployment repository: `fireparq derive core`, which reads the Delta tables
+# of one network's lake and writes `erc20_transfers` and `native_transfers`
+# into a root of their own, and the maintenance of that root. See
+# docs/derived-tables.md, and docs/delta-maintenance.md ("Tables of another
+# writer").
+#
+# Placeholders: the namespace `lake`, the lake's bucket `eth-v1-datasets`
+# (its writer and maintenance are deploy/examples/delta-maintenance-cronjob.yaml),
+# the derived root's bucket `eth-core-v1-datasets`, the endpoint
+# `https://rgw.example.internal`, and the Secrets `derive-core-s3` and
+# `derive-core-maintenance-s3`.
+#
+# 1. Credentials: two RGW (S3) users, never the writer's or the lake
+#    maintenance's.
+#    - derive-core-s3, for derive: Get and List on `eth-v1-datasets` (the
+#      source is only read; nothing derive sends there writes), and Get, Put,
+#      Delete and List on `eth-core-v1-datasets`. One set of keys serves both
+#      roots.
+#    - derive-core-maintenance-s3, for the derived root's maintenance: Get,
+#      Put, Delete and List on `eth-core-v1-datasets` only.
+#
+#      kubectl -n lake create secret generic derive-core-s3 \
+#        --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...
+#      kubectl -n lake create secret generic derive-core-maintenance-s3 \
+#        --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...
+#
+# 2. `kubectl -n lake apply -f deploy/examples/derive-cronjob.yaml`
+#
+# `fireparq derive` is new after v1.8.0: the image tag below is the one every
+# example of deploy/examples/ carries, and the release that ships derive bumps
+# it. The image is the writer's, ghcr.io/pinax-network/firehose-parquet, whose
+# ENTRYPOINT is `fireparq`: `args` select the subcommand. The root filesystem
+# is read-only, /tmp is an emptyDir, and the jobs run as an unprivileged user
+# (65534).
+#
+# One derive run per output root at a time (`concurrencyPolicy: Forbid`). A
+# run takes no lock: a killed run leaves nothing to release, and a second run
+# beside it only wastes work (it loses each step's commit, deletes what it
+# wrote and exits 0). The first runs start at the source's newest date and
+# then backfill history, newest date first, up to the time budget per run.
+#
+# Sizing, from a run on the Ethereum lake (docs/derived-tables.md, "Measured
+# on Ethereum"): one 2026 date of Ethereum (7,189 blocks, 3.6 M ERC-20 and
+# 1.1 M native rows) peaked at 850 MB and took 29 s + 50 s to backfill from
+# outside the cluster; the first read of an open date not compacted yet took
+# 48 s + 80 s. The default DERIVE_CONCURRENCY=2 backfills two dates at once:
+# about 2 GiB. Lower it on a busier chain, or raise the memory with it.
+#
+# Alert on the derive CronJob's last success: a run that exits 1 (a refusal, a
+# broken rule of the source contract, a table whose head did not reach the
+# lake's newest block) is not a success. With kube-state-metrics:
+#
+#   - alert: DeriveCoreNotSucceeding
+#     expr: time() - kube_cronjob_status_last_successful_time{namespace="lake",cronjob="derive-core"} > 3600
+#     for: 15m
+#   - alert: DeriveCoreMaintenanceNotSucceeding
+#     expr: time() - kube_cronjob_status_last_successful_time{namespace="lake",cronjob="derive-core-maintenance"} > 2 * 86400
+#
+# The JSON lines of a failed run say why: its `table` lines (`state`,
+# `reason`) and a `refused` or `source_unsupported` line.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: derive-core-settings
+  namespace: lake
+data:
+  # The lake `fireparq build` writes (only read) and the derived tables' own
+  # root: never the lake, inside it or above it.
+  DERIVE_SOURCE: s3://eth-v1-datasets
+  DERIVE_OUTPUT: s3://eth-core-v1-datasets
+  # The endpoint of both roots, https only. derive refuses an S3_ENDPOINT or
+  # AWS_ENDPOINT_URL that differs from it.
+  AWS_ENDPOINT_URL_S3: https://rgw.example.internal
+  AWS_REGION: us-east-1
+  # Seconds after which a run starts no date; the dates in flight finish.
+  DERIVE_MAX_SECONDS: "600"
+  # Dates of a backfill batch derived at once; heads, refills and seals run
+  # one date at a time. A run with one 2026 Ethereum date in flight peaked at
+  # 850 MB.
+  DERIVE_CONCURRENCY: "2"
+  # DERIVE_MAX_DATES (default no cap): dates each table backfills, or derives
+  # again from a lower first block (a refill), per run.
+  # Never set DERIVE_ADOPT_SOURCE here: it is for one run, by hand, after the
+  # lake was rebuilt (docs/derived-tables.md, "The source contract").
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: derive-core
+  namespace: lake
+spec:
+  schedule: "*/15 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0 # the next run is the retry
+      # The 600 s budget, then the dates in flight (an Ethereum date took up
+      # to 80 s per table from outside the cluster), with a wide margin. A
+      # killed run loses only the dates it had not committed.
+      activeDeadlineSeconds: 1500
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: derive-core
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: derive
+              # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
+              # image in production.
+              image: ghcr.io/pinax-network/firehose-parquet:1.8.0
+              args: ["derive", "core"]
+              envFrom:
+                - configMapRef:
+                    name: derive-core-settings
+                - secretRef:
+                    name: derive-core-s3
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 2Gi
+                  ephemeral-storage: 256Mi
+                limits:
+                  # A run mostly waits on S3: the first read of an open
+                  # Ethereum date took 2 s of CPU in 128 s.
+                  cpu: "2"
+                  memory: 4Gi
+                  ephemeral-storage: 1Gi
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi
+---
+# The derived root's maintenance: VACUUM, checkpoints and log cleanup, never a
+# compaction. Every derived table has `fireparq.maintenance.optimize = false`,
+# so the job would not compact it anyway; OPTIMIZE=0 also keeps a run from
+# reading `<root>/blocks`, which a derived root does not have (a policy that
+# denies that read fails the run). derive writes a checkpoint after every
+# hundredth commit itself, so one run a day is enough.
+#
+# VACUUM_RETENTION_HOURS is 144: the tables' 7 days less the daily interval.
+# A checkpoint drops a remove tombstone once it is older than the tables' 7
+# days, and a lite VACUUM finds a replaced file only by its tombstone, so the
+# daily run's retention plus its interval must stay below the 7 days (the
+# rule of the lake's VACUUM=0 checkpoints, docs/delta-maintenance.md "VACUUM
+# retention and schedule"). derive checkpoints between the daily runs: with
+# the 7 days, its checkpoint between a tombstone's expiry and the next daily
+# run would leave that file to the weekly full VACUUM. The weekly full VACUUM
+# sets 168 in its own environment, which it requires.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: derive-core-maintenance-settings
+  namespace: lake
+data:
+  LAKE_BUCKET: eth-core-v1-datasets
+  LAKE_TABLES: erc20_transfers,native_transfers
+  OPTIMIZE: "0"
+  VACUUM_RETENTION_HOURS: "144"
+  # The maintenance job reads S3_ENDPOINT, not AWS_ENDPOINT_URL_S3: the same
+  # endpoint as derive's.
+  S3_ENDPOINT: https://rgw.example.internal
+  AWS_REGION: us-east-1
+  AWS_ALLOW_HTTP: "false"
+---
+# Daily lite VACUUM (144 h), checkpoint and log cleanup. A lite VACUUM that
+# loses its commit to a derive run replacing a date (a rebuild, or a refill
+# of the low date) is a conflict, exit 0:
+# the next run vacuums, and that table's checkpoint waits for it.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: derive-core-maintenance
+  namespace: lake
+spec:
+  schedule: "37 2 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0 # the next daily run is the retry
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: derive-core-maintenance
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: maintenance
+              image: ghcr.io/pinax-network/firehose-parquet:1.8.0
+              args: ["maintenance"]
+              envFrom:
+                - configMapRef:
+                    name: derive-core-maintenance-settings
+                - secretRef:
+                    name: derive-core-maintenance-s3
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 512Mi
+                  ephemeral-storage: 256Mi
+                limits:
+                  cpu: "2"
+                  memory: 2Gi
+                  ephemeral-storage: 1Gi
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi
+---
+# Weekly full VACUUM: also deletes untracked files older than 168 h, such as
+# the files of a derive run killed between writing a date and committing it.
+# It runs away from the daily job.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: derive-core-full-vacuum
+  namespace: lake
+spec:
+  schedule: "7 4 * * 0"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0 # the next weekly run is the retry
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: derive-core-full-vacuum
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: maintenance
+              image: ghcr.io/pinax-network/firehose-parquet:1.8.0
+              args: ["maintenance"]
+              env:
+                - name: FULL_VACUUM
+                  value: "1"
+                - name: VACUUM_RETENTION_HOURS
+                  value: "168"
+              envFrom:
+                - configMapRef:
+                    name: derive-core-maintenance-settings
+                - secretRef:
+                    name: derive-core-maintenance-s3
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 512Mi
+                  ephemeral-storage: 256Mi
+                limits:
+                  cpu: "2"
+                  memory: 2Gi
+                  ephemeral-storage: 1Gi
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi

@@ -1039,6 +1039,210 @@ fn hypercore_reference_options_precede_the_job() {
     }
 }
 
+fn derive_settings(args: &[&str]) -> Result<fireparq_derive::Settings, clap::Error> {
+    let arguments = ["fireparq", "derive", "core"];
+    match Cli::try_parse_from(arguments.iter().chain(args))?.command {
+        Some(Commands::Derive(args)) => Ok(fireparq_derive::Settings::from(&args)),
+        other => panic!("expected derive, got {other:?}"),
+    }
+}
+
+/// `derive` is in the root help with a one-line summary, and both of its
+/// help pages end with the settings and the exit statuses.
+#[test]
+fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
+    let root = Cli::command().render_long_help().to_string();
+    assert!(
+        root.contains("Derive the EVM core tables (ERC-20 and native transfers)"),
+        "{root}"
+    );
+    assert!(root.contains("`fireparq derive` writes"), "{root}");
+    let derive = command_help(&["fireparq", "derive", "--help"]);
+    for snippet in ["Jobs:", "<JOB>", "core", "docs/derived-tables.md"] {
+        assert!(derive.contains(snippet), "{snippet}\n{derive}");
+    }
+    let core = command_help(&["fireparq", "derive", "core", "--help"]);
+    for snippet in [
+        "Derived tables:",
+        "AWS / S3:",
+        "Runtime / Logging:",
+        "--source <ROOT>",
+        "--output <ROOT>",
+        "--tables",
+        "--max-seconds",
+        "--max-dates",
+        "--concurrency",
+        "--file-rows",
+        "--adopt-source",
+        "--aws-endpoint-url",
+        "--log-level",
+        // The job's own region default, which the shared option lacks.
+        "AWS region of both roots (default: us-east-1)",
+        "Dates of a backfill batch derived at once; heads, refills and seals run one date at",
+        "Backfill, rebuild or refill at most this many dates per table in one run",
+    ] {
+        assert!(core.contains(snippet), "{snippet}\n{core}");
+    }
+    for help in [&derive, &core] {
+        for snippet in [
+            "DERIVE_SOURCE",
+            "DERIVE_OUTPUT",
+            "DERIVE_TABLES",
+            "DERIVE_MAX_SECONDS",
+            "DERIVE_MAX_DATES",
+            "DERIVE_CONCURRENCY",
+            "DERIVE_FILE_ROWS",
+            "DERIVE_ADOPT_SOURCE",
+            "AWS_ENDPOINT_URL_S3",
+            "Exit status:",
+            "one config_error line, before any request",
+            // A value clap's parsers refuse is exit status 2 without it.
+            "is a usage error instead: clap's message on stderr and no line",
+            "Dates of a backfill batch derived at once (default 2)",
+            "fireparq derive core --source /lake/mainnet",
+        ] {
+            assert!(help.contains(snippet), "{snippet}\n{help}");
+        }
+    }
+}
+
+/// The command line reaches the job's settings, whose defaults are the
+/// library's; an empty value is unset.
+#[test]
+fn derive_options_follow_the_job_and_reach_its_settings() {
+    let settings = derive_settings(&[
+        "--source",
+        "s3://eth-v1-datasets/",
+        "--output",
+        "s3://eth-core-v1-datasets",
+        "--tables",
+        "native_transfers, erc20_transfers",
+        "--max-seconds",
+        "0",
+        "--max-dates",
+        "30",
+        "--concurrency",
+        "4",
+        "--file-rows",
+        "1000",
+        "--adopt-source",
+        "--aws-access-key-id",
+        "synthetic-key",
+        "--aws-secret-access-key",
+        "synthetic-secret",
+        "--aws-region",
+        "us-east-1",
+        "--aws-endpoint-url",
+        "https://datasets-rgw.example",
+    ])
+    .unwrap();
+    assert_eq!(settings.source.as_deref(), Some("s3://eth-v1-datasets/"));
+    assert_eq!(
+        settings.output.as_deref(),
+        Some("s3://eth-core-v1-datasets")
+    );
+    assert_eq!(
+        settings.tables,
+        Some(vec!["native_transfers".into(), "erc20_transfers".into()])
+    );
+    assert_eq!((settings.max_seconds, settings.max_dates), (0, Some(30)));
+    assert_eq!((settings.concurrency, settings.file_rows), (4, 1000));
+    assert!(settings.adopt_source);
+    assert_eq!(
+        settings.aws.aws_access_key_id.as_deref(),
+        Some("synthetic-key")
+    );
+    assert_eq!(
+        settings.aws.aws_endpoint_url.as_deref(),
+        Some("https://datasets-rgw.example")
+    );
+
+    // The defaults are the library's.
+    let given = derive_settings(&[
+        "--source",
+        "/lake/mainnet",
+        "--output",
+        "/lake/mainnet-core",
+    ])
+    .unwrap();
+    let defaults = fireparq_derive::Settings::new();
+    assert_eq!(given.source.as_deref(), Some("/lake/mainnet"));
+    assert_eq!(given.output.as_deref(), Some("/lake/mainnet-core"));
+    assert_eq!(given.tables, defaults.tables);
+    assert_eq!(
+        (given.max_seconds, given.max_dates),
+        (defaults.max_seconds, defaults.max_dates)
+    );
+    assert_eq!(
+        (given.concurrency, given.file_rows, given.adopt_source),
+        (
+            defaults.concurrency,
+            defaults.file_rows,
+            defaults.adopt_source
+        )
+    );
+
+    // An empty value is unset, as an empty environment variable is.
+    let settings = derive_settings(&[
+        "--source",
+        "",
+        "--output",
+        "",
+        "--tables",
+        "",
+        "--max-dates",
+        "",
+        "--max-seconds",
+        "",
+        "--aws-session-token",
+        "",
+        "--aws-endpoint-url",
+        "",
+    ])
+    .unwrap();
+    assert_eq!((settings.source, settings.output), (None, None));
+    assert_eq!(settings.tables, None);
+    assert_eq!(
+        (settings.max_seconds, settings.max_dates),
+        (defaults.max_seconds, None)
+    );
+    assert_eq!(settings.aws.aws_session_token, None);
+    assert_eq!(settings.aws.aws_endpoint_url, None);
+
+    // Zero reaches the job, whose `config_error` refuses it.
+    let settings = derive_settings(&["--concurrency", "0", "--file-rows", "0"]).unwrap();
+    assert_eq!((settings.concurrency, settings.file_rows), (0, 0));
+
+    for (args, kind) in [
+        (
+            &["--max-seconds=-1"][..],
+            clap::error::ErrorKind::ValueValidation,
+        ),
+        (&["--tables", ","], clap::error::ErrorKind::ValueValidation),
+        // Not a number at all: clap's usage error, exit status 2 and no
+        // `config_error` line, as the help says.
+        (
+            &["--concurrency", "two"],
+            clap::error::ErrorKind::ValueValidation,
+        ),
+        (
+            &["--root", "./other"],
+            clap::error::ErrorKind::UnknownArgument,
+        ),
+        (&["core"], clap::error::ErrorKind::UnknownArgument),
+    ] {
+        let error = derive_settings(args)
+            .err()
+            .unwrap_or_else(|| panic!("{args:?} should be refused"));
+        assert_eq!(error.kind(), kind, "{args:?}: {error}");
+        assert_eq!(error.exit_code(), 2, "{args:?}");
+    }
+    // Options before the job are refused: none belongs to `derive`.
+    let error = Cli::try_parse_from(["fireparq", "derive", "--source", "/lake", "core"])
+        .expect_err("options follow the job");
+    assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+}
+
 #[test]
 fn test_build_subcommand_rejects_removed_partition_index_flags() {
     for (flag, value) in [

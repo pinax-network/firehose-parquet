@@ -760,6 +760,7 @@ dependencies = [
  "deltalake-core",
  "firehose-parquet",
  "firehose-protos",
+ "fireparq-derive",
  "fireparq-maintenance",
  "fireparq-reference",
  "futures",
@@ -1496,6 +1497,25 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+]
+
+[[package]]
+name = "fireparq-derive"
+version = "1.8.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "deltalake-core",
+ "firehose-parquet",
+ "fireparq-maintenance",
+ "futures",
+ "num-bigint",
+ "object_store 0.13.2",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

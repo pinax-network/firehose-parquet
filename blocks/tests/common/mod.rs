@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
+pub mod derive;
 pub mod info;
 
 /// The DuckDB CLI, or `None` locally when it is missing.
@@ -397,7 +398,7 @@ pub async fn delta_read(table: &DeltaTable) -> DeltaRead {
         .map(|field| (field.name().clone(), field.data_type().to_string()))
         .collect();
     DeltaRead {
-        version: table.version().unwrap() as u64,
+        version: table.version().unwrap(),
         files,
         txn,
         types,

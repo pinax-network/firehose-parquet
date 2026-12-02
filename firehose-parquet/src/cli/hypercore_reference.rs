@@ -209,7 +209,7 @@ pub const TIME_BUDGET_SECONDS: f64 = 240.0;
 pub const MAX_PROBES: u32 = 80;
 
 /// A number, or `default` when `text` is blank: an empty variable is unset.
-fn number_or<T: std::str::FromStr>(text: &str, default: T) -> Result<T, String>
+pub(super) fn number_or<T: std::str::FromStr>(text: &str, default: T) -> Result<T, String>
 where
     T::Err: std::fmt::Display,
 {

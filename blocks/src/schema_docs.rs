@@ -14,17 +14,24 @@
 //! `blocks/src/<chain>/schema.rs` (and the canonical fields in
 //! `firehose_parquet::traits`), copied into the tables below: update both
 //! together.
+//!
+//! The tables `fireparq derive` writes are no mapper's: `evm-core.md` is
+//! rendered from their specifications (`fireparq_derive::tables`), which hold
+//! the columns, their descriptions, the source column of each and the rules.
+//! Generation fails when a specification reads a source column the mapper
+//! does not write in that Delta type and nullability.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use arrow::datatypes::{DataType, Field, SchemaRef};
 use firehose_parquet::delta::types::{Conversion, DecimalColumn, PARTITION_COLUMN};
 use firehose_parquet::encode::EncodeBytes;
 use firehose_parquet::ingest::EvmOptInGroup;
 use firehose_parquet::traits::timestamp_millis_utc_type;
+use fireparq_derive::tables::{Family, TableSpec, Tier, PARTITION};
 
 use crate::chain::{ChainKind, MapperOptions, OptInTables};
 
@@ -63,21 +70,30 @@ pub fn docs_dir() -> PathBuf {
         .join("docs/schemas")
 }
 
-/// Render `README.md` and one file per chain family.
+/// Render `README.md`, one file per chain family and one per tier of derived
+/// tables.
 pub fn render_all() -> Result<Vec<SchemaDoc>> {
     let references = ChainKind::ALL
         .into_iter()
         .map(chain_reference)
         .collect::<Result<Vec<_>>>()?;
     check_descriptions(&references)?;
+    let derived = derived_references()?;
+    for reference in &derived {
+        check_derived_sources(reference)?;
+    }
 
     let mut docs = vec![SchemaDoc {
         file_name: "README.md".to_string(),
-        contents: render_index(&references),
+        contents: render_index(&references, &derived),
     }];
     docs.extend(references.iter().map(|reference| SchemaDoc {
         file_name: format!("{}.md", reference.kind.label()),
         contents: render_chain(reference),
+    }));
+    docs.extend(derived.iter().map(|reference| SchemaDoc {
+        file_name: reference.file_name(),
+        contents: render_derived(reference),
     }));
     Ok(docs)
 }
@@ -2072,6 +2088,138 @@ fn chain_reference(kind: ChainKind) -> Result<ChainReference> {
 }
 
 // ---------------------------------------------------------------------------
+// Derived tables, from their specifications
+// ---------------------------------------------------------------------------
+
+/// One tier of derived tables of one block family (`fireparq derive
+/// <tier>`): one file, `<family>-<tier>.md`.
+struct DerivedReference {
+    family: Family,
+    tier: Tier,
+    /// The family's mapper, whose tables the tier is derived from.
+    kind: ChainKind,
+    /// In the registry's order.
+    tables: Vec<&'static TableSpec>,
+}
+
+impl DerivedReference {
+    /// `evm-core.md`.
+    fn file_name(&self) -> String {
+        format!("{}-{}.md", self.family.label(), self.tier.label())
+    }
+
+    /// `EVM core`.
+    fn title(&self) -> String {
+        format!("{} {}", chain_title(self.kind), self.tier.label())
+    }
+}
+
+/// Every tier `fireparq derive` has, from the registries of
+/// `fireparq_derive::tables`: so far the EVM core tier.
+fn derived_references() -> Result<Vec<DerivedReference>> {
+    let mut references: Vec<DerivedReference> = Vec::new();
+    for spec in fireparq_derive::tables::core() {
+        match references
+            .iter_mut()
+            .find(|reference| reference.family == spec.family && reference.tier == spec.tier)
+        {
+            Some(reference) => reference.tables.push(spec),
+            None => references.push(DerivedReference {
+                family: spec.family,
+                tier: spec.tier,
+                kind: ChainKind::from_label(spec.family.label()).with_context(|| {
+                    format!(
+                        "schema_docs: {} is derived from the family `{}`, which no mapper writes",
+                        spec.name,
+                        spec.family.label()
+                    )
+                })?,
+                tables: vec![spec],
+            }),
+        }
+    }
+    Ok(references)
+}
+
+/// The Delta data file schema of every table `kind`'s mapper writes on a
+/// final-only stream with every table enabled: what a derivation reads.
+fn source_schemas(kind: ChainKind) -> Result<Vec<(String, arrow::datatypes::Schema)>> {
+    let encoding = kind.default_bytes_encoding();
+    let types = kind.profile().delta_types();
+    mapper_tables(kind, Toggles::defaults(kind).options(false, &encoding))?
+        .into_iter()
+        .map(|(name, schema)| {
+            let data = types.data_schema(&name, &schema)?;
+            Ok((name, data))
+        })
+        .collect()
+}
+
+/// `long` NOT NULL, or `string` (nullable).
+fn typed(delta_type: &str, nullable: bool) -> String {
+    let null = if nullable { "(nullable)" } else { "NOT NULL" };
+    format!("`{delta_type}` {null}")
+}
+
+/// Every source column a specification names is a column the family's mapper
+/// writes, in the Delta type and with the nullability the specification
+/// reads it as. `fireparq-derive` cannot depend on this crate, so this is
+/// where a renamed or retyped raw column meets the derivations that read it,
+/// before a run does.
+fn check_derived_sources(reference: &DerivedReference) -> Result<()> {
+    let kind = reference.kind;
+    let encoding = kind.default_bytes_encoding();
+    ensure!(
+        encoding == EncodeBytes::Hex,
+        "schema_docs: derived tables read byte values as `0x` hex text, and a {kind} lake is \
+         written in `{}`",
+        encoding_label(&encoding)
+    );
+    let sources = source_schemas(kind)?;
+    let written = |reader: &str, table: &str, column: &str| -> Result<(String, bool)> {
+        let (_, schema) = sources
+            .iter()
+            .find(|(name, _)| name == table)
+            .with_context(|| {
+                format!("schema_docs: {reader} reads `{table}`, a table the {kind} mapper lacks")
+            })?;
+        let field = schema.field_with_name(column).map_err(|_| {
+            anyhow!(
+                "schema_docs: {reader} reads `{table}.{column}`, a column the {kind} mapper's \
+                 `{table}` lacks"
+            )
+        })?;
+        Ok((delta_type_name(field.data_type()), field.is_nullable()))
+    };
+    for spec in &reference.tables {
+        for source in spec.sources() {
+            for read in source.columns {
+                let (delta_type, nullable) = written(spec.name, source.name, read.name)?;
+                ensure!(
+                    delta_type == read.ty.delta_name() && nullable == read.nullable,
+                    "schema_docs: {} reads `{}.{}` as {}, and the {kind} mapper writes it as {}",
+                    spec.name,
+                    source.name,
+                    read.name,
+                    typed(read.ty.delta_name(), read.nullable),
+                    typed(&delta_type, nullable)
+                );
+            }
+        }
+        for column in spec.columns {
+            let (table, name) = column.source.split_once('.').with_context(|| {
+                format!(
+                    "schema_docs: the source of {}.{} is `{}`, not `<table>.<column>`",
+                    spec.name, column.name, column.source
+                )
+            })?;
+            written(&format!("{}.{}", spec.name, column.name), table, name)?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
 
@@ -2222,11 +2370,11 @@ fn generated_notice() -> String {
     )
 }
 
-fn render_index(references: &[ChainReference]) -> String {
+fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> String {
     let mut out = generated_notice();
     out.push_str(
         "\n# Output schema reference\n\n\
-         One file per chain family lists every table `fireparq` writes and every column \
+         One file per chain family lists every table `fireparq build` writes and every column \
          with its Delta type, nullability and, where the code documents it, a description, \
          then the chain's type mapping. The files are rendered from the production mappers \
          (`ChainKind::create_mapper` in `blocks/src/chain.rs`) with every table enabled \
@@ -2247,9 +2395,14 @@ fn render_index(references: &[ChainReference]) -> String {
             encoding_label(&reference.encoding),
         );
     }
+    render_derived_index(derived, &mut out);
     out.push_str(
         "\n## Conventions\n\n\
-         - Each table is a Delta table, one directory directly below the dataset root, \
+         The conventions of the tables `fireparq build` writes, which the per-chain \
+         references list. [Derived tables](#derived-tables) says which of them the tables \
+         of `fireparq derive` share.\n\n\
+         - Each table of `fireparq build` is a Delta table, one directory directly below \
+         the dataset root, \
          which is `build --output` as given (`<output>/<table>/`; with \
          `--output '<prefix>/{chain}'` it is `<prefix>/<chain_name>/<table>/`), with its \
          log in `<table>/_delta_log/`. The `_fireparq/` directory and the dot-prefixed \
@@ -2272,14 +2425,16 @@ fn render_index(references: &[ChainReference]) -> String {
          `Decimal128` columns (HyperCore's exact amounts, `decimal(38,10)`, and SEC's \
          parsed amounts in five scales) are already Delta types and are written \
          unchanged. Each chain file ends with its mapping.\n\
-         - Every table starts with the canonical block identity columns `block_num`, \
+         - Every table of `fireparq build` starts with the canonical block identity \
+         columns `block_num`, \
          `block_id`, `parent_num`, `parent_id`, `lib_num`, `timestamp` and `date`, shared \
          by all chains (`firehose_parquet::traits`). `block_num`, `parent_num` and \
          `lib_num` are `long`; `timestamp` is a `timestamp` (UTC, whole milliseconds, \
          stored in microseconds), nullable only on chains whose blocks may lack a \
          timestamp (Solana); `date` is the partition column.\n\
          - Every table is partitioned by UTC day: its files are \
-         `<table>/date=YYYY-MM-DD/part-*.parquet`. `date` is the partition column only: \
+         `<table>/date=YYYY-MM-DD/*.parquet` (`part-*.parquet` in a table of `fireparq \
+         build`). `date` is the partition column only: \
          its value is the directory (the Delta `partitionValues.date`), and the data files \
          have no `date` column. A Solana row without `block_time` has a null `timestamp` \
          and the `date` of its routing day, the last known block time. DuckDB and \
@@ -2326,9 +2481,48 @@ fn render_index(references: &[ChainReference]) -> String {
          `cargo test -p blocks`) fails when a committed file differs from the code, for \
          example after a schema change. Column descriptions are the code comments beside \
          each field in `blocks/src/<chain>/schema.rs`, copied into `schema_docs.rs`: \
-         update both together. Columns without such a comment have no description."
+         update both together. Columns without such a comment have no description. The \
+         columns, descriptions and rules of the derived tables are their specifications in \
+         `derive/src/tables/`."
     );
     out
+}
+
+/// The index of the derived tables: one row per tier, and what their tables
+/// share with the tables of `fireparq build`.
+fn render_derived_index(derived: &[DerivedReference], out: &mut String) {
+    out.push_str(
+        "\n## Derived tables\n\n\
+         `fireparq derive` derives tables from the tables above, in a process and a root of \
+         its own (`derive --output`), never in a dataset root of `fireparq build`. One file \
+         per tier lists its tables with their columns, the source column of each, and the \
+         rules that derive their rows. The files are rendered from the tables' \
+         specifications (`fireparq_derive::tables` in `derive/src/tables/`), which also \
+         create the tables and give the schema of their data files.\n\n\
+         | Tier | Command | Derived from | Tables | Reference |\n\
+         |---|---|---|---|---|\n",
+    );
+    for reference in derived {
+        let _ = writeln!(
+            out,
+            "| {} | `fireparq derive {}` | a lake of `--block-type {label}` \
+             ([{label}.md]({label}.md)) | {} | [{file}]({file}) |",
+            reference.title(),
+            reference.tier.label(),
+            reference.tables.len(),
+            label = reference.kind.label(),
+            file = reference.file_name(),
+        );
+    }
+    out.push_str(
+        "\nA derived table is a Delta table like the others, one directory directly below its \
+         root (`<output>/<table>/`), partitioned by `date` and read through its log. Its \
+         types are Delta types, and its byte values are text in the source lake's byte \
+         encoding. It does not start with the canonical block identity columns, has no \
+         `fork_step` or `stream_ordinal` (it is derived from final blocks only), and is not \
+         append-only: a higher decoder version rewrites it date by date. See \
+         [Derived tables](../derived-tables.md).\n",
+    );
 }
 
 fn render_chain(reference: &ChainReference) -> String {
@@ -2583,6 +2777,176 @@ fn render_mapping(reference: &ChainReference, out: &mut String) {
     }
 }
 
+/// `` `a`, `b` and `c` ``.
+fn code_list(names: &[&str]) -> String {
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// `` `(block_num, block_index)` ``.
+fn key_tuple(key: &[&str]) -> String {
+    format!("`({})`", key.join(", "))
+}
+
+/// The reference of one tier of derived tables: per table its decoder
+/// version, key, source, columns and rules, all from its specification.
+fn render_derived(reference: &DerivedReference) -> String {
+    let label = reference.kind.label();
+    let tier = reference.tier.label();
+    let encoding = reference.kind.default_bytes_encoding();
+    let mut out = generated_notice();
+
+    let _ = writeln!(out, "\n# {} tables\n", reference.title());
+    let _ = writeln!(
+        out,
+        "Generated from the table specifications of `fireparq derive` \
+         (`fireparq_derive::tables` in `derive/src/tables/`); do not edit by hand. Regenerate \
+         with `{REGENERATE_COMMAND}` (see [README](README.md) for the conventions).\n"
+    );
+    let _ = writeln!(
+        out,
+        "- Written by `fireparq derive {tier}` into a root of its own (`--output`), from the \
+         tables of a lake that `fireparq build --block-type {label}` wrote \
+         ([{label}.md]({label}.md)). `fireparq build` writes none of these tables."
+    );
+    let _ = writeln!(
+        out,
+        "- Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data \
+         files hold every other column. Read it through its log."
+    );
+    let _ = writeln!(
+        out,
+        "- Types are Delta types. Byte values (hashes, addresses) are `string`: `{}` ({}), as \
+         in the source lake.",
+        encoding_label(&encoding),
+        encoding_description(&encoding)
+    );
+    // Which canonical columns the tables have, when they all have the same.
+    let canonical = |spec: &TableSpec| -> Vec<&'static str> {
+        CANONICAL_COLUMNS
+            .into_iter()
+            .filter(|name| *name == PARTITION.name || spec.column(name).is_some())
+            .collect()
+    };
+    if let Some((first, rest)) = reference.tables.split_first() {
+        let have = canonical(first);
+        if rest.iter().all(|spec| canonical(spec) == have) {
+            let lack: Vec<&str> = CANONICAL_COLUMNS
+                .into_iter()
+                .filter(|name| !have.contains(name))
+                .collect();
+            let _ = writeln!(
+                out,
+                "- Of the canonical block identity columns of a `fireparq build` table, these \
+                 tables have {}, and not {}: join the source lake's `blocks` on `block_num` for \
+                 those.",
+                code_list(&have),
+                code_list(&lack)
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "- **From** is the source column a value comes from, `<table>.<column>` of the source \
+         lake; the table's rules say what happens to it on the way."
+    );
+    let _ = writeln!(
+        out,
+        "- Rows are in the order of the source table they are derived from, and a table's key \
+         is unique."
+    );
+    let _ = writeln!(
+        out,
+        "- A table's decoder version is the version of its rules. All rows of a date are of \
+         one version, and a higher version rebuilds the table date by date; see \
+         [Derived tables](../derived-tables.md)."
+    );
+
+    out.push_str(
+        "\n## Tables\n\n\
+         | Table | Decoder version | Key | Columns | Derived from |\n\
+         |---|---|---|---|---|\n",
+    );
+    for spec in &reference.tables {
+        let _ = writeln!(
+            out,
+            "| [`{name}`](#{name}) | {} | {} | {} | {} |",
+            spec.decoder_version,
+            key_tuple(spec.key),
+            spec.columns.len() + 1,
+            code_list(&spec.sources().map(|source| source.name)),
+            name = spec.name,
+        );
+    }
+
+    for spec in &reference.tables {
+        let _ = writeln!(out, "\n## `{}`\n", spec.name);
+        let _ = writeln!(out, "{}\n", spec.description);
+        let _ = writeln!(out, "- Decoder version: {}.", spec.decoder_version);
+        let _ = writeln!(out, "- Key: {}.", key_tuple(spec.key));
+        let _ = writeln!(
+            out,
+            "- Derived from `{driver}`, at most one row from each of its rows, joined to \
+             `{lookup}` on `block_num` and `{driver}.tx_index` = `{lookup}.{}`.",
+            spec.lookup.key.join(", "),
+            driver = spec.driver.name,
+            lookup = spec.lookup.name,
+        );
+        for source in spec.sources() {
+            let columns: Vec<&str> = source.columns.iter().map(|column| column.name).collect();
+            let _ = writeln!(
+                out,
+                "- Columns read of `{}`: {}.",
+                source.name,
+                code_list(&columns)
+            );
+        }
+        let pushdown: Vec<String> = spec
+            .pushdown
+            .iter()
+            .map(|predicate| format!("`{predicate}`"))
+            .collect();
+        let _ = writeln!(
+            out,
+            "- Pushed into the read of `{}`: {}.",
+            spec.driver.name,
+            pushdown.join(" AND ")
+        );
+        out.push_str(
+            "\n| Column | Type | Nullable | From | Description |\n\
+             |---|---|---|---|---|\n",
+        );
+        for column in spec.columns {
+            let _ = writeln!(
+                out,
+                "| `{}` | `{}` | {} | `{}` | {} |",
+                column.name,
+                column.ty.delta_name(),
+                if column.nullable { "yes" } else { "no" },
+                column.source,
+                escape_cell(column.description),
+            );
+        }
+        let _ = writeln!(
+            out,
+            "| `{}` | `{}` (partition) | {} | {} | {} |",
+            PARTITION.name,
+            PARTITION.ty.delta_name(),
+            if PARTITION.nullable { "yes" } else { "no" },
+            PARTITION.source,
+            escape_cell(PARTITION.description),
+        );
+        let _ = writeln!(out, "\n### Rules of `{}`\n", spec.name);
+        for rule in spec.rules {
+            let _ = writeln!(out, "- {rule}");
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2642,10 +3006,14 @@ mod tests {
         }
         assert!(
             problems.is_empty(),
-            "docs/schemas does not match the mapper schemas; run `{REGENERATE_COMMAND}` \
-             and commit the result:\n  {}",
+            "docs/schemas does not match the mapper schemas and the derived tables' \
+             specifications; run `{REGENERATE_COMMAND}` and commit the result:\n  {}",
             problems.join("\n  ")
         );
+        // Both kinds of reference are among what was compared.
+        for file in ["README.md", "evm.md", "evm-core.md"] {
+            assert!(expected.contains(file), "{file} is not rendered");
+        }
     }
 
     /// The Conventions type list names every leaf Delta type the references
@@ -2669,7 +3037,8 @@ mod tests {
             .into_iter()
             .map(|kind| chain_reference(kind).unwrap())
             .collect();
-        let index = render_index(&references);
+        let derived = derived_references().unwrap();
+        let index = render_index(&references, &derived);
         let list = index
             .split("- Types are Delta Lake types")
             .nth(1)
@@ -2683,6 +3052,18 @@ mod tests {
                 }
             }
         }
+        // The derived tables' types are Delta types of the same list.
+        let mut derived_types = BTreeSet::new();
+        for spec in derived.iter().flat_map(|reference| &reference.tables) {
+            for column in spec.columns.iter().chain([&PARTITION]) {
+                derived_types.insert(column.ty.delta_name().to_string());
+            }
+        }
+        assert_eq!(
+            derived_types.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["date", "long", "string", "timestamp"]
+        );
+        types.extend(derived_types);
         for name in types {
             assert!(
                 list.contains(&format!("`{name}`")),
@@ -2978,6 +3359,479 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The Arrow type a data file of the raw lake holds a source column in:
+    /// the workspace's Arrow 60 twin of `ColumnType::arrow`, which is
+    /// delta-rs's Arrow 59.
+    fn file_type(ty: fireparq_derive::tables::ColumnType) -> DataType {
+        use fireparq_derive::tables::ColumnType;
+        match ty {
+            ColumnType::Long => DataType::Int64,
+            ColumnType::String => DataType::Utf8,
+            ColumnType::Boolean => DataType::Boolean,
+            ColumnType::Timestamp => firehose_parquet::traits::timestamp_micros_utc_type(),
+            ColumnType::Date => DataType::Date32,
+        }
+    }
+
+    /// Design §4.3: every source column a derived table's specification
+    /// names exists in the EVM mapper's schema after `delta_types()`, the
+    /// schema of the raw lake's data files, with the Delta type, the Arrow
+    /// type and the nullability the specification reads it as. A raw column
+    /// renamed or retyped without its derivations fails here.
+    #[test]
+    fn derived_source_columns_are_evm_mapper_columns_of_the_expected_type() {
+        use firehose_parquet::traits::BlockMapper as _;
+
+        // The raw lake a derivation reads: final blocks only, every extended
+        // table, hex.
+        let mut mapper = evm::mapper::EvmBlockMapper::new(true, false, EncodeBytes::Hex, true);
+        let types = ChainKind::Evm.profile().delta_types();
+        let schemas: std::collections::HashMap<String, arrow::datatypes::Schema> = mapper
+            .flush()
+            .unwrap()
+            .into_iter()
+            .map(|(table, batch)| {
+                let data = types.data_schema(&table, &batch.schema()).unwrap();
+                (table, data)
+            })
+            .collect();
+
+        let mut read = Vec::new();
+        for spec in fireparq_derive::tables::core() {
+            assert_eq!(spec.family.label(), ChainKind::Evm.label(), "{}", spec.name);
+            for source in spec.sources() {
+                let schema = schemas
+                    .get(source.name)
+                    .unwrap_or_else(|| panic!("{}: no raw table {}", spec.name, source.name));
+                // The partition column is no column of a data file.
+                assert!(schema.field_with_name("date").is_err());
+                for column in source.columns {
+                    let context = format!("{} reads {}.{}", spec.name, source.name, column.name);
+                    let field = schema
+                        .field_with_name(column.name)
+                        .unwrap_or_else(|_| panic!("{context}, which the mapper lacks"));
+                    assert_eq!(
+                        delta_type_name(field.data_type()),
+                        column.ty.delta_name(),
+                        "{context}"
+                    );
+                    assert_eq!(field.data_type(), &file_type(column.ty), "{context}");
+                    assert_eq!(field.is_nullable(), column.nullable, "{context}");
+                    read.push(format!("{}.{}", source.name, column.name));
+                }
+                // The in-block key is the maintenance job's row-order key.
+                assert_eq!(
+                    fireparq_maintenance::row_order::row_order_key(source.name),
+                    Some(
+                        source
+                            .key
+                            .iter()
+                            .copied()
+                            .map(fireparq_maintenance::row_order::KeyPart::Column)
+                            .collect::<Vec<_>>()
+                            .as_slice()
+                    ),
+                    "{}: the key of {}",
+                    spec.name,
+                    source.name
+                );
+            }
+            // Every derived column comes from a column that is read.
+            for column in spec.columns {
+                assert!(
+                    read.contains(&column.source.to_string()),
+                    "{}.{} comes from {}, which is not read",
+                    spec.name,
+                    column.name,
+                    column.source
+                );
+            }
+        }
+        // 14 columns of `logs`, 15 of `calls`, 6 of `transactions` twice.
+        assert_eq!(read.len(), 14 + 6 + 15 + 6);
+        for (column, delta_type, nullable) in [
+            ("logs.block_num", "long", false),
+            ("logs.block_id", "string", false),
+            ("logs.timestamp", "timestamp", false),
+            ("logs.block_index", "long", false),
+            ("logs.address", "string", false),
+            ("logs.topic0", "string", true),
+            ("logs.topic3", "string", true),
+            ("logs.data", "string", true),
+            ("calls.block_id", "string", false),
+            ("calls.depth", "long", false),
+            ("calls.call_type", "string", false),
+            ("calls.value", "string", false),
+            ("calls.state_reverted", "boolean", false),
+            ("calls.begin_ordinal", "long", false),
+            ("transactions.index", "long", false),
+            ("transactions.to", "string", false),
+            ("transactions.status", "string", false),
+            ("transactions.begin_ordinal", "long", false),
+        ] {
+            assert!(read.contains(&column.to_string()), "{column} is read");
+            let (table, name) = column.split_once('.').unwrap();
+            let field = schemas[table].field_with_name(name).unwrap();
+            assert_eq!(
+                (
+                    delta_type_name(field.data_type()).as_str(),
+                    field.is_nullable()
+                ),
+                (delta_type, nullable),
+                "{column}"
+            );
+        }
+
+        // Generation makes the same check, and says what is wrong.
+        let derived = derived_references().unwrap();
+        assert_eq!(derived.len(), 1);
+        let reference = &derived[0];
+        assert_eq!(
+            (
+                reference.kind,
+                reference.file_name().as_str(),
+                reference.title().as_str()
+            ),
+            (ChainKind::Evm, "evm-core.md", "EVM core")
+        );
+        assert_eq!(
+            reference.tables,
+            fireparq_derive::tables::core().iter().collect::<Vec<_>>()
+        );
+        check_derived_sources(reference).unwrap();
+    }
+
+    /// A specification that reads a column the mapper does not write, or
+    /// reads it in another type or nullability, fails generation.
+    #[test]
+    fn a_specification_that_misreads_a_source_column_fails_generation() {
+        use fireparq_derive::tables::{Column, ColumnType, SourceColumn, SourceTable};
+
+        let erc20 = fireparq_derive::tables::core()[0];
+        let check = |spec: TableSpec| -> String {
+            let reference = DerivedReference {
+                family: spec.family,
+                tier: spec.tier,
+                kind: ChainKind::Evm,
+                tables: vec![Box::leak(Box::new(spec))],
+            };
+            check_derived_sources(&reference)
+                .expect_err("a misread source")
+                .to_string()
+        };
+        // The specification, reading one column of one source table.
+        let reading = |name: &'static str, column: SourceColumn| TableSpec {
+            driver: SourceTable {
+                name,
+                columns: Box::leak(Box::new([column])),
+                key: erc20.driver.key,
+            },
+            ..erc20
+        };
+        assert_eq!(
+            check(reading(
+                "logs",
+                SourceColumn::required("token", ColumnType::String)
+            )),
+            "schema_docs: erc20_transfers reads `logs.token`, a column the evm mapper's `logs` \
+             lacks"
+        );
+        assert_eq!(
+            check(reading(
+                "receipts",
+                SourceColumn::required("block_num", ColumnType::Long)
+            )),
+            "schema_docs: erc20_transfers reads `receipts`, a table the evm mapper lacks"
+        );
+        assert_eq!(
+            check(reading(
+                "logs",
+                SourceColumn::required("ordinal", ColumnType::String)
+            )),
+            "schema_docs: erc20_transfers reads `logs.ordinal` as `string` NOT NULL, and the evm \
+             mapper writes it as `long` NOT NULL"
+        );
+        assert_eq!(
+            check(reading(
+                "logs",
+                SourceColumn::required("topic1", ColumnType::String)
+            )),
+            "schema_docs: erc20_transfers reads `logs.topic1` as `string` NOT NULL, and the evm \
+             mapper writes it as `string` (nullable)"
+        );
+        assert_eq!(
+            check(reading(
+                "logs",
+                SourceColumn::nullable("address", ColumnType::String)
+            )),
+            "schema_docs: erc20_transfers reads `logs.address` as `string` (nullable), and the \
+             evm mapper writes it as `string` NOT NULL"
+        );
+        // A derived column's own source.
+        let from = |source: &'static str| -> TableSpec {
+            let column: &'static [Column] = Box::leak(Box::new([Column {
+                source,
+                ..erc20.columns[0]
+            }]));
+            TableSpec {
+                columns: column,
+                ..erc20
+            }
+        };
+        assert_eq!(
+            check(from("logs.block_height")),
+            "schema_docs: erc20_transfers.block_num reads `logs.block_height`, a column the evm \
+             mapper's `logs` lacks"
+        );
+        assert_eq!(
+            check(from("the block")),
+            "schema_docs: the source of erc20_transfers.block_num is `the block`, not \
+             `<table>.<column>`"
+        );
+    }
+
+    /// The reference of the derived tables is their specifications, in full:
+    /// every table with its decoder version and key, every column with its
+    /// type, source and description, every rule.
+    #[test]
+    fn the_derived_reference_lists_every_table_column_source_and_rule() {
+        let docs = render_all().expect("render the schema reference");
+        let markdown = &docs
+            .iter()
+            .find(|doc| doc.file_name == "evm-core.md")
+            .expect("the EVM core reference")
+            .contents;
+        assert!(markdown.starts_with(&generated_notice()));
+        assert!(markdown.contains("\n# EVM core tables\n"));
+        assert!(markdown.contains(
+            "- Of the canonical block identity columns of a `fireparq build` table, these tables \
+             have `block_num`, `block_id`, `timestamp` and `date`, and not `parent_num`, \
+             `parent_id` and `lib_num`: join the source lake's `blocks` on `block_num` for \
+             those."
+        ));
+        assert!(markdown.contains(
+            "| [`erc20_transfers`](#erc20_transfers) | 1 | `(block_num, block_index)` | 15 | \
+             `logs` and `transactions` |"
+        ));
+        assert!(markdown.contains(
+            "| [`native_transfers`](#native_transfers) | 1 | `(block_num, tx_index, call_index)` \
+             | 15 | `calls` and `transactions` |"
+        ));
+        for spec in fireparq_derive::tables::core() {
+            let section = markdown
+                .split(&format!("\n## `{}`\n", spec.name))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{} has no section", spec.name));
+            let section = section.split("\n## `").next().unwrap();
+            assert!(section.starts_with(&format!("\n{}\n", spec.description)));
+            assert!(section.contains(&format!("\n- Decoder version: {}.\n", spec.decoder_version)));
+            assert!(section.contains(&format!("\n- Key: `({})`.\n", spec.key.join(", "))));
+            for column in spec.columns {
+                assert!(
+                    section.contains(&format!(
+                        "\n| `{}` | `{}` | no | `{}` | {} |\n",
+                        column.name,
+                        column.ty.delta_name(),
+                        column.source,
+                        column.description
+                    )),
+                    "{}.{}",
+                    spec.name,
+                    column.name
+                );
+            }
+            assert!(section.contains("\n| `date` | `date` (partition) | no | "));
+            assert_eq!(
+                section.matches("\n| `").count(),
+                spec.columns.len() + 1,
+                "{}: a row per column",
+                spec.name
+            );
+            let rules = section
+                .split(&format!("\n### Rules of `{}`\n\n", spec.name))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{} has no rules", spec.name));
+            let listed: Vec<&str> = rules
+                .lines()
+                .map(|line| line.strip_prefix("- ").expect("a rule per line"))
+                .collect();
+            assert_eq!(listed, spec.rules, "{}", spec.name);
+            for source in spec.sources() {
+                for column in source.columns {
+                    assert!(
+                        section
+                            .lines()
+                            .find(|line| line
+                                .starts_with(&format!("- Columns read of `{}`: ", source.name)))
+                            .is_some_and(|line| line.contains(&format!("`{}`", column.name))),
+                        "{}: {}.{} is read",
+                        spec.name,
+                        source.name,
+                        column.name
+                    );
+                }
+            }
+        }
+        assert!(markdown.contains(
+            "- Pushed into the read of `logs`: `topic0 = \
+             '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'`.\n"
+        ));
+        assert!(markdown.contains(
+            "- Pushed into the read of `calls`: `value <> '0'` AND `call_type IN ('CALL', \
+             'CREATE')` AND `NOT status_failed` AND `NOT status_reverted` AND `NOT \
+             state_reverted`.\n"
+        ));
+    }
+
+    /// The index lists the derived tables under their own heading, apart
+    /// from the families `--block-type` selects, and the conventions that
+    /// hold for `build` output only say so.
+    #[test]
+    fn the_index_keeps_derived_tables_apart_from_the_build_conventions() {
+        let docs = render_all().expect("render the schema reference");
+        let index = &docs[0].contents;
+        assert_eq!(docs[0].file_name, "README.md");
+        let at = |text: &str| {
+            index
+                .find(text)
+                .unwrap_or_else(|| panic!("the index lacks {text:?}"))
+        };
+        let chains = at("| Chain | `--block-type` | Tables | Byte encoding | Reference |");
+        let derived = at("\n## Derived tables\n");
+        let conventions = at("\n## Conventions\n");
+        assert!(chains < derived && derived < conventions);
+        let row = at(
+            "| EVM core | `fireparq derive core` | a lake of `--block-type evm` \
+             ([evm.md](evm.md)) | 2 | [evm-core.md](evm-core.md) |\n",
+        );
+        assert!(derived < row && row < conventions);
+        // No derived table is a row of the `--block-type` table.
+        assert!(!index[chains..derived].contains("evm-core"));
+        assert!(!index[chains..derived].contains("derive"));
+        assert_eq!(index.matches("](evm-core.md)").count(), 1);
+
+        // What is true of `build` output only is said of it only.
+        assert!(index.starts_with(&format!(
+            "{}\n# Output schema reference\n\nOne file per chain family lists every table \
+             `fireparq build` writes",
+            generated_notice()
+        )));
+        at(
+            "- Each table of `fireparq build` is a Delta table, one directory directly below the \
+             dataset root, which is `build --output` as given",
+        );
+        at(
+            "- Every table of `fireparq build` starts with the canonical block identity columns \
+             `block_num`, `block_id`, `parent_num`, `parent_id`, `lib_num`, `timestamp` and \
+             `date`",
+        );
+        at("`<table>/date=YYYY-MM-DD/*.parquet` (`part-*.parquet` in a table of `fireparq build`)");
+        assert!(!index.contains("- Every table starts with"));
+        assert!(!index.contains("- Each table is a Delta table"));
+        // And what the derived tables do not share is said where they are
+        // listed.
+        let section = &index[derived..conventions];
+        for text in [
+            "a root of its own (`derive --output`)",
+            "It does not start with the canonical block identity columns",
+            "has no `fork_step` or `stream_ordinal`",
+            "is not append-only",
+        ] {
+            assert!(section.contains(text), "{text}");
+        }
+    }
+
+    /// A table `fireparq derive` creates has exactly the columns its
+    /// reference documents: the same names, Delta types and nullability in
+    /// the same order, the partition column last. The table's side is its
+    /// first commit as it is on disk, the reference's the rows of the
+    /// rendered page.
+    #[tokio::test]
+    async fn a_table_created_by_derive_has_exactly_the_documented_columns() {
+        use fireparq_derive::table::{Output, SourceIdentity};
+
+        let docs = render_all().expect("render the schema reference");
+        let markdown = &docs
+            .iter()
+            .find(|doc| doc.file_name == "evm-core.md")
+            .expect("the EVM core reference")
+            .contents;
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = dir.path().canonicalize().expect("a canonical path");
+        let store =
+            firehose_parquet::delta::store::DeltaStore::local(&root).expect("an absolute root");
+        let output = Output::new(store, None);
+        let source = SourceIdentity {
+            chain: "eth-mainnet".to_owned(),
+            block_type: "evm".to_owned(),
+            table_id: "the-id-of-the-lake's-blocks-table".to_owned(),
+        };
+        for spec in fireparq_derive::tables::core() {
+            let section = markdown
+                .split(&format!("\n## `{}`\n", spec.name))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{} has no section", spec.name));
+            let section = section.split("\n## `").next().unwrap();
+            let documented: Vec<(String, String, bool)> = section
+                .lines()
+                .filter(|line| line.starts_with("| `"))
+                .map(|line| {
+                    let cells: Vec<&str> = line.split(" | ").collect();
+                    let name = cells[0].trim_start_matches("| ").trim_matches('`');
+                    let ty = cells[1].trim_end_matches(" (partition)").trim_matches('`');
+                    let nullable = match cells[2] {
+                        "no" => false,
+                        "yes" => true,
+                        other => panic!("{}: nullability {other:?}", spec.name),
+                    };
+                    (name.to_owned(), ty.to_owned(), nullable)
+                })
+                .collect();
+            assert_eq!(documented.len(), spec.columns.len() + 1, "{}", spec.name);
+
+            output
+                .create(spec, &source)
+                .await
+                .unwrap_or_else(|error| panic!("{error}"));
+            let commit = std::fs::read_to_string(
+                root.join(spec.name)
+                    .join("_delta_log/00000000000000000000.json"),
+            )
+            .expect("the table's first commit");
+            let metadata = commit
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("an action"))
+                .find_map(|action| action.get("metaData").cloned())
+                .expect("a metaData action");
+            let schema: serde_json::Value =
+                serde_json::from_str(metadata["schemaString"].as_str().expect("a schema"))
+                    .expect("the schema as JSON");
+            let created: Vec<(String, String, bool)> = schema["fields"]
+                .as_array()
+                .expect("fields")
+                .iter()
+                .map(|field| {
+                    (
+                        field["name"].as_str().expect("a name").to_owned(),
+                        field["type"].as_str().expect("a primitive type").to_owned(),
+                        field["nullable"].as_bool().expect("nullability"),
+                    )
+                })
+                .collect();
+            assert_eq!(created, documented, "{}", spec.name);
+            assert_eq!(
+                metadata["partitionColumns"],
+                serde_json::json!(["date"]),
+                "{}",
+                spec.name
+            );
+            assert_eq!(
+                documented.last().map(|column| column.0.as_str()),
+                Some("date")
+            );
         }
     }
 }

@@ -30,6 +30,15 @@
 # created yet is skipped, not failed. Alert on the writer's
 # `firehose_parquet_delta_log_tail_commits` growing past a few hundred: the
 # hourly checkpoints have stopped.
+#
+# A root of derived tables (`fireparq derive`) takes its own maintenance
+# CronJobs, in deploy/examples/derive-cronjob.yaml: a daily lite VACUUM and
+# the weekly full VACUUM, with OPTIMIZE=0, LAKE_TABLES naming the derived
+# tables and VACUUM_RETENTION_HOURS unset. Those tables are never compacted
+# (their property `fireparq.maintenance.optimize` is `false`, and the job says
+# so on their `table` line whatever OPTIMIZE is), and a lite VACUUM that loses
+# its commit to a derive run replacing a date is a conflict, exit 0, left to
+# the next run (docs/delta-maintenance.md, "Tables of another writer").
 apiVersion: v1
 kind: ConfigMap
 metadata:
