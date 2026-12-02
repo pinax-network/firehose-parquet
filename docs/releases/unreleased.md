@@ -37,3 +37,9 @@ empty when the release is cut.
 ## Performance
 
 ## Internal
+
+- **The binary's unit tests have files of their own.** The 157 unit tests of
+  `blocks/src/bin/main.rs` moved, unchanged, to `blocks/src/bin/tests/`, one
+  file per area (`cli.rs`, `start_stop.rs`, `cursor.rs`, `timestamps.rs`,
+  `file_metadata.rs`, `block_types.rs`, `chain_features.rs`, `output.rs`,
+  `runtime.rs`). `main.rs` goes from 5,280 lines to 1,704.
