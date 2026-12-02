@@ -34,11 +34,12 @@
 # A root of derived tables (`fireparq derive`) takes its own maintenance
 # CronJobs, in deploy/examples/derive-cronjob.yaml: a daily lite VACUUM and
 # the weekly full VACUUM, with OPTIMIZE=0, LAKE_TABLES naming the derived
-# tables and VACUUM_RETENTION_HOURS unset. Those tables are never compacted
-# (their property `fireparq.maintenance.optimize` is `false`, and the job says
-# so on their `table` line whatever OPTIMIZE is), and a lite VACUUM that loses
-# its commit to a derive run replacing a date is a conflict, exit 0, left to
-# the next run (docs/delta-maintenance.md, "Tables of another writer").
+# tables and VACUUM_RETENTION_HOURS=144 (168 for the weekly full VACUUM).
+# Those tables are never compacted (their property
+# `fireparq.maintenance.optimize` is `false`, and the job says so on their
+# `table` line whatever OPTIMIZE is), and a lite VACUUM that loses its commit
+# to a derive run replacing a date is a conflict, exit 0, left to the next
+# run (docs/delta-maintenance.md, "Tables of another writer").
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -139,9 +140,9 @@ spec:
 # metadata/ (Iceberg metadata of an XTable sync). It runs half an hour away from
 # the hourly job. `concurrencyPolicy: Forbid` only keeps one CronJob from
 # overlapping itself, but an overlap only wastes work: of two compactions of a
-# date, the second to commit is a conflict that keeps nothing (#717; every job
-# on the lake must run a release with that fix, see docs/delta-maintenance.md,
-# "Overlapping runs").
+# date, the second to commit is a conflict that keeps nothing (#717, #756;
+# every job on the lake must run v1.9.0 or later, see
+# docs/delta-maintenance.md, "Overlapping runs").
 apiVersion: batch/v1
 kind: CronJob
 metadata:

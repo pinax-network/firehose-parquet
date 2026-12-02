@@ -4,8 +4,8 @@
 //! Only the command line lives here, because `Commands` does: the job is the
 //! `fireparq-derive` crate (`derive/`), which converts these arguments into
 //! its own settings. A job is one tier of derived tables, and every option
-//! follows it, as in `fireparq derive core --source s3://ethereum-mainnet
-//! --output s3://ethereum-mainnet-core`: the tiers to come will not share
+//! follows it, as in `fireparq derive core --source s3://eth-v1-datasets
+//! --output s3://eth-core-v1-datasets`: the tiers to come will not share
 //! every option, so none belongs to `derive` itself.
 //!
 //! What the job reports as a `config_error` line (a missing or overlapping
@@ -285,7 +285,7 @@ Exit status:
 
 Examples:
   # The scheduled job: one run per output root at a time
-  DERIVE_SOURCE=s3://ethereum-mainnet DERIVE_OUTPUT=s3://ethereum-mainnet-core fireparq derive core
+  DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
 
   # One table between two local directories, without a time limit
   fireparq derive core --source /lake/mainnet --output /lake/mainnet-core \\

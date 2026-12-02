@@ -42,11 +42,12 @@
 # then backfill history, newest date first, up to the time budget per run.
 #
 # Sizing, from a run on the Ethereum lake (docs/derived-tables.md, "Measured
-# on Ethereum"): one 2026 date of Ethereum (7,189 blocks, 3.6 M ERC-20 and
-# 1.1 M native rows) peaked at 850 MB and took 29 s + 50 s to backfill from
-# outside the cluster; the first read of an open date not compacted yet took
-# 48 s + 80 s. The default DERIVE_CONCURRENCY=2 backfills two dates at once:
-# about 2 GiB. Lower it on a busier chain, or raise the memory with it.
+# on Ethereum"): one 2026 date of Ethereum (7,183 blocks, 3.2 M ERC-20 and
+# 1.2 M native rows) took 15 s + 19 s to backfill from outside the cluster,
+# and the first read of an open date not compacted yet took 140 s + 230 s;
+# runs peaked at 850 to 870 MB. The default DERIVE_CONCURRENCY=2 backfills
+# two dates at once: about 2 GiB. Lower it on a busier chain, or raise the
+# memory with it.
 #
 # Alert on the derive CronJob's last success: a run that exits 1 (a refusal, a
 # broken rule of the source contract, a table whose head did not reach the
@@ -77,8 +78,8 @@ data:
   # Seconds after which a run starts no date; the dates in flight finish.
   DERIVE_MAX_SECONDS: "600"
   # Dates of a backfill batch derived at once; heads, refills and seals run
-  # one date at a time. A run with one 2026 Ethereum date in flight peaked at
-  # 850 MB.
+  # one date at a time. Runs with one 2026 Ethereum date in flight peaked at
+  # 850 to 870 MB.
   DERIVE_CONCURRENCY: "2"
   # DERIVE_MAX_DATES (default no cap): dates each table backfills, or derives
   # again from a lower first block (a refill), per run.
@@ -161,7 +162,7 @@ spec:
 # VACUUM_RETENTION_HOURS is 144: the tables' 7 days less the daily interval.
 # A checkpoint drops a remove tombstone once it is older than the tables' 7
 # days, and a lite VACUUM finds a replaced file only by its tombstone, so the
-# daily run's retention plus its interval must stay below the 7 days (the
+# daily run's retention plus its interval must not exceed the 7 days (the
 # rule of the lake's VACUUM=0 checkpoints, docs/delta-maintenance.md "VACUUM
 # retention and schedule"). derive checkpoints between the daily runs: with
 # the 7 days, its checkpoint between a tombstone's expiry and the next daily

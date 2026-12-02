@@ -2584,8 +2584,8 @@ fn derive_core_states_its_region_default_and_no_other_command_changes() {
 fn derive_core_reads_every_setting_from_its_variable_and_a_flag_overrides_it() {
     let _env = without_derive_env();
     let _set: Vec<EnvVarGuard> = [
-        ("DERIVE_SOURCE", "s3://ethereum-mainnet"),
-        ("DERIVE_OUTPUT", "s3://ethereum-mainnet-core/"),
+        ("DERIVE_SOURCE", "s3://eth-v1-datasets"),
+        ("DERIVE_OUTPUT", "s3://eth-core-v1-datasets/"),
         ("DERIVE_TABLES", "native_transfers, erc20_transfers"),
         ("DERIVE_MAX_SECONDS", "0"),
         ("DERIVE_MAX_DATES", "30"),
@@ -2602,8 +2602,8 @@ fn derive_core_reads_every_setting_from_its_variable_and_a_flag_overrides_it() {
     .map(|(name, value)| EnvVarGuard::set(name, value))
     .collect();
     let core = derive_core(&[]).unwrap();
-    assert_eq!(core.source.as_deref(), Some("s3://ethereum-mainnet"));
-    assert_eq!(core.output.as_deref(), Some("s3://ethereum-mainnet-core/"));
+    assert_eq!(core.source.as_deref(), Some("s3://eth-v1-datasets"));
+    assert_eq!(core.output.as_deref(), Some("s3://eth-core-v1-datasets/"));
     assert_eq!(
         core.tables,
         Some(derive::TableList(vec![
@@ -2729,9 +2729,9 @@ fn derive_core_debug_never_shows_a_credential() {
         "derive",
         "core",
         "--source",
-        "s3://ethereum-mainnet",
+        "s3://eth-v1-datasets",
         "--output",
-        "s3://ethereum-mainnet-core",
+        "s3://eth-core-v1-datasets",
         "--aws-session-token",
         "synthetic-cli-token",
         "--aws-endpoint-url",
@@ -2741,7 +2741,7 @@ fn derive_core_debug_never_shows_a_credential() {
     let command = cli.command.expect("derive");
     // `Commands` is what a panic or a log line would print.
     let debug = format!("{command:?} {command:#?}");
-    assert!(debug.contains("s3://ethereum-mainnet-core"), "{debug}");
+    assert!(debug.contains("s3://eth-core-v1-datasets"), "{debug}");
     assert!(debug.contains("max_seconds: 600"), "{debug}");
     for secret in [
         "synthetic-env-key",

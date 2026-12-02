@@ -407,7 +407,7 @@ from `AWS_ENDPOINT_URL_S3` is refused (the maintenance job reads
 put. A root with a control character, an `s3://` bucket with a character a
 URL's host cannot hold or named `.` or `..` (a URL drops it), an `s3://`
 prefix with a character other than ASCII letters, digits, spaces, `/` and
-`!'()+,-.:;=` (object_store encodes the rest in a data file's key, and
+`!$&'()+,-.:;=@_` (object_store encodes the rest in a data file's key, and
 delta-rs reads the log under the URL, which keeps them or decodes a `%`: the
 files would not be where the log says), and a key, token or region with
 whitespace or a control character (the line break that ends a Secret made
