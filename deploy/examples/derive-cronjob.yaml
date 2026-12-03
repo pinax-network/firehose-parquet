@@ -27,9 +27,10 @@
 #
 # 2. `kubectl -n lake apply -f deploy/examples/derive-cronjob.yaml`
 #
-# `fireparq derive` is new after v1.8.0: the image tag below is the one every
-# example of deploy/examples/ carries, and the release that ships derive bumps
-# it. The image is the writer's, ghcr.io/pinax-network/firehose-parquet, whose
+# `fireparq derive` is new in v1.9.0, and so is the maintenance job's
+# `fireparq.maintenance.optimize` rule that keeps it from compacting a derived
+# table: run all three CronJobs on 1.9.0 or later. The image is the writer's,
+# ghcr.io/pinax-network/firehose-parquet, whose
 # ENTRYPOINT is `fireparq`: `args` select the subcommand. The root filesystem
 # is read-only, /tmp is an emptyDir, and the jobs run as an unprivileged user
 # (65534).
@@ -41,11 +42,12 @@
 # then backfill history, newest date first, up to the time budget per run.
 #
 # Sizing, from a run on the Ethereum lake (docs/derived-tables.md, "Measured
-# on Ethereum"): one 2026 date of Ethereum (7,189 blocks, 3.6 M ERC-20 and
-# 1.1 M native rows) peaked at 850 MB and took 29 s + 50 s to backfill from
-# outside the cluster; the first read of an open date not compacted yet took
-# 48 s + 80 s. The default DERIVE_CONCURRENCY=2 backfills two dates at once:
-# about 2 GiB. Lower it on a busier chain, or raise the memory with it.
+# on Ethereum"): one 2026 date of Ethereum (7,183 blocks, 3.2 M ERC-20 and
+# 1.2 M native rows) took 15 s + 19 s to backfill from outside the cluster,
+# and the first read of an open date not compacted yet took 140 s + 230 s;
+# runs peaked at 850 to 870 MB. The default DERIVE_CONCURRENCY=2 backfills
+# two dates at once: about 2 GiB. Lower it on a busier chain, or raise the
+# memory with it.
 #
 # Alert on the derive CronJob's last success: a run that exits 1 (a refusal, a
 # broken rule of the source contract, a table whose head did not reach the
@@ -76,8 +78,8 @@ data:
   # Seconds after which a run starts no date; the dates in flight finish.
   DERIVE_MAX_SECONDS: "600"
   # Dates of a backfill batch derived at once; heads, refills and seals run
-  # one date at a time. A run with one 2026 Ethereum date in flight peaked at
-  # 850 MB.
+  # one date at a time. Runs with one 2026 Ethereum date in flight peaked at
+  # 850 to 870 MB.
   DERIVE_CONCURRENCY: "2"
   # DERIVE_MAX_DATES (default no cap): dates each table backfills, or derives
   # again from a lower first block (a refill), per run.
@@ -119,7 +121,7 @@ spec:
             - name: derive
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production.
-              image: ghcr.io/pinax-network/firehose-parquet:1.8.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.9.0
               args: ["derive", "core"]
               envFrom:
                 - configMapRef:
@@ -160,7 +162,7 @@ spec:
 # VACUUM_RETENTION_HOURS is 144: the tables' 7 days less the daily interval.
 # A checkpoint drops a remove tombstone once it is older than the tables' 7
 # days, and a lite VACUUM finds a replaced file only by its tombstone, so the
-# daily run's retention plus its interval must stay below the 7 days (the
+# daily run's retention plus its interval must not exceed the 7 days (the
 # rule of the lake's VACUUM=0 checkpoints, docs/delta-maintenance.md "VACUUM
 # retention and schedule"). derive checkpoints between the daily runs: with
 # the 7 days, its checkpoint between a tombstone's expiry and the next daily
@@ -216,7 +218,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: maintenance
-              image: ghcr.io/pinax-network/firehose-parquet:1.8.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.9.0
               args: ["maintenance"]
               envFrom:
                 - configMapRef:
@@ -278,7 +280,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: maintenance
-              image: ghcr.io/pinax-network/firehose-parquet:1.8.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.9.0
               args: ["maintenance"]
               env:
                 - name: FULL_VACUUM

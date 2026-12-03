@@ -247,7 +247,7 @@ date stands.
 - Every `commitInfo` carries `fireparq.derive.commit` (an id per attempt,
   which tells derive whether a commit whose answer was lost landed),
   `fireparq.derive.run_id`, `fireparq.derive.version` (the release of the
-  binary, for example `1.8.0`; not the decoder version, which is
+  binary, for example `1.9.0`; not the decoder version, which is
   `fireparq.derive.decoder_version`), `fireparq.derive.step`
   (`start`, `append`, `whole`, `refill`, `seal`, `backfill` or `adopt`),
   `fireparq.derive.source_frontier` and `fireparq.derive.source_table_id`.
@@ -255,7 +255,7 @@ date stands.
 The seal of 2026-09-22 in a test lake, as its log entry records it (shortened):
 
 ```json
-{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"1.8.0", ...}}
+{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"1.9.0", ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-9468…-c000.zstd.parquet","dataChange":false, ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-c25d…-c000.zstd.parquet","dataChange":false, ...}}
 {"add":{"path":"date=2026-09-22/part-00000-5f74…-c000.zstd.parquet","dataChange":false,"stats":"{\"numRecords\":24, ...}","tags":{"fireparq.derive.decoderVersion":"1","fireparq.derive.kind":"whole"}, ...}}
@@ -407,7 +407,7 @@ from `AWS_ENDPOINT_URL_S3` is refused (the maintenance job reads
 put. A root with a control character, an `s3://` bucket with a character a
 URL's host cannot hold or named `.` or `..` (a URL drops it), an `s3://`
 prefix with a character other than ASCII letters, digits, spaces, `/` and
-`!'()+,-.:;=` (object_store encodes the rest in a data file's key, and
+`!$&'()+,-.:;=@_` (object_store encodes the rest in a data file's key, and
 delta-rs reads the log under the URL, which keeps them or decodes a `%`: the
 files would not be where the log says), and a key, token or region with
 whitespace or a control character (the line break that ends a Secret made

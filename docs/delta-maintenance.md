@@ -244,10 +244,10 @@ of tables (#717):
   `dataChange: false`, which every OPTIMIZE writes. Up to v1.7.0 the job
   relied on that checker, so two runs that compacted the same day both
   committed and duplicated the day's rows. A lake is safe only once **every**
-  job that compacts it runs a version with both fixes: a job up to v1.7.0 that
-  loses the race to a newer one still commits the day again, and so does a
-  v1.8.0 job whose plan of the day is stale. Retire or upgrade the old jobs
-  before letting runs overlap.
+  job that compacts it runs v1.9.0 or later, which has both fixes: a job up
+  to v1.7.0 that loses the race to a newer one still commits the day again,
+  and so does a v1.8.0 job whose plan of the day is stale. Retire or upgrade
+  the old jobs before letting runs overlap.
 
 ## Tables of another writer
 
@@ -306,7 +306,7 @@ In a container, the writer's image runs it, `fireparq` being its entrypoint:
 ```bash
 docker run --rm -e DRY_RUN=1 -e LAKE_BUCKET=eth-v1-datasets -e LAKE_TABLES=blocks \
   -e S3_ENDPOINT=https://rgw.example.internal -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
-  ghcr.io/pinax-network/firehose-parquet:1.8.0 maintenance
+  ghcr.io/pinax-network/firehose-parquet:1.9.0 maintenance
 ```
 
 Up to v1.0.7 the job was a separate binary, `fireparq-maintenance`, published

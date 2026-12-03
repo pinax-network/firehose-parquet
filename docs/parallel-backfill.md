@@ -91,8 +91,8 @@ existing dataset cannot be backfilled below its start.
   compaction per table after the seal. Jobs that compact the same table don't
   duplicate rows: of two compactions of a day, the second to commit is a
   conflict and keeps nothing. They only waste that work, so give each table
-  to one job. This holds only when every job that compacts the root runs a
-  release with #717's fix
+  to one job. This holds only when every job that compacts the root runs
+  v1.9.0 or later, which has the fixes of #717 and #756
   ([Overlapping runs](delta-maintenance.md#overlapping-runs)).
 - The files a lane owes to the logs are untracked until its next commit. The
   lite VACUUM never deletes an untracked file. The weekly full VACUUM
