@@ -11,14 +11,17 @@
 # `https://rgw.example.internal`, and the Secrets `derive-core-s3` and
 # `derive-core-maintenance-s3`.
 #
-# 1. Credentials: two RGW (S3) users, never the writer's or the lake
-#    maintenance's.
+# 1. Credentials (docs/derived-tables.md, "The S3 user"), never the lake
+#    writer's:
 #    - derive-core-s3, for derive: Get and List on `eth-v1-datasets` (the
 #      source is only read; nothing derive sends there writes), and Get, Put,
 #      Delete and List on `eth-core-v1-datasets`. One set of keys serves both
-#      roots.
+#      roots. Its own user is the tightest. The lake maintenance's user also
+#      works, as it already reads the lake's tables: grant it the derived
+#      root in that bucket's policy and use its keys here.
 #    - derive-core-maintenance-s3, for the derived root's maintenance: Get,
-#      Put, Delete and List on `eth-core-v1-datasets` only.
+#      Put, Delete and List on `eth-core-v1-datasets`. derive's user works
+#      too.
 #
 #      kubectl -n lake create secret generic derive-core-s3 \
 #        --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...
@@ -41,13 +44,19 @@
 # wrote and exits 0). The first runs start at the source's newest date and
 # then backfill history, newest date first, up to the time budget per run.
 #
-# Sizing, from a run on the Ethereum lake (docs/derived-tables.md, "Measured
-# on Ethereum"): one 2026 date of Ethereum (7,183 blocks, 3.2 M ERC-20 and
-# 1.2 M native rows) took 15 s + 19 s to backfill from outside the cluster,
-# and the first read of an open date not compacted yet took 140 s + 230 s;
-# runs peaked at 850 to 870 MB. The default DERIVE_CONCURRENCY=2 backfills
-# two dates at once: about 2 GiB. Lower it on a busier chain, or raise the
-# memory with it.
+# Sizing, from runs on the Ethereum, Base and BSC lakes from outside the
+# cluster (docs/derived-tables.md, "Measured on Ethereum, Base and BSC"):
+# - Ethereum: one 2026 date (7,183 blocks, 3.2 M ERC-20 and 1.2 M native
+#   rows) took 15 s + 19 s to backfill, and the first read of an open date
+#   not compacted yet took 140 s + 230 s; runs peaked at 850 to 870 MB.
+# - Base: one date (432,000 blocks, 10.8 M and 1.6 M rows) took 66 s + 133 s;
+#   the open date's first read took 322 s + 1,081 s; 803 MB.
+# - BSC: one date (191,851 blocks, 49 M and 8.3 M rows) took 199 s + 268 s;
+#   the open date's first read took 714 s + 2,019 s; 1.44 GB, and 1.60 GB
+#   with two dates in flight.
+# The default DERIVE_CONCURRENCY=2 backfills two dates at once; the tables
+# of a date run one after the other. The 2 GiB request and 4 GiB limit fit
+# all three; raise the memory with the concurrency.
 #
 # Alert on the derive CronJob's last success: a run that exits 1 (a refusal, a
 # broken rule of the source contract, a table whose head did not reach the
@@ -78,8 +87,9 @@ data:
   # Seconds after which a run starts no date; the dates in flight finish.
   DERIVE_MAX_SECONDS: "600"
   # Dates of a backfill batch derived at once; heads, refills and seals run
-  # one date at a time. Runs with one 2026 Ethereum date in flight peaked at
-  # 850 to 870 MB.
+  # one date at a time. With one 2026 date in flight, runs peaked at 803 MB
+  # on Base, 850 to 870 MB on Ethereum and 1.44 GB on BSC; with two BSC
+  # dates at 1.60 GB.
   DERIVE_CONCURRENCY: "2"
   # DERIVE_MAX_DATES (default no cap): dates each table backfills, or derives
   # again from a lower first block (a refill), per run.
@@ -100,9 +110,13 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0 # the next run is the retry
-      # The 600 s budget, then the dates in flight (an Ethereum date took up
-      # to 80 s per table from outside the cluster), with a wide margin. A
-      # killed run loses only the dates it had not committed.
+      # The 600 s budget, then the dates in flight (a compacted date took up
+      # to 80 s per table on Ethereum and 270 s on BSC from outside the
+      # cluster), with a wide margin. A killed run loses only the dates it
+      # had not committed. The first read of a busy chain's open date can
+      # take longer (BSC's native_transfers: 2,019 s from outside the
+      # cluster, at 15:02 UTC): raise this for the first runs if they are
+      # killed.
       activeDeadlineSeconds: 1500
       template:
         metadata:
