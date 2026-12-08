@@ -393,7 +393,7 @@ an empty value is unset. Options come after the job: `fireparq derive --source
 | `--tables` | `DERIVE_TABLES` | every table the source can feed | Comma-separated tables. A named table the source cannot feed fails; under the default, it is skipped |
 | `--max-seconds` | `DERIVE_MAX_SECONDS` | `600` | Seconds after which no date is started; the dates in flight finish (`0`: no limit) |
 | `--max-dates` | `DERIVE_MAX_DATES` | no cap | Dates a table backfills, rebuilds or refills per run (`0`: none, the run only follows the newest blocks; a refill left is the `table` line's `refill_pending`) |
-| `--concurrency` | `DERIVE_CONCURRENCY` | `2` | Dates of a backfill batch derived at once; heads, refills and seals run one date at a time (a run with one 2026 Ethereum date in flight peaked at 850 MB) |
+| `--concurrency` | `DERIVE_CONCURRENCY` | `2` | Dates of a backfill batch derived at once; heads, refills and seals run one date at a time (with one 2026 date in flight, runs peaked at 0.8 to 1.44 GB on Base, Ethereum and BSC; with two BSC dates at 1.60 GB) |
 | `--file-rows` | `DERIVE_FILE_ROWS` | `4000000` | Rows after which an output file ends at the next block boundary |
 | `--adopt-source` | `DERIVE_ADOPT_SOURCE` | `false` | Accept a source whose `blocks` table was recreated (`1`, `true`, `yes`, `on`; `0`, `false`, `no`, `off`) |
 | `--aws-endpoint-url` | `AWS_ENDPOINT_URL_S3` | AWS | The S3 endpoint of both roots, `https://` only |
@@ -512,12 +512,14 @@ for each table is a `refill` of 2026-09-21 (`"blocks":[120,139]`,
 `backfill` of 2026-09-20; its `table` lines end with `"first":100` and
 `"refill_pending":false`.
 
-### Measured on Ethereum
+### Measured on Ethereum, Base and BSC
 
-A release build on a laptop read the production Ethereum lake over the
-internet, with read-only keys, into a new local root (2026-12-01); the times
-include the internet's round trips. One run with `--max-dates 1` took 411 s
-and peaked at 868 MB:
+Release builds on a laptop read the production lakes over the internet, with
+read-only keys, into a new local root; the times include the internet's round
+trips.
+
+Ethereum (2026-12-01): one run with `--max-dates 1` took 411 s and peaked at
+868 MB:
 
 | Step | Date | Blocks | `erc20_transfers` | `native_transfers` |
 |---|---|---|---|---|
@@ -525,26 +527,59 @@ and peaked at 868 MB:
 | `backfill`, compacted | 2026-11-30 | 7,183 | 3,198,869 rows, 15.0 s | 1,191,150 rows, 19.2 s |
 | `append` | 2026-12-01 | 32 | 18,334 rows, 0.8 s | 6,291 rows, 1.4 s |
 
-- One day's files (2026-11-30): 167 MB of `erc20_transfers` (52 bytes per
-  row) and 87 MB of `native_transfers` (73 bytes per row). `block_id` is
-  0.2% and 0.3% of them: the rows of a block share one value.
+Base and BSC (2026-12-03, the v1.9.0 release binary): one run each with
+`--max-dates 1`, both at once over the same connection. Base's took 1,649 s
+and peaked at 803 MB, BSC's 3,347 s and 1.44 GB. A second BSC run with
+`--max-dates 2` backfilled two dates at once (the default `--concurrency 2`)
+and peaked at 1.60 GB:
+
+| Lake | Step | Date | Blocks | `erc20_transfers` | `native_transfers` |
+|---|---|---|---|---|---|
+| Base | `start` of the open date, not compacted yet | 2026-12-03 | 270,230 | 9,783,594 rows, 322.1 s | 1,129,509 rows, 1,080.9 s |
+| Base | `backfill`, compacted | 2026-12-02 | 432,000 | 10,780,285 rows, 65.8 s | 1,573,219 rows, 132.7 s |
+| Base | `append` | 2026-12-03 | 8,301 | 346,485 rows, 9.5 s | 44,036 rows, 30.8 s |
+| BSC | `start` of the open date, not compacted yet | 2026-12-03 | 120,110 | 34,108,064 rows, 714.2 s | 8,236,707 rows, 2,019.4 s |
+| BSC | `backfill`, compacted | 2026-12-02 | 191,851 | 49,258,157 rows, 199.4 s | 8,307,960 rows, 268.1 s |
+| BSC | `append` | 2026-12-03 | 6,606 | 2,011,747 rows, 38.3 s | 501,270 rows, 99.2 s |
+| BSC | `backfill` of two dates at once | 2026-11-30 and 2026-12-01 | 383,692 | 101,093,456 rows, 246.1 s | 18,503,733 rows, 318.8 s |
+
+- One day's files:
+  - Ethereum (2026-11-30): 167 MB of `erc20_transfers` (52 bytes per row)
+    and 87 MB of `native_transfers` (73 bytes per row). `block_id` is 0.2%
+    and 0.3% of them: the rows of a block share one value.
+  - Base (2026-12-02): 432 MB (40 bytes per row) and 110 MB (70 bytes per
+    row).
+  - BSC (2026-12-02): 2.08 GB (42 bytes per row) and 431 MB (52 bytes per
+    row); 2026-11-30 and 2026-12-01 were 2.12 and 2.18 GB, and 487 and
+    458 MB.
 - A closed, compacted date reads fast. The first read of an open date that
   maintenance has not compacted yet is slow: many small files, each read
-  with several round trips. Later appends read only the new files.
-- Ethereum's history from 2015-07-30 is about 4,140 dates; most are far
+  with several round trips. It grows with the hour of the day and the
+  chain: from the laptop, starting at 15:02 UTC, BSC's open date took
+  2,019 s for `native_transfers` alone, and Base's 1,081 s. Inside
+  the cluster the round trips are far shorter, but a first run that starts a
+  busy chain's open date late in the day can still outlast the example
+  CronJob's `activeDeadlineSeconds`: a killed run keeps the tables it
+  committed, and the next one starts the others again, so raise it for the
+  first runs if they are killed. Later appends read only the new files.
+- History: Ethereum's from 2015-07-30 is about 4,140 dates, BSC's from
+  2020-04-20 about 2,285 and Base's from 2023-06-15 about 1,266; most are far
   smaller than 2026's. Each run's `table` lines say how many are left
   (`backfill_remaining_dates`).
-- Memory grows with the dates in flight: with one 2026 Ethereum date in
-  flight, runs peaked at 850 to 870 MB, so the default `--concurrency 2`
-  needs about 2 GiB. Lower it on a
-  busier chain.
+- Within a date, the tables are derived one after the other; the dates of a
+  backfill batch run at once. Memory grows with those dates and with the
+  chain's day: with one date in flight, runs peaked at 803 MB on Base, 850 to
+  870 MB on Ethereum and 1.44 GB on BSC, and with two BSC dates at 1.60 GB.
+  The example CronJob's 2 GiB request and 4 GiB limit, with the default
+  `--concurrency 2`, fit all three. Raise the memory with the concurrency.
 
 ### Kubernetes
 
 [`deploy/examples/derive-cronjob.yaml`](../deploy/examples/derive-cronjob.yaml)
 has the derive CronJob (every 15 minutes, `concurrencyPolicy: Forbid`,
 `backoffLimit: 0`, `activeDeadlineSeconds` above the time budget, a CPU limit
-of 2, its own S3 user) and the derived root's two maintenance CronJobs. Alert
+of 2, an S3 user as [The S3 user](#the-s3-user) says) and the derived root's
+two maintenance CronJobs. Alert
 on `kube_cronjob_status_last_successful_time` of the derive CronJob: a run
 that exits 1 (a refusal, a broken source rule, a head that fell behind) is not
 a success, and a successful run each schedule means the tables follow the
@@ -589,9 +624,24 @@ writer](delta-maintenance.md#tables-of-another-writer) has the rule.
 
 ## The S3 user
 
-Give derive its own S3 user, never the writer's or the maintenance job's. One
-set of keys and one endpoint serve both roots: read-only on the source,
-read and write on the output.
+One set of keys and one endpoint serve both roots: read on the source, read
+and write on the output. derive itself never sends a `PUT`, `POST` or
+`DELETE` to the source, and it refuses an output that is the source, inside
+it or above it.
+
+Which user:
+
+- **Its own user**, read-only on the source's four tables and read and write
+  on the output, is the tightest setup.
+- **The source lake's maintenance user** also works. It already reads (and
+  writes) the lake's tables, the four derive reads among them, and the
+  output's bucket policy grants it the derived tables. derive gets no access
+  to the lake that maintenance does not already have, and the lake's policy
+  does not change. A policy that denies that user the writer's state
+  (`_fireparq/`, `.fireparq-ingest/`) is fine: derive reads only the tables
+  below. The same user can run the derived root's maintenance too.
+- **Never the writer's keys.** They belong to the lake's one writer and its
+  owner record, and they can change the writer's state.
 
 | Root | Requests |
 |---|---|
@@ -602,9 +652,9 @@ A missing `_last_checkpoint` must answer 404, not 403, and a second
 conditional `PUT` of one version 412: qualify both against the target store
 before the first run. Never version the output bucket: a store that evaluates
 `If-None-Match: *` against a new version accepts both writers of a race. The
-maintenance job of the output root needs its own user on the output: `PUT`
-(its `VACUUM START` and `VACUUM END` commits and checkpoints), `DELETE` and
-`POST /?delete` (VACUUM and log cleanup).
+maintenance job of the output root needs, on the output, `PUT` (its
+`VACUUM START` and `VACUUM END` commits and checkpoints), `DELETE` and
+`POST /?delete` (VACUUM and log cleanup): its own user, or derive's.
 
 ## Local roots
 
