@@ -48,4 +48,7 @@ firehose-parquet = { path = "../firehose-parquet", features = ["test-support"] }
 num-bigint = "0.5"
 # The digests the decoder versions are pinned to (tables/tests.rs).
 sha2.workspace = true
+# keccak256, to hold each event's `topic0` to its signature
+# (tables/protocols/tests.rs). Tests only: a run compares the constants.
+tiny-keccak = { version = "2", features = ["keccak"] }
 tempfile = "3"

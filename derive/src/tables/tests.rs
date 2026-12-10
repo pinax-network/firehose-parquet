@@ -10,7 +10,8 @@ use deltalake_core::kernel::{DataType, StructField};
 use sha2::{Digest, Sha256};
 
 use super::testing::{
-    calls, canonical, derive, logs, mixed_calls, mixed_logs, mixed_transactions, with_null, Call,
+    calls, canonical, derive, logs, mixed_calls, mixed_event_logs, mixed_logs, mixed_transactions,
+    with_null, Call,
 };
 use super::*;
 
@@ -19,6 +20,7 @@ fn fixed_input(spec: &TableSpec) -> RecordBatch {
     match spec.derivation {
         Derivation::Erc20Transfers => logs(&mixed_logs()),
         Derivation::NativeTransfers => calls(&mixed_calls()),
+        Derivation::Event(event) => logs(&mixed_event_logs(event)),
     }
 }
 
@@ -44,6 +46,35 @@ fn the_core_tier_is_the_two_transfer_tables_at_decoder_version_1() {
     );
     assert_eq!(core()[0], erc20_transfers::SPEC);
     assert_eq!(core()[1], native_transfers::SPEC);
+}
+
+/// A tier is one job's tables, and a table is found by its name whatever
+/// its tier: no two tables share a name.
+#[test]
+fn a_tier_is_its_own_tables_and_every_table_is_found_by_name() {
+    assert!(std::ptr::eq(tier(Tier::Core), core()));
+    assert!(std::ptr::eq(tier(Tier::Protocols), protocols()));
+    assert_eq!(Tier::Core.label(), "core");
+    assert_eq!(Tier::Protocols.label(), "protocols");
+    for job in [Tier::Core, Tier::Protocols] {
+        assert!(!tier(job).is_empty());
+        for spec in tier(job) {
+            assert_eq!(spec.tier, job, "{}", spec.name);
+            assert_eq!(spec.family, Family::Evm, "{}", spec.name);
+            assert!(
+                std::ptr::eq(find(spec.name).unwrap(), spec),
+                "{}",
+                spec.name
+            );
+        }
+    }
+    assert_eq!(all().count(), core().len() + protocols().len());
+    let names: BTreeSet<&str> = all().map(|spec| spec.name).collect();
+    assert_eq!(names.len(), all().count(), "a table name in two tiers");
+    // The core tier first, in the registries' order.
+    let order: Vec<&str> = all().map(|spec| spec.name).collect();
+    assert_eq!(order[..2], ["erc20_transfers", "native_transfers"]);
+    assert_eq!(order[2], protocols()[0].name);
 }
 
 /// A name is a directory, a Delta property and a `--tables` item.
@@ -144,7 +175,7 @@ fn the_tables_have_exactly_the_designed_columns_in_order() {
 /// not there, and nothing the rules read is left out of a read.
 #[test]
 fn every_specification_is_consistent_with_itself() {
-    for spec in core() {
+    for spec in all() {
         let table = spec.name;
         let names: Vec<&str> = spec.columns.iter().map(|column| column.name).collect();
         let unique: BTreeSet<&str> = names.iter().copied().collect();
@@ -170,8 +201,12 @@ fn every_specification_is_consistent_with_itself() {
             let read = read.column(source_column).unwrap_or_else(|| {
                 panic!("{table}.{}: {} is not read", column.name, column.source)
             });
-            // Copied or derived, a long stays a long and a time a time.
-            if column.ty != ColumnType::String {
+            // Copied or derived, a long stays a long and a time a time. An
+            // event's parameter is the one exception: a number read out of
+            // the hex text of a topic or of the data.
+            let parameter = matches!(spec.derivation, Derivation::Event(event)
+                if event.params.iter().any(|param| param.column == column.name));
+            if column.ty != ColumnType::String && !parameter {
                 assert_eq!(read.ty, column.ty, "{table}.{}", column.name);
             }
         }
@@ -627,7 +662,7 @@ const PINS: [Pin; 2] = [
     },
 ];
 
-fn sha256(text: &str) -> String {
+pub(super) fn sha256(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -636,7 +671,7 @@ fn sha256(text: &str) -> String {
 
 /// The text a shape is pinned by: a line per column of the table's schema,
 /// the partition column last, as `name<TAB>type<TAB>null|not null`.
-fn shape_text(spec: &TableSpec) -> String {
+pub(super) fn shape_text(spec: &TableSpec) -> String {
     spec.shape()
         .into_iter()
         .chain([partition_shape()])
@@ -649,7 +684,7 @@ fn shape_text(spec: &TableSpec) -> String {
 
 /// The digests of `spec` as it is now: of its shape, and of the rows its
 /// rules derive from the fixed input.
-fn digests(spec: &TableSpec) -> (String, String) {
+pub(super) fn digests(spec: &TableSpec) -> (String, String) {
     let (rows, _) = derive(spec, &fixed_input(spec), &mixed_transactions())
         .expect("the fixed input is derived");
     (sha256(&shape_text(spec)), sha256(&canonical(&rows)))

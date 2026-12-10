@@ -11,8 +11,9 @@
 //! ([`TableSpec::delta_fields`], [`TableSpec::shape`]), the schema of its
 //! data files ([`TableSpec::file_schema`]), the read of its source
 //! ([`TableSpec::driver`], [`TableSpec::pushdown`], [`TableSpec::lookup`]),
-//! and the schema reference `docs/schemas/evm-core.md`, which `blocks`
-//! renders from [`core()`].
+//! and the schema references `docs/schemas/evm-core.md` and
+//! `evm-protocols.md`, which `blocks` renders from [`core()`] and
+//! [`protocols()`].
 //!
 //! A decoder version is the contract between a table's files and the code
 //! that derived them: a date holds rows of exactly one version, a binary
@@ -22,16 +23,21 @@
 //! version to its table's shape and to the rows derived from a fixed input:
 //! changing either without raising the version fails, and says so.
 //!
-//! The rules themselves are code, one module per table
-//! ([`erc20_transfers`], [`native_transfers`]), run through a [`Decoder`].
-//! They are complete without the pushdown: given every row of the driver
-//! table they derive the same rows as when the read has filtered it first,
-//! which is what lets a test prove that the pushdown drops nothing.
+//! The rules themselves are code, run through a [`Decoder`]: one module per
+//! table of the core tier ([`erc20_transfers`], [`native_transfers`]), and
+//! one module for every table of the protocols tier ([`event`]), whose tables
+//! are events written as data ([`protocols`]). They are complete without the
+//! pushdown: given every row of the driver table they derive the same rows
+//! as when the read has filtered it first, which is what lets a test prove
+//! that the pushdown drops nothing.
 
+pub mod abi;
 mod decode;
 pub mod erc20_transfers;
+pub mod event;
 pub mod hex;
 pub mod native_transfers;
+pub mod protocols;
 pub mod uint256;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -111,6 +117,9 @@ impl ColumnType {
 pub enum Tier {
     /// Tables that need nothing but the raw lake and fixed rules.
     Core,
+    /// One table per event of a protocol's contracts, each parameter a
+    /// column (#762): fixed rules too, and no state.
+    Protocols,
 }
 
 impl Tier {
@@ -118,6 +127,7 @@ impl Tier {
     pub const fn label(self) -> &'static str {
         match self {
             Tier::Core => "core",
+            Tier::Protocols => "protocols",
         }
     }
 }
@@ -146,6 +156,12 @@ pub struct Column {
     pub name: &'static str,
     pub ty: ColumnType,
     pub nullable: bool,
+    /// How a value is written, where the type does not say: `hex` for bytes
+    /// held as text, the Solidity type of a number (`uint160`, `int24`).
+    /// Empty when the type says it all, and for the core tier's columns,
+    /// whose descriptions say it. For the schema reference only: no part of
+    /// the table's shape.
+    pub form: &'static str,
     /// The source column its values come from, as `<table>.<column>`: a
     /// column of the table's driver or of its lookup.
     pub source: &'static str,
@@ -163,6 +179,7 @@ pub const PARTITION: Column = Column {
     name: PARTITION_COLUMN,
     ty: ColumnType::Date,
     nullable: false,
+    form: "",
     source: "the source row's `date` partition",
     description: "Partition column: the UTC date of the block time, the `date` partition of the \
                   source row. Stored in the Delta log (`partitionValues.date`) and the \
@@ -372,6 +389,8 @@ pub enum Derivation {
     Erc20Transfers,
     /// [`native_transfers`].
     NativeTransfers,
+    /// [`event`]: the logs of one event, whose table this is.
+    Event(&'static event::Event),
 }
 
 /// One derived table.
@@ -525,7 +544,26 @@ pub fn core() -> &'static [TableSpec] {
     &CORE
 }
 
-/// The derived table named `name`.
+/// The EVM protocols tier, in the order of its events
+/// ([`protocols::events`]).
+pub fn protocols() -> &'static [TableSpec] {
+    protocols::tables()
+}
+
+/// The tables of `tier`, in the order a run handles them.
+pub fn tier(tier: Tier) -> &'static [TableSpec] {
+    match tier {
+        Tier::Core => core(),
+        Tier::Protocols => protocols(),
+    }
+}
+
+/// Every derived table: the core tier, then the protocols tier.
+pub fn all() -> impl Iterator<Item = &'static TableSpec> {
+    core().iter().chain(protocols())
+}
+
+/// The derived table named `name`, of whatever tier.
 pub fn find(name: &str) -> Option<&'static TableSpec> {
-    core().iter().find(|table| table.name == name)
+    all().find(|table| table.name == name)
 }

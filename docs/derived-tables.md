@@ -59,6 +59,44 @@ Each `date` line counts the candidates and the rejected rows by rule
 Ethereum's 2026-11-28, 621,377 of 4,198,408 ERC-20 candidates were rejected by
 `topics` (ERC-721 transfers) and none by any other rule.
 
+### The protocols tier's tables (in no release yet)
+
+A second tier, `protocols` (#762), has its tables specified and their rules
+tested, and no command derives them yet: `fireparq derive` has one job,
+`core`, and no run creates, reads or writes a table of this tier. The
+[EVM protocols schema reference](schemas/evm-protocols.md) is what the job
+will write.
+
+Each table is one event of a DEX contract, decoded from the lake's `logs`
+into typed columns: one table per event, named
+`<protocol>_<contract>_evt_<event>` (`uniswap_v3_pool_evt_swap`). The first
+23 are the events of Uniswap V1 to V4 that swap, add or remove liquidity,
+collect fees, or create a pool or a pair. Nothing is added to an event: no
+token metadata, no prices, no pool state carried from one row to another.
+
+- A row is a log whose `topic0` is the hash of the event's signature, with
+  exactly one more topic for each indexed parameter, a 20-byte `address`,
+  topics of 32 bytes, `data` of exactly 32 bytes for each parameter that is
+  not indexed, and every one of those words the ABI encoding of its
+  parameter's type, in a transaction whose `status` is `SUCCEEDED`. A word
+  that is not (an `address` under a byte that is not zero, a `uint24` with a
+  bit above its 24) is rejected, never cut to a value.
+- The emitter is no condition: a table holds its event from every contract
+  that emits it, forks included (`contract_address` says which). No two
+  tables share a signature.
+- The columns are the log's identity (`block_num`, `block_id`, `timestamp`,
+  `tx_hash`, `tx_index`, `log_index`, `block_index`, `ordinal`),
+  `contract_address`, the event's parameters in the ABI's order under their
+  names in snake_case (`sqrtPriceX96` is `sqrt_price_x96`), then `tx_from`
+  and `tx_to`. The key is `(block_num, block_index)`, as `erc20_transfers`'.
+- An `address` or a `bytes32` is a `string` of `0x` and lowercase hex. A
+  `uint8` to `uint56` or an `int8` to `int64` is a `long`. A wider integer is
+  a `string` holding the exact decimal number, with `-` before a negative
+  one: a `long` cannot hold every `uint64`.
+- The failures of a date are the core tier's: a candidate without its
+  transaction, a value a rule reads that is not `0x` hex, a NULL in a column
+  the lake declares NOT NULL.
+
 ## Coverage and limits
 
 - **Not a ledger.** `native_transfers` holds the value that calls moved. What
@@ -838,7 +876,12 @@ column: it is in the log and the directory, as in the lake.
   against another writer, the source contract, and whole runs on lakes on disk
   with a fake clock. `tables::tests::a_changed_shape_or_changed_rows_need_a_higher_decoder_version`
   pins each decoder version to its table's columns and to the rows its rules
-  derive from a fixed input.
+  derive from a fixed input. For the protocols tier's tables the same guard
+  is `tables::protocols::tests`, beside the checks that each event is spelled
+  as its ABI declares it and that its `topic0` is the keccak256 of its
+  signature; `tables::event::tests` holds the rules every event's table
+  shares, and `tables::abi::tests` each ABI type's values against
+  `num-bigint`.
 - `blocks/tests/derive_*.rs`, the real binary (helpers in
   `blocks/tests/common/derive.rs` and `blocks/tests/common/derive/`):
   - `derive_cli.rs`: lines, exit statuses, configuration errors (a line
@@ -862,6 +905,7 @@ column: it is in the log and the directory, as in the lake.
     (`fireparq maintenance` beside derive) and `derive_engines.rs` (DuckDB
     and delta-rs reads, and the SQL of [Example queries](#example-queries)).
 - `blocks/src/schema_docs.rs`: [`docs/schemas/evm-core.md`](schemas/evm-core.md)
-  is generated from the specifications, a table derive creates has exactly
+  and [`docs/schemas/evm-protocols.md`](schemas/evm-protocols.md) are
+  generated from the specifications, a table derive creates has exactly
   the documented columns, and every source column a specification reads is a
   column the EVM mapper writes in that type.

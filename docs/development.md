@@ -168,8 +168,44 @@ source, needs a higher `decoder_version` in the table's module. The guard
 pins each version to the table's shape and to the rows its rules derive from a
 fixed input; its failure prints the pin to paste. A decoder version never goes
 down. Then regenerate the reference (`cargo run -p blocks --example
-dump_schemas`) and commit `docs/schemas/evm-core.md`.
+dump_schemas`) and commit `docs/schemas/evm-core.md` (or
+`evm-protocols.md`, whose tables' guard is
+`tables::protocols::tests::a_changed_shape_or_changed_rows_need_a_higher_decoder_version`).
 
 ```bash
 cargo test -p fireparq-derive --lib a_changed_shape_or_changed_rows_need_a_higher_decoder_version --locked
+```
+
+### Adding an event's table
+
+A table of the protocols tier (#762; no command derives the tier yet) is an
+`Event` (`derive/src/tables/event.rs`), which is data: the table's name, the
+protocol, contract and event it is named after, the event's `topic0`, and its
+parameters in the ABI's order, each with its column, its type and whether it
+is indexed. The rules are shared (`event::Rules`): an event needs no code of
+its own.
+
+1. Add the constant to its protocol's module in
+   `derive/src/tables/protocols/` and to `EVENTS` in `protocols/mod.rs`,
+   where the reference should list it. The table is
+   `<protocol>_<contract>_evt_<event>` and a parameter's column is its name,
+   both in snake_case.
+2. A parameter is one ABI word of a type `AbiType` has (`address`,
+   `bytes32`, `uint<N>`, `int<N>`). An event with a parameter of another
+   type (a `bool`, an array, `bytes`, `string`) needs that type first: it is
+   not left out of its table.
+3. `tables::protocols::tests` asks for the event's declaration in
+   `DECLARED`, spelled a second time from the contract's ABI, and compares
+   `topic0` with the keccak256 of the signature the parameters spell: a
+   wrong type, order or hash fails there, with both values. No two tables
+   may share a `topic0`.
+4. The guard there prints the table's pin to add to `PINS`. A table whose
+   columns change is a new table under a new name, so after a table was
+   derived anywhere, only its rows may change, with a higher
+   `decoder_version`.
+5. Regenerate the reference (`cargo run -p blocks --example dump_schemas`)
+   and commit `docs/schemas/evm-protocols.md`.
+
+```bash
+cargo test -p fireparq-derive --lib tables::protocols --locked
 ```

@@ -89,6 +89,13 @@ impl<'a> Hex<'a> {
             .is_some_and(|head| head.iter().all(|&digit| digit == b'0'))
     }
 
+    /// The `len` bytes of the value from byte `start` on, when it holds
+    /// them: one word of a log's data.
+    pub fn slice(&self, start: usize, len: usize) -> Option<Hex<'a>> {
+        let end = start.checked_add(len)?.checked_mul(2)?;
+        self.digits.get(start * 2..end).map(|digits| Hex { digits })
+    }
+
     /// The value's bytes, when it holds exactly `N`.
     pub fn bytes<const N: usize>(&self) -> Option<[u8; N]> {
         if self.len() != N {
@@ -156,6 +163,24 @@ mod tests {
         assert_eq!(word.bytes::<1>(), None);
         assert_eq!(word.bytes::<3>(), None);
         assert_eq!(Hex::parse("0x").unwrap().bytes::<0>(), Some([]));
+    }
+
+    #[test]
+    fn a_slice_is_whole_bytes_of_the_value_or_nothing() {
+        let data = Hex::parse("0x0102030405").unwrap();
+        assert_eq!(data.slice(0, 5), Some(data));
+        assert_eq!(data.slice(1, 2).unwrap().bytes::<2>(), Some([2, 3]));
+        assert_eq!(data.slice(4, 1).unwrap().bytes::<1>(), Some([5]));
+        assert_eq!(data.slice(5, 0).map(|empty| empty.len()), Some(0));
+        // Past the end, by a byte or by an overflow.
+        assert_eq!(data.slice(4, 2), None);
+        assert_eq!(data.slice(6, 0), None);
+        assert_eq!(data.slice(usize::MAX, 1), None);
+        assert_eq!(data.slice(1, usize::MAX), None);
+        // A word of a log's data.
+        let text = format!("0x{}{}", "11".repeat(32), "22".repeat(32));
+        let words = Hex::parse(&text).unwrap();
+        assert_eq!(words.slice(32, 32).unwrap().bytes::<32>(), Some([0x22; 32]));
     }
 
     #[test]

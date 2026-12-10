@@ -34,7 +34,9 @@ use deltalake_core::arrow::datatypes::SchemaRef;
 use deltalake_core::arrow::error::ArrowError;
 
 use super::hex::HexError;
-use super::{erc20_transfers, native_transfers, ColumnType, Derivation, SourceTable, TableSpec};
+use super::{
+    erc20_transfers, event, native_transfers, ColumnType, Derivation, SourceTable, TableSpec,
+};
 
 /// A transaction, as the rules read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,14 +356,27 @@ pub struct Decoder {
 enum Rules {
     Erc20Transfers(erc20_transfers::Rules),
     NativeTransfers(native_transfers::Rules),
+    Event(event::Rules),
 }
 
 impl Decoder {
     /// A decoder of `spec`'s rules, with nothing buffered or counted.
+    ///
+    /// # Panics
+    ///
+    /// When `spec` is an event's table that the registry does not hold: a
+    /// table is derived only by its registered specification
+    /// ([`super::find`]), whatever decoder version `spec` itself names.
     pub fn new(spec: &TableSpec) -> Self {
         let rules = match spec.derivation {
             Derivation::Erc20Transfers => Rules::Erc20Transfers(erc20_transfers::Rules::new()),
             Derivation::NativeTransfers => Rules::NativeTransfers(native_transfers::Rules::new()),
+            Derivation::Event(event) => {
+                let registered = super::find(event.table)
+                    .filter(|table| table.derivation == spec.derivation)
+                    .unwrap_or_else(|| panic!("the event table `{}` is not registered", spec.name));
+                Rules::Event(event::Rules::new(registered, event))
+            }
         };
         Self { rules }
     }
@@ -371,6 +386,7 @@ impl Decoder {
         match &self.rules {
             Rules::Erc20Transfers(_) => &erc20_transfers::SPEC,
             Rules::NativeTransfers(_) => &native_transfers::SPEC,
+            Rules::Event(rules) => rules.spec(),
         }
     }
 
@@ -391,6 +407,7 @@ impl Decoder {
         match &mut self.rules {
             Rules::Erc20Transfers(rules) => rules.decode(driver, transactions),
             Rules::NativeTransfers(rules) => rules.decode(driver, transactions),
+            Rules::Event(rules) => rules.decode(driver, transactions),
         }
     }
 
@@ -399,6 +416,7 @@ impl Decoder {
         match &self.rules {
             Rules::Erc20Transfers(rules) => rules.buffered(),
             Rules::NativeTransfers(rules) => rules.buffered(),
+            Rules::Event(rules) => rules.buffered(),
         }
     }
 
@@ -409,6 +427,7 @@ impl Decoder {
         match &mut self.rules {
             Rules::Erc20Transfers(rules) => rules.finish(),
             Rules::NativeTransfers(rules) => rules.finish(),
+            Rules::Event(rules) => rules.finish(),
         }
     }
 
@@ -417,6 +436,7 @@ impl Decoder {
         match &self.rules {
             Rules::Erc20Transfers(rules) => rules.counters(),
             Rules::NativeTransfers(rules) => rules.counters(),
+            Rules::Event(rules) => rules.counters(),
         }
     }
 }

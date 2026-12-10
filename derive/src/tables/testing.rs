@@ -17,6 +17,10 @@
 //! caller or the callee of its calls, so a row joined to the wrong
 //! transaction, or a column filled from the wrong source, shows.
 //!
+//! [`mixed_event_logs`] is the same for a table of the protocols tier, made
+//! from its event: rows of every kind of value its parameters' types hold,
+//! and a candidate for each side of each rule.
+//!
 //! Each side of a rule on lengths, padding or topics has a candidate of its
 //! own that fails that side alone: each half of a rule on two columns
 //! (sender and recipient, caller and callee), a length one byte short and
@@ -37,7 +41,9 @@ use deltalake_core::arrow::datatypes::{
     DataType as ArrowType, Field, Int64Type, Schema, TimestampMicrosecondType,
 };
 
+use super::abi::AbiType;
 use super::erc20_transfers::{LOGS, TRANSFER_TOPIC};
+use super::event::Event;
 use super::native_transfers::CALLS;
 use super::{Counters, DecodeError, Decoder, SourceTable, TableSpec, Transactions, Tx};
 
@@ -512,6 +518,176 @@ pub fn split(batch: &RecordBatch, rows: usize) -> Vec<RecordBatch> {
         .step_by(rows)
         .map(|start| batch.slice(start, rows.min(batch.num_rows() - start)))
         .collect()
+}
+
+/// The bytes of a word that a value of `ty` takes: the rest is padding.
+fn value_bytes(ty: AbiType) -> usize {
+    match ty {
+        AbiType::Address => 20,
+        AbiType::Bytes32 => 32,
+        AbiType::Uint(bits) | AbiType::Int(bits) => usize::from(bits / 8),
+    }
+}
+
+/// The word of a value of `ty` whose every byte is `seed`, as the ABI
+/// encodes it: zero bytes above an address or an unsigned integer, the sign
+/// above a signed one. So `0xff` is the largest unsigned integer and -1,
+/// `0x80` a negative integer, `0x7f` a positive one, and `0x00` zero.
+pub fn abi_word(ty: AbiType, seed: u8) -> String {
+    let bytes = value_bytes(ty);
+    let negative = matches!(ty, AbiType::Int(_)) && seed & 0x80 != 0;
+    let fill = if negative { "ff" } else { "00" };
+    format!(
+        "0x{}{}",
+        fill.repeat(32 - bytes),
+        format!("{seed:02x}").repeat(bytes)
+    )
+}
+
+/// A log of `event` with these words as its parameters, in the event's
+/// order: the indexed ones as topics, the others as data (NULL when there
+/// are none, as the raw lake has empty data). Emitted by contract `0xcc..cc`
+/// as log `index` of transaction 0 of block 100.
+pub fn event_log_of(event: &Event, index: i64, words: &[String]) -> Log {
+    assert_eq!(words.len(), event.params.len(), "a word per parameter");
+    let mut topics = [Some(event.topic0.to_owned()), None, None, None];
+    let mut data = String::new();
+    let mut topic = 0;
+    for (param, word) in event.params.iter().zip(words) {
+        if param.indexed {
+            topic += 1;
+            topics[topic] = Some(word.clone());
+        } else {
+            data.push_str(word.strip_prefix("0x").expect("a word is 0x hex"));
+        }
+    }
+    Log {
+        block_num: 100,
+        block_id: block_id(100),
+        timestamp: BLOCK_TIME,
+        tx_hash: tx_hash(100, 0),
+        tx_index: 0,
+        log_index: index,
+        block_index: index + 50,
+        address: address(0xcc),
+        topics,
+        data: (!data.is_empty()).then(|| format!("0x{data}")),
+        ordinal: index + 100,
+    }
+}
+
+/// The words of a well-formed log of `event`: parameter `n` holds the value
+/// of [`abi_word`] for `seed + n * step`, so with a step no two parameters
+/// of one type hold the same value.
+pub fn event_words(event: &Event, seed: u8, step: u8) -> Vec<String> {
+    event
+        .params
+        .iter()
+        .enumerate()
+        .map(|(at, param)| abi_word(param.ty, seed.wrapping_add((at as u8).wrapping_mul(step))))
+        .collect()
+}
+
+/// A well-formed log of `event` ([`event_log_of`]) whose parameters hold
+/// [`event_words`].
+pub fn event_log(event: &Event, index: i64, seed: u8, step: u8) -> Log {
+    event_log_of(event, index, &event_words(event, seed, step))
+}
+
+/// `word` with byte `at` replaced by `byte`.
+fn with_byte(word: &str, at: usize, byte: u8) -> String {
+    let mut word = word.to_owned();
+    word.replace_range(2 + 2 * at..4 + 2 * at, &format!("{byte:02x}"));
+    word
+}
+
+/// The `logs` rows of the fixed input of `event`'s table, in the source's
+/// order, for [`mixed_transactions`]: eight rows of the table, and a
+/// candidate for each side of each rule, rejected by that side alone.
+pub fn mixed_event_logs(event: &Event) -> Vec<Log> {
+    let indexed = event.indexed();
+    let unindexed = event.params.len() - indexed;
+    let base = || event_log(event, 0, 0x11, 0x11);
+    let mut rows = vec![
+        // Five rows: a value of its own in every parameter, then zeros, the
+        // largest values (-1 for a signed integer), negative integers, and
+        // the largest positive ones.
+        base(),
+        event_log(event, 0, 0x00, 0),
+        event_log(event, 0, 0xff, 0),
+        event_log(event, 0, 0x80, 0x0f),
+        event_log(event, 0, 0x7f, 0),
+        // Another event, and a log without topics.
+        base().topic(0, Some(bytes(0xee, 32))),
+        base()
+            .topic(0, None)
+            .topic(1, None)
+            .topic(2, None)
+            .topic(3, None),
+        // An emitter of 19 and of 21 bytes.
+        base().address(bytes(0xcc, 19)),
+        base().address(bytes(0xcc, 21)),
+    ];
+    // A topic more than the event's, and one less.
+    if indexed < 3 {
+        rows.push(base().topic(indexed + 1, Some(topic(0x33))));
+    }
+    if indexed > 0 {
+        rows.push(base().topic(indexed, None));
+        // The first topic a byte short, the last a byte long.
+        rows.push(base().topic(1, Some(bytes(0x00, 31))));
+        rows.push(base().topic(indexed, Some(bytes(0x00, 33))));
+    }
+    // Data a byte short and a byte long, and none where there is some; or,
+    // for an event without data, a word of it.
+    let data = base().data.unwrap_or_else(|| "0x".to_owned());
+    if unindexed > 0 {
+        rows.push(base().data(Some(data[..data.len() - 2].to_owned())));
+        rows.push(base().data(Some(format!("{data}00"))));
+        rows.push(base().data(None));
+    } else {
+        rows.push(base().data(Some(word(0))));
+    }
+    // For each parameter whose type leaves padding in its word: the first
+    // byte of the padding wrong, then the last. A signed integer is given a
+    // negative value, whose padding is `0xff`.
+    for (at, param) in event.params.iter().enumerate() {
+        let padding = 32 - value_bytes(param.ty);
+        if padding == 0 {
+            continue;
+        }
+        let (seed, wrong) = match param.ty {
+            AbiType::Int(_) => (0x80, 0x00),
+            _ => (0x11, 0x01),
+        };
+        for byte in [0, padding - 1] {
+            let mut words = event_words(event, 0x11, 0x11);
+            words[at] = with_byte(&abi_word(param.ty, seed), byte, wrong);
+            rows.push(event_log_of(event, 0, &words));
+        }
+    }
+    for (index, log) in rows.iter_mut().enumerate() {
+        log.log_index = index as i64;
+        log.block_index = 50 + index as i64;
+        log.ordinal = 100 + index as i64;
+    }
+    // A well-formed log in each transaction that did not succeed.
+    for tx_index in 1..=3 {
+        rows.push(event_log(event, 0, 0x22, 0x01).of(100, tx_index, 200 + tx_index));
+    }
+    // Block 101: a log in a creation transaction, then two in the next
+    // transaction, the second with the uppercase digits no lake holds: read
+    // all the same, and written in lowercase.
+    rows.push(event_log(event, 0, 0x33, 0x07).of(101, 0, 0));
+    rows.push(event_log(event, 4, 0x44, 0x05).of(101, 1, 1));
+    let mut upper = event_log(event, 5, 0xab, 0).of(101, 1, 2);
+    for value in upper.topics[1..].iter_mut().chain([&mut upper.data]) {
+        *value = value
+            .take()
+            .map(|text| format!("0x{}", text[2..].to_uppercase()));
+    }
+    rows.push(upper);
+    rows
 }
 
 /// The transactions of the fixed input: four in block 100 (one succeeded,
