@@ -151,8 +151,9 @@ the exit statuses are those of the rest of this page. What differs:
     second time, a missing column, rows out of order (the order is asserted
     on the logs read, those of all the tables). Rows that one table's rules
     cannot derive fail that table's step alone, and the others are derived.
-  - A `date` line's `seconds` are the read's and that table's own commit's:
-    the lines of one shared step do not add up to the time it took.
+  - Each table's `date` line counts the read it shares in its `seconds`, so
+    the `seconds` of the tables of one step do not add up to the time the
+    step took.
 - **Nothing is measured on a production lake yet.** The times, sizes and
   memory under [Measured on Ethereum, Base and
   BSC](#measured-on-ethereum-base-and-bsc) are the core job's. A shared read
