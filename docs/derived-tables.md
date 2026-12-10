@@ -1,8 +1,11 @@
 # Derived tables
 
-`fireparq derive core` derives the EVM core tables, `erc20_transfers` and
-`native_transfers`, from the Delta tables of an EVM lake that `fireparq build`
-wrote (#745, phase 1). It reads the lake, never Firehose, and only reads it.
+`fireparq derive` derives tables from the Delta tables of an EVM lake that
+`fireparq build` wrote. It has two jobs, one per tier of tables: `fireparq
+derive core` derives the EVM core tables, `erc20_transfers` and
+`native_transfers` (#745, phase 1), and `fireparq derive protocols` the EVM
+protocols tables, one per event of a DEX protocol (#762). A job reads the
+lake, never Firehose, and only reads it.
 It writes the derived tables as Delta tables into a root of their own, never
 the lake's: the newest blocks first, then the history, newest date first, a
 bounded amount per run. It is a job run on a schedule (a Kubernetes CronJob,
@@ -14,8 +17,14 @@ tables' own logs.
 
 ```
 fireparq derive core [OPTIONS]
+fireparq derive protocols [OPTIONS]
 DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
+DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets fireparq derive protocols
 ```
+
+The two jobs are one program over two sets of tables. This page describes it
+with the core tables as its examples; [The protocols
+job](#the-protocols-job) says what differs there.
 
 ## Tables
 
@@ -59,13 +68,12 @@ Each `date` line counts the candidates and the rejected rows by rule
 Ethereum's 2026-11-28, 621,377 of 4,198,408 ERC-20 candidates were rejected by
 `topics` (ERC-721 transfers) and none by any other rule.
 
-### The protocols tier's tables (in no release yet)
+### The protocols tier's tables
 
-A second tier, `protocols` (#762), has its tables specified and their rules
-tested, and no command derives them yet: `fireparq derive` has one job,
-`core`, and no run creates, reads or writes a table of this tier. The
-[EVM protocols schema reference](schemas/evm-protocols.md) is what the job
-will write.
+`fireparq derive protocols` derives a second tier, `protocols` (#762), into a
+root of its own: never the lake's, and not the core tier's. The
+[EVM protocols schema reference](schemas/evm-protocols.md) lists its tables,
+generated from their specifications as the core tier's is.
 
 Each table is one event of a DEX contract, decoded from the lake's `logs`
 into typed columns: one table per event, named
@@ -99,6 +107,53 @@ state carried from one row to another.
 - The failures of a date are the core tier's: a candidate without its
   transaction, a value a rule reads that is not `0x` hex, a NULL in a column
   the lake declares NOT NULL.
+
+### The protocols job
+
+`fireparq derive protocols` is the core job over the protocols tier's tables:
+the rounds, the progress records, the commits, the settings, the lines and
+the exit statuses are those of the rest of this page. What differs:
+
+- **Every table is created, and a table may stay empty.** A run creates each
+  table it derives before it reads a row for it. A table whose event the lake
+  does not hold (no contract of the network emits it, or none has yet) is an
+  empty Delta table: a log with its progress records, and no data file. Its
+  head, its low date and its backfill advance as any table's, by commits that
+  add no file, and its `date` lines say `"rows":0,"files":0`. A reader gets
+  the table's columns and no row. Whatever lists the tier's tables for people
+  (a catalog, a website) and should show only tables with rows has to ask for
+  a data file: a table's directory and its log exist either way.
+- **A root per tier.** `--tables` selects among the job's own tables; a table
+  of the other tier is a `config_error` that names the job that derives it.
+  Nothing ties the tables of two tiers together, so nothing refuses one
+  output root for both jobs. Give each its own all the same: a bucket, its
+  policy and its maintenance job are then those of one set of tables.
+- **The lines.** The `start` line has `"mode":"protocols"`, a `run_id` that
+  starts with `protocols-`, and the job's 25 tables. Each table has the
+  property `fireparq.derive.tier` = `protocols` (`core` on a core table).
+- **The source.** It reads `blocks`, `transactions` and `logs`, never
+  `calls`.
+- **Bloom filters** are on `tx_hash`, `contract_address` and every `address`
+  and `bytes32` parameter of the table's event (a pool's `id`, a `sender`, a
+  `token0`); not on `tx_from` and `tx_to`.
+- **Each table reads a date's `logs` for itself.** The tables are worked one
+  after the other, as the core job's two are, so a date of `logs` is read 25
+  times where once would do, each read keeping the logs of one `topic0`. A
+  later change reads a date once for every table at the same step (#762).
+- **Nothing is measured on a production lake yet.** The times, sizes and
+  memory under [Measured on Ethereum, Base and
+  BSC](#measured-on-ethereum-base-and-bsc) are the core job's. The time
+  budget is one for all the tables and is asked before each date, so a run on
+  a large lake can spend it before every table's head is derived: the tables
+  it did not reach end `failed` (their `reason` names `--max-seconds`), the
+  run exits 1, and the next run goes on from what was committed. Run it by
+  hand first (`--max-dates 0` follows only the newest blocks, `--tables`
+  takes a few tables) and size `--max-seconds`, the schedule and the memory
+  from that, before a CronJob runs it. The example CronJob is the core job's.
+- **Before the first run on S3**, the output's policy has to allow every
+  table of the tier, not only the ones expected to have rows: the first run
+  creates all 25. `LAKE_TABLES` of the root's maintenance job lists them too
+  ([Maintenance on a derived root](#maintenance-on-a-derived-root)).
 
 ## Coverage and limits
 
@@ -283,7 +338,8 @@ date stands.
   `part-00000-<uuid>-c000.zstd.parquet`: ZSTD level 3, row groups of at most
   65,536 rows, `sorting_columns` on `block_num`, column statistics, and Bloom
   filters (1% false positives) on `tx_hash`, `contract_address` (ERC-20 only),
-  `from` and `to`. A file ends at a block boundary once it holds
+  `from` and `to`, and in an event's table on its `address` and `bytes32`
+  parameters too. A file ends at a block boundary once it holds
   `--file-rows` rows.
 - Every `commitInfo` carries `fireparq.derive.commit` (an id per attempt,
   which tells derive whether a commit whose answer was lost landed),
@@ -423,15 +479,15 @@ Three more refusals are about which lake the source is:
 
 ### Settings
 
-Each setting is a flag of `fireparq derive core` or its environment variable;
-an empty value is unset. Options come after the job: `fireparq derive --source
-… core` is a usage error.
+Each setting is a flag of `fireparq derive core` and of `fireparq derive
+protocols`, or its environment variable; an empty value is unset. Options
+come after the job: `fireparq derive --source … core` is a usage error.
 
 | Flag | Variable | Default | Meaning |
 |---|---|---|---|
 | `--source` | `DERIVE_SOURCE` | required | The raw lake, only read: `s3://<bucket>[/<prefix>]` or an absolute local directory |
 | `--output` | `DERIVE_OUTPUT` | required | The derived tables' own root: never the source, inside it or above it |
-| `--tables` | `DERIVE_TABLES` | every table the source can feed | Comma-separated tables. A named table the source cannot feed fails; under the default, it is skipped |
+| `--tables` | `DERIVE_TABLES` | every table of the job the source can feed | Comma-separated tables of the job. A named table the source cannot feed fails; under the default, it is skipped. A table of the other job is a `config_error` |
 | `--max-seconds` | `DERIVE_MAX_SECONDS` | `600` | Seconds after which no date is started; the dates in flight finish (`0`: no limit) |
 | `--max-dates` | `DERIVE_MAX_DATES` | no cap | Dates a table backfills, rebuilds or refills per run (`0`: none, the run only follows the newest blocks; a refill left is the `table` line's `refill_pending`) |
 | `--concurrency` | `DERIVE_CONCURRENCY` | `2` | Dates of a backfill batch derived at once; heads, refills and seals run one date at a time (with one 2026 date in flight, runs peaked at 0.8 to 1.44 GB on Base, Ethereum and BSC; with two BSC dates at 1.60 GB) |
@@ -479,8 +535,9 @@ derive is derived twice; suspend the CronJob for it instead.
 One JSON object per line on stdout, each with an `event`:
 
 - `config_error`: `message`, then exit 2.
-- `start`: `version` (the release), `run_id` (`core-<UTC time>-<6 hex>`),
-  `mode` (`core`), `source`, `output`, `tables`, `tables_named`,
+- `start`: `version` (the release), `run_id` (`core-<UTC time>-<6 hex>`, or
+  `protocols-…`), `mode` (the job: `core` or `protocols`), `source`,
+  `output`, `tables`, `tables_named`,
   `decoder_versions`, `max_seconds` (`0`: no limit), `max_dates` (`null`: no
   cap), `concurrency`, `file_rows`, `adopt_source` and `deltalake`.
 - `date`, one per committed step: `table`, `date`, `kind` (the step:
@@ -646,7 +703,8 @@ VACUUM, checkpoints and log cleanup, never for compaction:
   the shared settings, and the weekly `FULL_VACUUM=1` with
   `VACUUM_RETENTION_HOURS=168`, the tables' 7 days, in its own environment,
   which overrides the shared value), the checkpoint and the log cleanup. Set
-  `LAKE_TABLES=erc20_transfers,native_transfers`.
+  `LAKE_TABLES=erc20_transfers,native_transfers`, or on a protocols root the
+  tables of [that tier](schemas/evm-protocols.md).
 - The daily retention is the tables' 7 days less the daily interval because
   derive checkpoints between the runs (after every hundredth commit). A
   checkpoint drops a `remove` tombstone once it is older than the 7 days,
@@ -686,8 +744,8 @@ Which user:
 
 | Root | Requests |
 |---|---|
-| source (`blocks`, `transactions`, `logs`, `calls`) | `LIST prefix=<T>/_delta_log/`, `GET <T>/_delta_log/_last_checkpoint`, `GET` of log entries and checkpoint parts, ranged `GET` of data files. Nothing else: no `PUT`, `POST` or `DELETE` ever goes to the source |
-| output (`erc20_transfers`, `native_transfers`) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
+| source (`blocks`, `transactions`, `logs`, `calls`; the protocols job reads no `calls`) | `LIST prefix=<T>/_delta_log/`, `GET <T>/_delta_log/_last_checkpoint`, `GET` of log entries and checkpoint parts, ranged `GET` of data files. Nothing else: no `PUT`, `POST` or `DELETE` ever goes to the source |
+| output (`erc20_transfers`, `native_transfers`; the protocols job's 25 tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
 
 A missing `_last_checkpoint` must answer 404, not 403, and a second
 conditional `PUT` of one version 412: qualify both against the target store
@@ -869,8 +927,9 @@ or Polars' `scan_delta`. Two things differ from a lake of `fireparq build`:
 
 `date` prunes by partition and `block_num` by the files' statistics, and the
 Bloom filters let a reader that uses them skip row groups of a `tx_hash`,
-`contract_address`, `from` or `to` lookup. The data files have no `date`
-column: it is in the log and the directory, as in the lake.
+`contract_address`, `from` or `to` lookup, and in an event's table of a
+lookup by one of its `address` or `bytes32` parameters. The data files have
+no `date` column: it is in the log and the directory, as in the lake.
 
 ## Tests
 
@@ -884,14 +943,19 @@ column: it is in the log and the directory, as in the lake.
   as its ABI declares it and that its `topic0` is the keccak256 of its
   signature; `tables::event::tests` holds the rules every event's table
   shares, and `tables::abi::tests` each ABI type's values against
-  `num-bigint`.
+  `num-bigint`. `run::tests` runs the protocols job on a lake whose logs
+  hold five of its events: every table created, the twenty others empty,
+  what the source gains appended to all of them, and the two jobs on one
+  lake.
 - `blocks/tests/derive_*.rs`, the real binary (helpers in
   `blocks/tests/common/derive.rs` and `blocks/tests/common/derive/`):
   - `derive_cli.rs`: lines, exit statuses, configuration errors (a line
     break in a root or a credential among them), a table of `build` at the
     output root, maintenance on a derived root, a refill left pending by
-    `--max-dates 0` and done by the next run, and a crash at every durable
-    step, a refill's included, finished by the next run;
+    `--max-dates 0` and done by the next run, a crash at every durable
+    step, a refill's included, finished by the next run, and `derive
+    protocols` on a lake with two of its events (the other tables empty,
+    each job refusing the other's tables);
   - `derive_source_columns.rs`: the columns `build` writes are the ones derive
     reads, in the types its reads require;
   - `derive_equivalence.rs`: lakes written by the real `build` from protobuf

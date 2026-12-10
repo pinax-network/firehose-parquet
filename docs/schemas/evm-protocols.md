@@ -4,8 +4,9 @@
 
 Generated from the table specifications of `fireparq derive` (`fireparq_derive::tables` in `derive/src/tables/`); do not edit by hand. Regenerate with `cargo run -p blocks --example dump_schemas` (see [README](README.md) for the conventions).
 
-- No release writes these tables yet: this is the reference of what `fireparq derive protocols` will write (#762), into a root of its own, from the tables of a lake that `fireparq build --block-type evm` wrote ([evm.md](evm.md)). `fireparq build` writes none of these tables.
+- Written by `fireparq derive protocols` into a root of its own (`--output`), from the tables of a lake that `fireparq build --block-type evm` wrote ([evm.md](evm.md)). `fireparq build` writes none of these tables.
 - Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data files hold every other column. Read it through its log.
+- A run creates each table it derives, whether the lake holds a row of it or not: a table without a row is a Delta log that names no data file.
 - Types are Delta types. Byte values (hashes, addresses) are `string`: `hex` (lowercase hex with a `0x` prefix), as in the source lake.
 - A name in parentheses after a type says how the value is written: `hex` is bytes as text, and a Solidity integer type (`uint160`, `int24`) is the number an event's parameter holds, as exact decimal text where the column is a `string`: no leading zeros, `-` before a negative number.
 - Of the canonical block identity columns of a `fireparq build` table, these tables have `block_num`, `block_id`, `timestamp` and `date`, and not `parent_num`, `parent_id` and `lib_num`: join the source lake's `blocks` on `block_num` for those.

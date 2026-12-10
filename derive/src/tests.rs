@@ -714,6 +714,79 @@ async fn an_unknown_table_is_refused() {
     .await;
 }
 
+/// A job is its tier: the protocols job selects among the events' tables,
+/// and a table of the other tier is no table of the job, which says where
+/// it is derived.
+#[tokio::test]
+async fn a_job_selects_among_the_tables_of_its_own_tier() {
+    assert_eq!(Settings::new().tier, Tier::Core);
+    let protocols = |tables: Option<&[&str]>| Settings {
+        tier: Tier::Protocols,
+        tables: tables.map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
+        ..roots("/lake/eth", "/lake/eth-protocols")
+    };
+    let registered: Vec<&str> = tables::protocols().iter().map(|table| table.name).collect();
+    // Without names: every table of the tier, in the registry's order.
+    let config = check(&protocols(None)).unwrap();
+    let names: Vec<&str> = config.tables.iter().map(|table| table.name).collect();
+    assert_eq!(config.tier, Tier::Protocols);
+    assert_eq!((names, config.tables_named), (registered.clone(), false));
+    let config = check(&protocols(Some(&[
+        "uniswap_v3_pool_evt_swap",
+        "uniswap_v2_pair_evt_swap",
+        "uniswap_v3_pool_evt_swap",
+    ])))
+    .unwrap();
+    let names: Vec<&str> = config.tables.iter().map(|table| table.name).collect();
+    assert_eq!(
+        (names, config.tables_named),
+        (
+            vec!["uniswap_v2_pair_evt_swap", "uniswap_v3_pool_evt_swap"],
+            true
+        )
+    );
+    assert_eq!(
+        check(&roots("/lake/eth", "/lake/eth-core")).unwrap().tier,
+        Tier::Core
+    );
+
+    let job = Job::new();
+    let named = |tier: Tier, table: &str| Settings {
+        tier,
+        tables: Some(vec![table.to_owned()]),
+        ..job.local()
+    };
+    let derives = registered.join(", ");
+    job.refuses(
+        named(Tier::Protocols, "erc20_transfers"),
+        &[],
+        &format!(
+            "--tables or DERIVE_TABLES names no table of `fireparq derive protocols`: \
+             erc20_transfers (it derives {derives}); `fireparq derive core` derives it, into a \
+             root of its own"
+        ),
+    )
+    .await;
+    job.refuses(
+        named(Tier::Core, "uniswap_v3_pool_evt_swap"),
+        &[],
+        "--tables or DERIVE_TABLES names no table of `fireparq derive core`: \
+         uniswap_v3_pool_evt_swap (it derives erc20_transfers, native_transfers); `fireparq \
+         derive protocols` derives it, into a root of its own",
+    )
+    .await;
+    // A table of no job.
+    job.refuses(
+        named(Tier::Protocols, "uniswap_v3_pool_evt_swaps"),
+        &[],
+        &format!(
+            "--tables or DERIVE_TABLES names no table of `fireparq derive protocols`: \
+             uniswap_v3_pool_evt_swaps (it derives {derives})"
+        ),
+    )
+    .await;
+}
+
 #[test]
 fn tables_are_selected_in_the_registrys_order_each_once() {
     let job_tables = |tables: Option<&[&str]>| {

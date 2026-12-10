@@ -258,13 +258,41 @@ async fn the_statistics_of_a_file_are_what_a_read_of_the_file_finds() {
 
 #[test]
 fn the_properties_are_those_of_the_design() {
+    let event = |name: &str| *crate::tables::find(name).expect("a registered table");
     for (spec, bloom) in [
         (
             erc20_transfers::SPEC,
             vec!["tx_hash", "contract_address", "from", "to"],
         ),
         (native_transfers::SPEC, vec!["tx_hash", "from", "to"]),
+        // An event's table: the log's two, and its `address` and `bytes32`
+        // parameters, whatever they are called. Not `block_id`, `tx_from` or
+        // `tx_to`, and no number.
+        (
+            event("uniswap_v2_pair_evt_sync"),
+            vec!["tx_hash", "contract_address"],
+        ),
+        (
+            event("uniswap_v2_pair_evt_swap"),
+            vec!["tx_hash", "contract_address", "sender", "to"],
+        ),
+        (
+            event("uniswap_v4_pool_manager_evt_initialize"),
+            vec![
+                "tx_hash",
+                "contract_address",
+                "id",
+                "currency0",
+                "currency1",
+                "hooks",
+            ],
+        ),
+        (
+            event("uniswap_v4_pool_manager_evt_modify_liquidity"),
+            vec!["tx_hash", "contract_address", "id", "sender", "salt"],
+        ),
     ] {
+        assert_eq!(spec.bloom_columns(), bloom, "{}", spec.name);
         let properties = properties(&spec).unwrap();
         assert_eq!(
             properties.max_row_group_row_count(),

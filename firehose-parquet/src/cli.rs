@@ -710,19 +710,21 @@ Example:
   DRY_RUN=1 LAKE_ROOT=./output/mainnet LAKE_TABLES=blocks,transactions fireparq maintenance
 ")]
     Maintenance,
-    /// Derive the EVM core tables (ERC-20 and native transfers) from a dataset into a root of their own.
+    /// Derive the EVM core tables (ERC-20 and native transfers) or the EVM protocols tables (DEX events) from a dataset into a root of their own.
     ///
     /// The derive job, run on a schedule beside `build` (a Kubernetes CronJob
     /// in deploy/examples/derive-cronjob.yaml). It reads the Delta tables that
-    /// `build` wrote, never Firehose, and writes `erc20_transfers` and
-    /// `native_transfers` as Delta tables to a root of their own, never the
-    /// dataset's: the newest blocks first, then history, newest date first, a
-    /// bounded amount per run. A run takes no lock and leaves nothing to
-    /// release when it is killed: every commit is one conditional put, and
-    /// the next run continues from the tables' own logs. It prints one JSON
-    /// object per line and exits 0 when every table reached the source's
-    /// newest block, 1 when a table failed, was refused or fell behind, 2 for
-    /// a configuration error. See docs/derived-tables.md.
+    /// `build` wrote, never Firehose, and writes the tables of one tier as
+    /// Delta tables to a root of their own, never the dataset's: `core`
+    /// writes `erc20_transfers` and `native_transfers`, `protocols` one table
+    /// per event of a DEX protocol (`uniswap_v3_pool_evt_swap`), each tier
+    /// into its own root. The newest blocks first, then history, newest date
+    /// first, a bounded amount per run. A run takes no lock and leaves
+    /// nothing to release when it is killed: every commit is one conditional
+    /// put, and the next run continues from the tables' own logs. It prints
+    /// one JSON object per line and exits 0 when every table reached the
+    /// source's newest block, 1 when a table failed, was refused or fell
+    /// behind, 2 for a configuration error. See docs/derived-tables.md.
     #[command(after_long_help = derive::SETTINGS_HELP)]
     Derive(derive::DeriveArgs),
     /// Snapshot HyperLiquid /info into the hl_* reference tables (Delta) beside a HyperCore lake.

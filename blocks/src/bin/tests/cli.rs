@@ -1058,9 +1058,34 @@ fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
     );
     assert!(root.contains("`fireparq derive` writes"), "{root}");
     let derive = command_help(&["fireparq", "derive", "--help"]);
-    for snippet in ["Jobs:", "<JOB>", "core", "docs/derived-tables.md"] {
+    for snippet in [
+        "Jobs:",
+        "<JOB>",
+        "core",
+        "protocols",
+        "docs/derived-tables.md",
+    ] {
         assert!(derive.contains(snippet), "{snippet}\n{derive}");
     }
+    assert!(
+        root.contains("or the EVM protocols tables (DEX events) from a dataset"),
+        "{root}"
+    );
+    // The job is the tier of the settings.
+    let job = |job: &str| match Cli::try_parse_from(["fireparq", "derive", job])
+        .unwrap()
+        .command
+    {
+        Some(Commands::Derive(args)) => fireparq_derive::Settings::from(&args).tier,
+        other => panic!("expected derive, got {other:?}"),
+    };
+    assert_eq!(job("core"), fireparq_derive::tables::Tier::Core);
+    assert_eq!(job("protocols"), fireparq_derive::tables::Tier::Protocols);
+    let protocols = command_help(&["fireparq", "derive", "protocols", "--help"]);
+    assert!(
+        protocols.contains("fireparq derive protocols [OPTIONS]"),
+        "{protocols}"
+    );
     let core = command_help(&["fireparq", "derive", "core", "--help"]);
     for snippet in [
         "Derived tables:",
@@ -1083,7 +1108,7 @@ fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
     ] {
         assert!(core.contains(snippet), "{snippet}\n{core}");
     }
-    for help in [&derive, &core] {
+    for help in [&derive, &core, &protocols] {
         for snippet in [
             "DERIVE_SOURCE",
             "DERIVE_OUTPUT",

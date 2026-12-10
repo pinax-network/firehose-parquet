@@ -6,6 +6,7 @@ Generated from the table specifications of `fireparq derive` (`fireparq_derive::
 
 - Written by `fireparq derive core` into a root of its own (`--output`), from the tables of a lake that `fireparq build --block-type evm` wrote ([evm.md](evm.md)). `fireparq build` writes none of these tables.
 - Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data files hold every other column. Read it through its log.
+- A run creates each table it derives, whether the lake holds a row of it or not: a table without a row is a Delta log that names no data file.
 - Types are Delta types. Byte values (hashes, addresses) are `string`: `hex` (lowercase hex with a `0x` prefix), as in the source lake.
 - Of the canonical block identity columns of a `fireparq build` table, these tables have `block_num`, `block_id`, `timestamp` and `date`, and not `parent_num`, `parent_id` and `lib_num`: join the source lake's `blocks` on `block_num` for those.
 - **From** is the source column a value comes from, `<table>.<column>` of the source lake; the table's rules say what happens to it on the way.
