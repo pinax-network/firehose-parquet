@@ -10,10 +10,13 @@
 //!
 //! - an event with a parameter that is not one ABI word (an array, a string,
 //!   a struct): [`super::abi`] reads words only;
-//! - a protocol's administration: ownership, fee switches, parameter and
-//!   implementation changes, pauses. Many of those signatures are not
-//!   particular to a protocol (`OwnerChanged(address,address)`), and a
-//!   table exists wherever its signature was emitted once;
+//! - a protocol's administration: ownership, controllers, implementation
+//!   changes, pauses, the fee tiers a factory allows. Many of those
+//!   signatures are not particular to a protocol
+//!   (`OwnerChanged(address,address)`), and a table exists wherever its
+//!   signature was emitted once. The exception is a setting that changes
+//!   what a trade pays and that no trade's event carries: Uniswap V3's
+//!   `SetFeeProtocol` and V4's `ProtocolFeeUpdated` are tables;
 //! - anything a row cannot say alone: pools with their tokens, prices,
 //!   swaps normalized across protocols. Those need state, and are other
 //!   tables.
@@ -45,7 +48,7 @@ use super::TableSpec;
 
 /// Every event of the tier, in the order a run handles their tables: by
 /// protocol, a pool's events before its factory's.
-static EVENTS: [&Event; 23] = [
+static EVENTS: [&Event; 25] = [
     &uniswap_v1::TOKEN_PURCHASE,
     &uniswap_v1::ETH_PURCHASE,
     &uniswap_v1::ADD_LIQUIDITY,
@@ -64,11 +67,13 @@ static EVENTS: [&Event; 23] = [
     &uniswap_v3::FLASH,
     &uniswap_v3::INCREASE_OBSERVATION_CARDINALITY_NEXT,
     &uniswap_v3::COLLECT_PROTOCOL,
+    &uniswap_v3::SET_FEE_PROTOCOL,
     &uniswap_v3::POOL_CREATED,
     &uniswap_v4::SWAP,
     &uniswap_v4::INITIALIZE,
     &uniswap_v4::MODIFY_LIQUIDITY,
     &uniswap_v4::DONATE,
+    &uniswap_v4::PROTOCOL_FEE_UPDATED,
 ];
 
 /// One specification per event, made once.

@@ -195,3 +195,29 @@ pub const DONATE: Event = Event {
         ),
     ],
 };
+
+/// `ProtocolFeeUpdated` of the PoolManager.
+pub const PROTOCOL_FEE_UPDATED: Event = Event {
+    table: "uniswap_v4_pool_manager_evt_protocol_fee_updated",
+    protocol: "Uniswap V4",
+    contract: "PoolManager",
+    name: "ProtocolFeeUpdated",
+    topic0: "0xe9c42593e71f84403b84352cd168d693e2c9fcd1fdbcc3feb21d92b43e6696f9",
+    decoder_version: 1,
+    description: "A change of a pool's protocol fee, set by the PoolManager's protocol fee \
+                  controller. No swap event carries it (a `Swap` row's `fee` is the fee the \
+                  liquidity earns): the protocol fee in force at a swap is that of the pool's \
+                  last row here before it, and none before the first.",
+    params: &[
+        indexed("id", "id", Bytes32, ID),
+        data(
+            "protocolFee",
+            "protocol_fee",
+            Uint(24),
+            "The pool's protocol fee after the change, as the PoolManager emits it. In Uniswap \
+             V4 it is two 12-bit fees in one number, each in hundredths of a basis point: the \
+             low 12 bits for swaps of currency0 for currency1, the high 12 bits for swaps the \
+             other way.",
+        ),
+    ],
+};

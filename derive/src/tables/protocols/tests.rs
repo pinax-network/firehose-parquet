@@ -18,7 +18,7 @@ use crate::tables::{find, protocols, ColumnType, Derivation, Family, Tier};
 /// `substreams-abis` v2.0.0). They agree in every type, order, `indexed` and
 /// name but one: that copy names the last parameter of `PairCreated`
 /// `extra_data`, which the factory's source leaves unnamed.
-const DECLARED: [(&str, &str); 23] = [
+const DECLARED: [(&str, &str); 25] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         "TokenPurchase(address indexed buyer, uint256 indexed eth_sold, uint256 indexed \
@@ -104,6 +104,11 @@ const DECLARED: [(&str, &str); 23] = [
          uint128 amount1)",
     ),
     (
+        "uniswap_v3_pool_evt_set_fee_protocol",
+        "SetFeeProtocol(uint8 feeProtocol0Old, uint8 feeProtocol1Old, uint8 feeProtocol0New, \
+         uint8 feeProtocol1New)",
+    ),
+    (
         "uniswap_v3_factory_evt_pool_created",
         "PoolCreated(address indexed token0, address indexed token1, uint24 indexed fee, int24 \
          tickSpacing, address pool)",
@@ -126,6 +131,10 @@ const DECLARED: [(&str, &str); 23] = [
     (
         "uniswap_v4_pool_manager_evt_donate",
         "Donate(bytes32 indexed id, address indexed sender, uint256 amount0, uint256 amount1)",
+    ),
+    (
+        "uniswap_v4_pool_manager_evt_protocol_fee_updated",
+        "ProtocolFeeUpdated(bytes32 indexed id, uint24 protocolFee)",
     ),
 ];
 
@@ -402,7 +411,7 @@ fn the_fixed_input_of_every_table_has_a_candidate_for_each_rule() {
 /// A table's decoder version, with the digests of its shape and of the rows
 /// its rules derive from its fixed input (`testing::mixed_event_logs`,
 /// `mixed_transactions`) when the version was set.
-const PINS: [(&str, i64, &str, &str); 23] = [
+const PINS: [(&str, i64, &str, &str); 25] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         1,
@@ -512,6 +521,12 @@ const PINS: [(&str, i64, &str, &str); 23] = [
         "c81981253206f175ec38867f917a64643b80376de39155f0b8bf669f7749cf0b",
     ),
     (
+        "uniswap_v3_pool_evt_set_fee_protocol",
+        1,
+        "d28eda6ce0c130d0357e7236236812e1eddb16cb8980c0b270fda06cfcba6c09",
+        "87238d005ae18e7eb596d4f53afde7366eeca9463c222032447b3f1991f46106",
+    ),
+    (
         "uniswap_v3_factory_evt_pool_created",
         1,
         "bdc0761e4701d2c630a3917da6d559bb9af07be9c972bcb7dc262d0845dd9717",
@@ -540,6 +555,12 @@ const PINS: [(&str, i64, &str, &str); 23] = [
         1,
         "0e3040997035925231778dc3f1a4984feeb3bb26c5ad572849319de8436614b0",
         "bb45a45c417d26d95228191717ed122c91999137b21557b21c5c9a44fa26db53",
+    ),
+    (
+        "uniswap_v4_pool_manager_evt_protocol_fee_updated",
+        1,
+        "09ab7cc4eef1da44da59c0209032fd52c2a9e8c911a636e24cee6e5674357437",
+        "5919d01f683bf783278ba45bf66edda2397c1b7e3188b3f0e2823bd2226c805e",
     ),
 ];
 

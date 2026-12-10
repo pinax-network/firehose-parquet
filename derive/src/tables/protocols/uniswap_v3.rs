@@ -324,6 +324,47 @@ pub const COLLECT_PROTOCOL: Event = Event {
     ],
 };
 
+/// `SetFeeProtocol` of a pool.
+pub const SET_FEE_PROTOCOL: Event = Event {
+    table: "uniswap_v3_pool_evt_set_fee_protocol",
+    protocol: "Uniswap V3",
+    contract: "Pool",
+    name: "SetFeeProtocol",
+    topic0: "0x973d8d92bb299f4af6ce49b52a8adb85ae46b9f214c4c4fc06ac77401237b133",
+    decoder_version: 1,
+    description: "A change of the share of the pool's swap fees that goes to the protocol, set \
+                  by the factory's owner. In Uniswap V3's pool a share is a divisor: 0 for no \
+                  protocol fee, or 4 to 10 for one part in that many of the fees paid in that \
+                  token. No swap event carries it: the share in force at a swap is that of the \
+                  pool's last row here before it, and none before the first.",
+    params: &[
+        data(
+            "feeProtocol0Old",
+            "fee_protocol0_old",
+            Uint(8),
+            "The protocol's share of the fees paid in token0, before.",
+        ),
+        data(
+            "feeProtocol1Old",
+            "fee_protocol1_old",
+            Uint(8),
+            "The protocol's share of the fees paid in token1, before.",
+        ),
+        data(
+            "feeProtocol0New",
+            "fee_protocol0_new",
+            Uint(8),
+            "The protocol's share of the fees paid in token0, after.",
+        ),
+        data(
+            "feeProtocol1New",
+            "fee_protocol1_new",
+            Uint(8),
+            "The protocol's share of the fees paid in token1, after.",
+        ),
+    ],
+};
+
 /// `PoolCreated` of the factory.
 pub const POOL_CREATED: Event = Event {
     table: "uniswap_v3_factory_evt_pool_created",

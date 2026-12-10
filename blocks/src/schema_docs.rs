@@ -3818,7 +3818,7 @@ mod tests {
         assert!(derived < row && row < conventions);
         let protocols = at(
             "| EVM protocols | in no release yet (#762) | a lake of `--block-type evm` \
-             ([evm.md](evm.md)) | 23 | [evm-protocols.md](evm-protocols.md) |\n",
+             ([evm.md](evm.md)) | 25 | [evm-protocols.md](evm-protocols.md) |\n",
         );
         assert!(row < protocols && protocols < conventions);
         assert!(!index[chains..derived].contains("evm-protocols"));
