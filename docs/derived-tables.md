@@ -136,20 +136,32 @@ the exit statuses are those of the rest of this page. What differs:
 - **Bloom filters** are on `tx_hash`, `contract_address` and every `address`
   and `bytes32` parameter of the table's event (a pool's `id`, a `sender`, a
   `token0`); not on `tx_from` and `tx_to`.
-- **Each table reads a date's `logs` for itself.** The tables are worked one
-  after the other, as the core job's two are, so a date of `logs` is read 25
-  times where once would do, each read keeping the logs of one `topic0`. A
-  later change reads a date once for every table at the same step (#762).
+- **One read of a date for all the tables.** The tier's tables all read
+  `logs` and `transactions`, and they move together: created by one run,
+  their heads, low dates and backfill are at the same blocks. So each step is
+  one read of the date's `logs`, keeping the logs whose `topic0` is any
+  table's, and one of its `transactions`; each table's rules then take their
+  own event from every batch, and each table commits to its own log, in the
+  tables' order ([What a run does](#what-a-run-does)). 25 tables read a date
+  as often as one would.
+  - A table that is somewhere else (a release added it, `--tables` derived it
+    alone, a step of it failed) is read for by itself until its next step
+    reads what the others' does.
+  - What the read finds wrong is wrong for every table of it: a file gone a
+    second time, a missing column, rows out of order (the order is asserted
+    on the logs read, those of all the tables). Rows that one table's rules
+    cannot derive fail that table's step alone, and the others are derived.
+  - A `date` line's `seconds` are the read's and that table's own commit's:
+    the lines of one shared step do not add up to the time it took.
 - **Nothing is measured on a production lake yet.** The times, sizes and
   memory under [Measured on Ethereum, Base and
-  BSC](#measured-on-ethereum-base-and-bsc) are the core job's. The time
-  budget is one for all the tables and is asked before each date, so a run on
-  a large lake can spend it before every table's head is derived: the tables
-  it did not reach end `failed` (their `reason` names `--max-seconds`), the
-  run exits 1, and the next run goes on from what was committed. Run it by
-  hand first (`--max-dates 0` follows only the newest blocks, `--tables`
-  takes a few tables) and size `--max-seconds`, the schedule and the memory
-  from that, before a CronJob runs it. The example CronJob is the core job's.
+  BSC](#measured-on-ethereum-base-and-bsc) are the core job's. A shared read
+  holds a writer open for each of its tables, and a backfill batch
+  `--concurrency` such reads at once. The time budget is one for all the
+  tables and is asked before each date. Run it by hand first (`--max-dates 0`
+  follows only the newest blocks, `--tables` takes a few tables) and size
+  `--max-seconds`, the schedule and the memory from that, before a CronJob
+  runs it. The example CronJob is the core job's.
 - **Before the first run on S3**, the output's policy has to allow every
   table of the tier, not only the ones expected to have rows: the first run
   creates all 25. `LAKE_TABLES` of the root's maintenance job lists them too
@@ -296,6 +308,14 @@ much as a refill's or a backfill's: the dates in flight finish. Tables are
 worked one after the other within each step; heads, refills and seals are
 one date at a time, and only a backfill batch derives `--concurrency` dates
 at once. `--max-dates` caps a table's refills and backfill dates together.
+
+Tables whose next step reads the same blocks of the same source tables share
+one read of them. Within each of the steps 2 to 5 the first table with work
+left leads, the tables whose next step reads what its does are derived from
+the same read, and each then commits to its own log. The core tier's two
+tables never share (one reads `logs`, the other `calls`), so each takes its
+steps before the next table's; the protocols tier's tables, which all read
+`logs`, nearly always do ([The protocols job](#the-protocols-job)).
 
 | Step | Delta operation | Removes | Adds (`fireparq.derive.kind`) | Records after it |
 |---|---|---|---|---|
@@ -664,8 +684,9 @@ and peaked at 1.60 GB:
   2020-04-20 about 2,285 and Base's from 2023-06-15 about 1,266; most are far
   smaller than 2026's. Each run's `table` lines say how many are left
   (`backfill_remaining_dates`).
-- Within a date, the tables are derived one after the other; the dates of a
-  backfill batch run at once. Memory grows with those dates and with the
+- Within a date, the core tier's two tables are derived one after the other
+  (they read different tables of the lake); the dates of a backfill batch
+  run at once. Memory grows with those dates and with the
   chain's day: with one date in flight, runs peaked at 803 MB on Base, 850 to
   870 MB on Ethereum and 1.44 GB on BSC, and with two BSC dates at 1.60 GB.
   The example CronJob's 2 GiB request and 4 GiB limit, with the default
@@ -945,8 +966,11 @@ no `date` column: it is in the log and the directory, as in the lake.
   shares, and `tables::abi::tests` each ABI type's values against
   `num-bigint`. `run::tests` runs the protocols job on a lake whose logs
   hold five of its events: every table created, the twenty others empty,
-  what the source gains appended to all of them, and the two jobs on one
-  lake.
+  what the source gains appended to all of them, the two jobs on one
+  lake, each date of `logs` asked for as often by 25 tables as by one, rows
+  that fail one table's step and no other's, and a table that is ahead of
+  the others. `scan::tests` holds the shared read itself against each
+  table's own read.
 - `blocks/tests/derive_*.rs`, the real binary (helpers in
   `blocks/tests/common/derive.rs` and `blocks/tests/common/derive/`):
   - `derive_cli.rs`: lines, exit statuses, configuration errors (a line
@@ -955,7 +979,8 @@ no `date` column: it is in the log and the directory, as in the lake.
     `--max-dates 0` and done by the next run, a crash at every durable
     step, a refill's included, finished by the next run, and `derive
     protocols` on a lake with two of its events (the other tables empty,
-    each job refusing the other's tables);
+    each job refusing the other's tables, and a run killed inside a step
+    its tables share, finished by the next run);
   - `derive_source_columns.rs`: the columns `build` writes are the ones derive
     reads, in the types its reads require;
   - `derive_equivalence.rs`: lakes written by the real `build` from protobuf

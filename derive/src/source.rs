@@ -78,7 +78,7 @@ use fireparq_maintenance::is_missing_table;
 use object_store::path::Path as ObjectPath;
 use serde_json::Value;
 
-use crate::scan::{Rows, BATCH_ROWS};
+use crate::scan::{Pushdown, Rows, BATCH_ROWS};
 use crate::tables::{ColumnType, Family, SourceColumn, SourceTable, TableSpec};
 
 /// The name of the column every raw table orders its rows by first.
@@ -979,7 +979,14 @@ impl Source {
     ) -> Result<(), SourceError> {
         let files = self.date_files(BLOCKS.name, date)?;
         let store = self.object_store(BLOCKS.name)?;
-        let mut rows = Rows::new(store, BLOCKS, &[], files, (after, through), batch_rows);
+        let mut rows = Rows::new(
+            store,
+            BLOCKS,
+            Pushdown::none(),
+            files,
+            (after, through),
+            batch_rows,
+        );
         let refused = |problem: Problem| SourceError::unsupported(BLOCKS.name, Some(date), problem);
         let mut expected = after + 1;
         while let Some(batch) = rows.next().await? {
@@ -1031,7 +1038,14 @@ impl Source {
     pub async fn block_time(&self, date: NaiveDate, block: i64) -> Result<i64, SourceError> {
         let files = self.date_files(BLOCKS.name, date)?;
         let store = self.object_store(BLOCKS.name)?;
-        let mut rows = Rows::new(store, BLOCK_TIMES, &[], files, (block - 1, block), 1);
+        let mut rows = Rows::new(
+            store,
+            BLOCK_TIMES,
+            Pushdown::none(),
+            files,
+            (block - 1, block),
+            1,
+        );
         let refused = |problem: Problem| SourceError::unsupported(BLOCKS.name, Some(date), problem);
         let Some(batch) = rows.next().await? else {
             return Err(refused(Problem::Blocks {

@@ -51,7 +51,10 @@ use uuid::Uuid;
 
 use crate::scan::{Sink, SinkError};
 use crate::source::{date32, parse_date, BLOCKS, BLOCK_NUM, EXTENDED, WRITER_PART_PREFIX};
-use crate::tables::testing::{address, bytes, calls, logs, topic, tx_hash, word, Call, Log, Txs};
+use crate::tables::event::Event;
+use crate::tables::testing::{
+    address, bytes, calls, event_log, logs, topic, tx_hash, word, Call, Log, Txs,
+};
 use crate::tables::{ColumnType, TableSpec, TRANSACTIONS};
 
 #[cfg(test)]
@@ -730,6 +733,35 @@ pub struct ChainRows {
     pub transactions: Vec<Transaction>,
     pub logs: Vec<Log>,
     pub calls: Vec<Call>,
+}
+
+impl ChainRows {
+    /// Makes the chain emit `events`: each transaction's log that is no
+    /// transfer (the chain's "another event", whose `topic0` is `0xee..ee`)
+    /// becomes a well-formed log of one of them, where it was. Transaction
+    /// `i` of block `b` emits event `(b + 2 i) % events.len()`, with
+    /// parameters that follow the block.
+    ///
+    /// A failed transaction emits its event like any other, and the
+    /// transfers stay. The choice is not the chain's of the transactions
+    /// that fail (`b + i`), so with three events or more each is emitted by
+    /// transactions of both kinds. It is decided log by log, so the rows of
+    /// any range of the chain are edited alike.
+    pub fn emit(&mut self, events: &[&Event]) {
+        let other = bytes(0xee, 32);
+        let count = i64::try_from(events.len()).expect("a few events");
+        for log in &mut self.logs {
+            if log.topics[0].as_deref() != Some(other.as_str()) {
+                continue;
+            }
+            let pick = (log.block_num + 2 * log.tx_index).rem_euclid(count);
+            let event = events[usize::try_from(pick).expect("an index")];
+            let seed = u8::try_from(log.block_num.rem_euclid(200) + 1).expect("a byte");
+            let emitted = event_log(event, 0, seed, 3);
+            log.topics = emitted.topics;
+            log.data = emitted.data;
+        }
+    }
 }
 
 /// A synthetic chain: `blocks_per_day` blocks a day from `start`, the first

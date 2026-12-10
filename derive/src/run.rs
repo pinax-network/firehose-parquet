@@ -19,8 +19,8 @@
 //!    outside the pinned blocks. A table that holds nothing yet adopts a
 //!    recreated `blocks` by itself, once a run: a table another run, reading
 //!    another lake, adopted away from it since is refused (`source_changed`);
-//! 3. brings every table's head to the frontier ([`plan::heads`]), one table
-//!    after the other, before any refill, seal or backfill of any table;
+//! 3. brings every table's head to the frontier ([`plan::heads`]), before
+//!    any refill, seal or backfill of any table;
 //! 4. derives again the low date whose source blocks now start below the
 //!    first block it was derived from ([`plan::refill`]), one date at a time;
 //! 5. seals the closed dates that still hold incremental pieces
@@ -28,6 +28,18 @@
 //! 6. derives one batch of each table's backfill ([`plan::backfill`]): up to
 //!    `--concurrency` dates at once, committed strictly newest first, so the
 //!    table's region stays one range whatever fails.
+//!
+//! Tables whose next step reads the same blocks of the same source tables
+//! share one read of them ([`scan::derive_all`]): the tables of the
+//! protocols tier, which all read `logs` and move together, read a date
+//! once where each would read it for itself. Within each of the steps 3 to
+//! 6 the first table with work left leads, and the tables whose next step
+//! reads what its does are read for with it; each then commits to its own
+//! log, in the tables' order. A table that shares no read, as each of the
+//! core tier's two (one reads `logs`, the other `calls`), takes its steps
+//! before the next table's. What the shared read itself finds wrong fails
+//! the step for every table of it; rows one table cannot derive fail that
+//! table's step alone.
 //!
 //! The run ends when a round committed nothing, when the time budget is
 //! spent, or when no table is left to work on. The budget is asked before
@@ -60,6 +72,7 @@
 //! `refill_pending` say what is left): nothing is alerted on but the age of
 //! the last successful run.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike as _, NaiveDate, Timelike as _};
@@ -187,38 +200,107 @@ struct Computed {
     dropped: Option<(Rule, u64)>,
 }
 
-/// Derives the blocks `read` of `spec`'s table into `writer`'s files and
-/// ends them. On an error nothing is left: what was written is deleted.
+/// What a read left for one of its tables: its files, or why it has none.
+/// An error of the read itself is every table's, so it is shared.
+type Shared = Result<Computed, Arc<ScanError>>;
+
+/// One table of a read: its specification, the rule a debug override adds,
+/// and the writer of its files.
+struct Share {
+    spec: TableSpec,
+    rule: Option<Rule>,
+    writer: FileWriter,
+}
+
+/// A stage of a round whose steps are derived and committed one after the
+/// other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Heads,
+    Refill,
+    Seals,
+}
+
+/// A table's part in one date of a backfill batch.
+enum Slot {
+    /// The table started no date below one whose writer could not be made.
+    NotStarted,
+    /// Its writer could not be made.
+    Failed(Arc<ScanError>),
+    /// It is read for: its place among the tables of the date's read.
+    Reading(usize),
+}
+
+/// Derives the blocks `read` of every table of `shares` in one read of the
+/// source, each into its writer's files, and ends them. The result has one
+/// entry per table, in their order. A table that failed has nothing left:
+/// what was written of it is deleted.
 ///
 /// It owns all it needs, so the dates of a backfill batch run as tasks of
-/// their own while the run holds the table.
+/// their own while the run holds the tables.
 async fn derive_date(
     source: Source,
     pinned: Arc<Pinned>,
-    spec: TableSpec,
-    rule: Option<Rule>,
+    shares: Vec<Share>,
     read: scan::Step,
-    writer: FileWriter,
-) -> Result<Computed, ScanError> {
-    let mut sink = Ruled::new(rule, writer);
-    match scan::derive(&source, &pinned, &spec, read, BATCH_ROWS, &mut sink).await {
+) -> Vec<Shared> {
+    let specs: Vec<TableSpec> = shares.iter().map(|share| share.spec).collect();
+    let mut sinks: Vec<Ruled<FileWriter>> = shares
+        .into_iter()
+        .map(|share| Ruled::new(share.rule, share.writer))
+        .collect();
+    let derived = scan::derive_all(&source, &pinned, &specs, read, BATCH_ROWS, &mut sinks).await;
+    let mut computed = Vec::with_capacity(sinks.len());
+    match derived {
         Ok(derived) => {
-            let (writer, dropped) = sink.into_parts();
-            let written = writer
-                .finish()
-                .await
-                .map_err(|error| ScanError::Sink(Box::new(error)))?;
-            Ok(Computed {
-                written,
-                derived,
-                dropped,
-            })
+            for (derived, sink) in derived.into_iter().zip(sinks) {
+                let (writer, dropped) = sink.into_parts();
+                computed.push(match derived {
+                    Ok(derived) => match writer.finish().await {
+                        Ok(written) => Ok(Computed {
+                            written,
+                            derived,
+                            dropped,
+                        }),
+                        Err(error) => Err(Arc::new(ScanError::Sink(Box::new(error)))),
+                    },
+                    Err(error) => {
+                        writer.abort().await;
+                        Err(Arc::new(error))
+                    }
+                });
+            }
         }
         Err(error) => {
-            sink.into_parts().0.abort().await;
-            Err(error)
+            let error = Arc::new(error);
+            for sink in sinks {
+                sink.into_parts().0.abort().await;
+                computed.push(Err(Arc::clone(&error)));
+            }
         }
     }
+    computed
+}
+
+/// The tables, from `lead` on, whose next step of `plans` reads what
+/// `lead`'s does: the same blocks of the same source tables. `lead` is the
+/// first of them, and has a next step.
+fn sharing<'a>(
+    works: &[Work],
+    lead: usize,
+    next: impl Fn(usize) -> Option<&'a [Planned]>,
+) -> Vec<usize> {
+    let reads = |at: usize| -> Option<Vec<scan::Step>> {
+        next(at).map(|steps| steps.iter().map(|step| step.read).collect())
+    };
+    let wanted = reads(lead);
+    let (driver, lookup) = (works[lead].spec.driver, works[lead].spec.lookup);
+    (lead..works.len())
+        .filter(|&at| {
+            let spec = &works[at].spec;
+            reads(at) == wanted && spec.driver == driver && spec.lookup == lookup
+        })
+        .collect()
 }
 
 /// `micros` since the epoch as `YYYY-MM-DDTHH:MM:SSZ`, with the fraction of
@@ -633,38 +715,139 @@ impl Run<'_> {
             .map_err(|error| ScanError::Sink(Box::new(error)))
     }
 
-    /// Derives one step's blocks into its files, on the run's own task.
+    /// Derives one step of each table of `members` in one read of the
+    /// source, on the run's own task: `steps[n]` is the step of the table
+    /// `members[n]`, and they all read the same blocks. One result per
+    /// table, in their order. A table whose writer cannot be made has no
+    /// part in the read.
     async fn compute(
         &self,
-        work: &mut Work,
+        works: &mut [Work],
+        members: &[usize],
+        steps: &[Planned],
         pinned: &Arc<Pinned>,
-        step: &Planned,
-    ) -> Result<Computed, ScanError> {
-        let writer = self.writer(work, step)?;
-        let (source, pinned) = (self.source.clone(), Arc::clone(pinned));
-        derive_date(source, pinned, work.spec, work.rule, step.read, writer).await
-    }
-
-    /// Derives and commits one step of a table's head or one seal. Returns
-    /// whether its commit landed; if not, the table's part in the round is
-    /// over (a conflict) or the table is out of the run.
-    async fn step(
-        &self,
-        work: &mut Work,
-        pinned: &Arc<Pinned>,
-        context: &Context,
-        step: &Planned,
-    ) -> bool {
-        let began = self.clock.monotonic();
-        let computed = self.compute(work, pinned, step).await;
-        match computed {
-            Ok(computed) => self.commit(work, context, step, computed, began).await,
-            Err(error) => {
-                let reason = self.date_failed(work.spec.name, step, &error, began);
-                work.end(State::Failed, reason);
-                false
+    ) -> Vec<Shared> {
+        let mut results: Vec<Option<Shared>> = members.iter().map(|_| None).collect();
+        let mut shares = Vec::new();
+        let mut read_for = Vec::new();
+        for (nth, (&at, step)) in members.iter().zip(steps).enumerate() {
+            let work = &mut works[at];
+            match self.writer(work, step) {
+                Ok(writer) => {
+                    shares.push(Share {
+                        spec: work.spec,
+                        rule: work.rule,
+                        writer,
+                    });
+                    read_for.push(nth);
+                }
+                Err(error) => results[nth] = Some(Err(Arc::new(error))),
             }
         }
+        if let Some(step) = steps.first().filter(|_| !shares.is_empty()) {
+            let (source, pinned) = (self.source.clone(), Arc::clone(pinned));
+            let derived = derive_date(source, pinned, shares, step.read).await;
+            for (nth, derived) in read_for.into_iter().zip(derived) {
+                results[nth] = Some(derived);
+            }
+        }
+        results
+            .into_iter()
+            .map(|result| {
+                result.unwrap_or_else(|| {
+                    Err(Arc::new(ScanError::Internal(
+                        "a table of a read has no result".to_owned(),
+                    )))
+                })
+            })
+            .collect()
+    }
+
+    /// A refill or a backfill date that could not be derived: the dates
+    /// below the low date wait for it, and the run says why. The head goes
+    /// on.
+    fn block_backfill(&self, work: &mut Work, step: &Planned, error: &ScanError, began: f64) {
+        let reason = self.date_failed(work.spec.name, step, error, began);
+        work.flaw.get_or_insert(format!(
+            "the backfill is blocked at {}: {reason}",
+            step.date()
+        ));
+        work.backfill_blocked = Some((step.date(), reason));
+    }
+
+    /// Derives and commits the steps of one stage: `plans[n]` are the steps
+    /// of `works[n]`, in the order it takes them. Returns whether a commit
+    /// landed.
+    ///
+    /// The first table with a step left leads, and the tables whose next
+    /// step reads the same blocks of the same source tables share its read,
+    /// then commit one after the other. So a table that shares no read
+    /// takes all its steps before the next table's. A table whose step
+    /// failed or whose commit did not land takes no further step of the
+    /// stage: its part in the round is over (a conflict), it is out of the
+    /// run (a head or a seal), or its backfill is blocked (a refill).
+    async fn steps(
+        &mut self,
+        stage: Stage,
+        works: &mut [Work],
+        mut plans: Vec<VecDeque<Planned>>,
+        pinned: &Arc<Pinned>,
+        context: &Context,
+    ) -> bool {
+        let mut worked = false;
+        while let Some(lead) = plans.iter().position(|plan| !plan.is_empty()) {
+            if self.out_of_time() {
+                break;
+            }
+            let members = sharing(works, lead, |at| {
+                plans[at].front().map(std::slice::from_ref)
+            });
+            let steps: Vec<Planned> = members
+                .iter()
+                .filter_map(|&at| plans[at].pop_front())
+                .collect();
+            if stage == Stage::Seals {
+                for &at in &members {
+                    self.faults.crash(Point::BeforeSeal, works[at].spec.name);
+                }
+            }
+            let began = self.clock.monotonic();
+            let computed = self.compute(works, &members, &steps, pinned).await;
+            let read = self.clock.monotonic() - began;
+            for (nth, ((at, step), computed)) in
+                members.into_iter().zip(steps).zip(computed).enumerate()
+            {
+                let work = &mut works[at];
+                // A table's time is the read's and its own commit's, not the
+                // commits of the tables before it.
+                let began = if nth == 0 {
+                    began
+                } else {
+                    self.clock.monotonic() - read
+                };
+                let landed = match computed {
+                    Ok(computed) => self.commit(work, context, &step, computed, began).await,
+                    Err(error) if stage == Stage::Refill => {
+                        self.block_backfill(work, &step, &error, began);
+                        false
+                    }
+                    Err(error) => {
+                        let reason = self.date_failed(work.spec.name, &step, &error, began);
+                        work.end(State::Failed, reason);
+                        false
+                    }
+                };
+                if landed {
+                    worked = true;
+                    if stage == Stage::Refill {
+                        work.backfilled += 1;
+                    }
+                } else {
+                    plans[at].clear();
+                }
+            }
+        }
+        worked
     }
 
     /// Commits what a step wrote and reports it. Returns whether the commit
@@ -762,19 +945,19 @@ impl Run<'_> {
         }
     }
 
-    /// Step 3 of a round for one table: its head, up to the pinned frontier.
-    async fn heads(&mut self, work: &mut Work, pinned: &Arc<Pinned>, context: &Context) -> bool {
-        let mut worked = false;
-        for step in plan::heads(&pinned.dates, work.spec.decoder_version, work.progress) {
-            if self.out_of_time() {
-                break;
-            }
-            if !self.step(work, pinned, context, &step).await {
-                break;
-            }
-            worked = true;
-        }
-        worked
+    /// Step 3 of a round: every table's head, up to the pinned frontier.
+    async fn heads(&mut self, works: &mut [Work], pinned: &Arc<Pinned>, context: &Context) -> bool {
+        let plans = works
+            .iter()
+            .map(|work| {
+                if !work.active() {
+                    return VecDeque::new();
+                }
+                plan::heads(&pinned.dates, work.spec.decoder_version, work.progress).into()
+            })
+            .collect();
+        self.steps(Stage::Heads, works, plans, pinned, context)
+            .await
     }
 
     /// The cap `--max-dates` leaves of a table's refills and backfill dates
@@ -785,148 +968,217 @@ impl Run<'_> {
             .map(|cap| cap.saturating_sub(work.backfilled))
     }
 
-    /// Step 4 of a round for one table: the refill of its low date, when the
+    /// Step 4 of a round: the refill of each table's low date, when the
     /// source's blocks of it start below the first block it was derived
     /// from. It counts as a date of the backfill: against `--max-dates`,
     /// after the time budget is asked, and a refill whose date cannot be
     /// derived blocks the backfill below it (the head goes on).
-    async fn refill(&mut self, work: &mut Work, pinned: &Arc<Pinned>, context: &Context) -> bool {
-        if work.backfill_blocked.is_some() || self.allowance(work) == Some(0) {
-            return false;
-        }
-        let release = work.spec.decoder_version;
-        let Some(step) = plan::refill(&pinned.dates, release, work.progress) else {
-            return false;
-        };
-        if self.out_of_time() {
-            return false;
-        }
-        let began = self.clock.monotonic();
-        match self.compute(work, pinned, &step).await {
-            Ok(computed) => {
-                let landed = self.commit(work, context, &step, computed, began).await;
-                if landed {
-                    work.backfilled += 1;
-                }
-                landed
-            }
-            Err(error) => {
-                // As a backfill date that fails: the dates below the low
-                // date wait for it, and the run says why.
-                let name = work.spec.name;
-                let reason = self.date_failed(name, &step, &error, began);
-                work.flaw.get_or_insert(format!(
-                    "the backfill is blocked at {}: {reason}",
-                    step.date()
-                ));
-                work.backfill_blocked = Some((step.date(), reason));
-                false
-            }
-        }
+    async fn refill(
+        &mut self,
+        works: &mut [Work],
+        pinned: &Arc<Pinned>,
+        context: &Context,
+    ) -> bool {
+        let plans = works
+            .iter()
+            .map(|work| {
+                let due = work.active()
+                    && work.backfill_blocked.is_none()
+                    && self.allowance(work) != Some(0);
+                let release = work.spec.decoder_version;
+                due.then(|| plan::refill(&pinned.dates, release, work.progress))
+                    .flatten()
+                    .into_iter()
+                    .collect()
+            })
+            .collect();
+        self.steps(Stage::Refill, works, plans, pinned, context)
+            .await
     }
 
-    /// Step 5 of a round for one table: its seals, newest first.
-    async fn seals(&mut self, work: &mut Work, pinned: &Arc<Pinned>, context: &Context) -> bool {
-        let files = match work.table().files() {
-            Ok(files) => files,
-            Err(error) => {
-                self.table_error(work, &error);
-                return false;
+    /// Step 5 of a round: every table's seals, newest first.
+    async fn seals(&mut self, works: &mut [Work], pinned: &Arc<Pinned>, context: &Context) -> bool {
+        let mut plans = Vec::with_capacity(works.len());
+        for work in works.iter_mut() {
+            if !work.active() {
+                plans.push(VecDeque::new());
+                continue;
             }
-        };
-        let release = work.spec.decoder_version;
+            let release = work.spec.decoder_version;
+            plans.push(match work.table().files() {
+                Ok(files) => plan::seals(&pinned.dates, release, work.progress, &files).into(),
+                Err(error) => {
+                    self.table_error(work, &error);
+                    VecDeque::new()
+                }
+            });
+        }
+        self.steps(Stage::Seals, works, plans, pinned, context)
+            .await
+    }
+
+    /// Step 6 of a round: one batch of every table's backfill, the dates
+    /// derived at once and committed newest first. The tables whose batches
+    /// read the same blocks, date for date, share the reads.
+    async fn backfill(
+        &mut self,
+        works: &mut [Work],
+        pinned: &Arc<Pinned>,
+        context: &Context,
+    ) -> bool {
+        let mut batches: Vec<Vec<Planned>> = works
+            .iter()
+            .map(|work| {
+                if !work.active() || work.backfill_blocked.is_some() {
+                    return Vec::new();
+                }
+                plan::backfill(
+                    &pinned.dates,
+                    work.spec.decoder_version,
+                    work.progress,
+                    self.config.concurrency,
+                    self.allowance(work),
+                )
+                .batch
+            })
+            .collect();
         let mut worked = false;
-        for step in plan::seals(&pinned.dates, release, work.progress, &files) {
-            if self.out_of_time() {
-                break;
-            }
-            self.faults.crash(Point::BeforeSeal, work.spec.name);
-            if !self.step(work, pinned, context, &step).await {
-                break;
-            }
-            worked = true;
+        while let Some(lead) = batches.iter().position(|batch| !batch.is_empty()) {
+            let members = sharing(works, lead, |at| {
+                Some(batches[at].as_slice()).filter(|batch| !batch.is_empty())
+            });
+            let batch: Vec<Vec<Planned>> = members
+                .iter()
+                .map(|&at| std::mem::take(&mut batches[at]))
+                .collect();
+            worked |= self
+                .backfill_batch(works, &members, &batch, pinned, context)
+                .await;
         }
         worked
     }
 
-    /// Step 6 of a round for one table: one batch of its backfill, the
-    /// dates derived at once and committed newest first.
-    async fn backfill(&mut self, work: &mut Work, pinned: &Arc<Pinned>, context: &Context) -> bool {
-        if work.backfill_blocked.is_some() {
+    /// One batch of the backfill of the tables `members`, which read the
+    /// same blocks: `batch[n]` are the steps of the table `members[n]`,
+    /// newest date first. Every date is read once for all of them.
+    async fn backfill_batch(
+        &mut self,
+        works: &mut [Work],
+        members: &[usize],
+        batch: &[Vec<Planned>],
+        pinned: &Arc<Pinned>,
+        context: &Context,
+    ) -> bool {
+        // The reads are the first table's: every table's are the same.
+        let Some(reads) = batch.first() else {
             return false;
-        }
-        let name = work.spec.name;
-        let allowance = self.allowance(work);
-        let batch = plan::backfill(
-            &pinned.dates,
-            work.spec.decoder_version,
-            work.progress,
-            self.config.concurrency,
-            allowance,
-        )
-        .batch;
+        };
 
-        // Every date of the batch at once.
+        // Every date of the batch at once. A table whose writer cannot be
+        // made starts no date below that one.
+        let mut starting = vec![true; members.len()];
         let mut started = Vec::new();
-        for step in batch {
-            if self.out_of_time() {
+        for (date, lead) in reads.iter().enumerate() {
+            if self.out_of_time() || !starting.contains(&true) {
                 break;
             }
             let began = self.clock.monotonic();
-            let task = self.writer(work, &step).map(|writer| {
-                let (source, pinned) = (self.source.clone(), Arc::clone(pinned));
-                tokio::spawn(derive_date(
-                    source, pinned, work.spec, work.rule, step.read, writer,
-                ))
-            });
-            let failed = task.is_err();
-            started.push((step, began, task));
-            if failed {
-                break;
-            }
-        }
-
-        // Their commits one after the other, newest date first. Once one did
-        // not land, none below it may: what they wrote is deleted.
-        let mut worked = false;
-        let mut stopped = false;
-        let dates = started.len();
-        for (at, (step, began, task)) in started.into_iter().enumerate() {
-            let computed = match task {
-                Ok(task) => task.await.unwrap_or_else(|panic| {
-                    Err(ScanError::Internal(format!(
-                        "the task that derived {} did not end: {panic}",
-                        step.date()
-                    )))
-                }),
-                Err(error) => Err(error),
-            };
-            if stopped {
-                if let Ok(computed) = computed {
-                    delete_files(&work.table().data_store(), &computed.written.files).await;
+            let mut slots = Vec::with_capacity(members.len());
+            let mut shares = Vec::new();
+            for (nth, &at) in members.iter().enumerate() {
+                if !starting[nth] {
+                    slots.push(Slot::NotStarted);
+                    continue;
                 }
-                continue;
-            }
-            match computed {
-                Ok(computed) => {
-                    if self.commit(work, context, &step, computed, began).await {
-                        worked = true;
-                        work.backfilled += 1;
-                        if at + 1 < dates {
-                            self.faults.crash(Point::BetweenBackfill, name);
-                        }
-                    } else {
-                        stopped = true;
+                let work = &mut works[at];
+                match self.writer(work, &batch[nth][date]) {
+                    Ok(writer) => {
+                        slots.push(Slot::Reading(shares.len()));
+                        shares.push(Share {
+                            spec: work.spec,
+                            rule: work.rule,
+                            writer,
+                        });
+                    }
+                    Err(error) => {
+                        slots.push(Slot::Failed(Arc::new(error)));
+                        starting[nth] = false;
                     }
                 }
-                Err(error) => {
-                    let reason = self.date_failed(name, &step, &error, began);
-                    work.flaw.get_or_insert(format!(
-                        "the backfill is blocked at {}: {reason}",
-                        step.date()
-                    ));
-                    work.backfill_blocked = Some((step.date(), reason));
-                    stopped = true;
+            }
+            let read_for = shares.len();
+            let task = (read_for > 0).then(|| {
+                let (source, pinned) = (self.source.clone(), Arc::clone(pinned));
+                tokio::spawn(derive_date(source, pinned, shares, lead.read))
+            });
+            started.push((began, slots, read_for, task));
+        }
+
+        // Their commits one after the other, newest date first, each
+        // table's in the tables' order. Once one of a table's did not land,
+        // none below it may: what they wrote is deleted.
+        let of_table = |nth: usize| {
+            started
+                .iter()
+                .filter(|(_, slots, _, _)| !matches!(slots[nth], Slot::NotStarted))
+                .count()
+        };
+        let dates_started: Vec<usize> = (0..members.len()).map(of_table).collect();
+        let mut stopped = vec![false; members.len()];
+        let mut worked = false;
+        for (date, (began, slots, read_for, task)) in started.into_iter().enumerate() {
+            let mut computed: Vec<Option<Shared>> = match task {
+                None => Vec::new(),
+                Some(task) => match task.await {
+                    Ok(computed) => computed.into_iter().map(Some).collect(),
+                    Err(panic) => {
+                        let error = Arc::new(ScanError::Internal(format!(
+                            "the task that derived {} did not end: {panic}",
+                            reads[date].date()
+                        )));
+                        (0..read_for)
+                            .map(|_| Some(Err(Arc::clone(&error))))
+                            .collect()
+                    }
+                },
+            };
+            for (nth, slot) in slots.into_iter().enumerate() {
+                let computed = match slot {
+                    Slot::NotStarted => continue,
+                    Slot::Failed(error) => Err(error),
+                    Slot::Reading(place) => computed
+                        .get_mut(place)
+                        .and_then(Option::take)
+                        .unwrap_or_else(|| {
+                            Err(Arc::new(ScanError::Internal(
+                                "a table of a read has no result".to_owned(),
+                            )))
+                        }),
+                };
+                let work = &mut works[members[nth]];
+                let step = &batch[nth][date];
+                if stopped[nth] {
+                    if let Ok(computed) = computed {
+                        delete_files(&work.table().data_store(), &computed.written.files).await;
+                    }
+                    continue;
+                }
+                match computed {
+                    Ok(computed) => {
+                        if self.commit(work, context, step, computed, began).await {
+                            worked = true;
+                            work.backfilled += 1;
+                            if date + 1 < dates_started[nth] {
+                                self.faults.crash(Point::BetweenBackfill, work.spec.name);
+                            }
+                        } else {
+                            stopped[nth] = true;
+                        }
+                    }
+                    Err(error) => {
+                        self.block_backfill(work, step, &error, began);
+                        stopped[nth] = true;
+                    }
                 }
             }
         }
@@ -1086,19 +1338,11 @@ pub(crate) async fn execute(
             worked |= run.admit(work, &pinned, &context).await;
         }
         // Every head before any refill, seal or backfill of any table.
-        for work in works.iter_mut().filter(|work| work.active()) {
-            worked |= run.heads(work, &pinned, &context).await;
-        }
+        worked |= run.heads(&mut works, &pinned, &context).await;
         // A refill before the seals: it takes the place of the low date's.
-        for work in works.iter_mut().filter(|work| work.active()) {
-            worked |= run.refill(work, &pinned, &context).await;
-        }
-        for work in works.iter_mut().filter(|work| work.active()) {
-            worked |= run.seals(work, &pinned, &context).await;
-        }
-        for work in works.iter_mut().filter(|work| work.active()) {
-            worked |= run.backfill(work, &pinned, &context).await;
-        }
+        worked |= run.refill(&mut works, &pinned, &context).await;
+        worked |= run.seals(&mut works, &pinned, &context).await;
+        worked |= run.backfill(&mut works, &pinned, &context).await;
         last_pin = Some(pinned);
         let left = works.iter().any(|work| work.ended.is_none());
         if !worked || run.budget_exhausted || !left {

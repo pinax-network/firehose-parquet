@@ -44,15 +44,25 @@
 //!
 //! The driver's order is asserted on the rows the pushdown left, which are
 //! the only ones a row is derived from; the transactions' on every row read.
+//!
+//! Tables that read the same blocks of the same source tables share one
+//! read ([`derive_all`]): the driver is read once with the conditions of
+//! all of them (a row is read when it is a candidate of at least one),
+//! the transactions once, and every batch goes through each table's rules,
+//! which apply the table's own conditions again and so take only their own
+//! candidates. What the read finds wrong (a file gone, a column, the order)
+//! is wrong for every table of it; what a table's rules or its sink refuse
+//! fails that table alone, and the others are read to the end.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::future::Future;
 
 use chrono::NaiveDate;
 use deltalake_core::arrow::array::{Array, BooleanArray, Int64Array, RecordBatch, StringArray};
 use deltalake_core::arrow::buffer::BooleanBuffer;
+use deltalake_core::arrow::compute::{and, or};
 use deltalake_core::arrow::datatypes::Schema;
 use deltalake_core::arrow::error::ArrowError;
 use deltalake_core::logstore::ObjectStoreRef;
@@ -64,6 +74,7 @@ use deltalake_core::parquet::arrow::ProjectionMask;
 use deltalake_core::parquet::errors::ParquetError;
 use deltalake_core::parquet::file::metadata::ParquetMetaData;
 use deltalake_core::parquet::file::statistics::Statistics;
+use deltalake_core::parquet::schema::types::SchemaDescriptor;
 use fireparq_maintenance::compact::StoreReader;
 use futures::StreamExt as _;
 
@@ -83,13 +94,158 @@ pub const BATCH_ROWS: usize = 8192;
 /// it in.
 type Wanted = (&'static str, ColumnType);
 
+/// The conditions a read applies inside the Parquet reader: one list per
+/// table the read serves, each list a table's pushed-down conditions. A row
+/// is read when it satisfies every condition of at least one list, so with
+/// one list the read is the table's own, and with several it is the union
+/// of their candidates. Without a list every row is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pushdown {
+    lists: Vec<&'static [Predicate]>,
+}
+
+impl Pushdown {
+    /// No condition: every row.
+    pub(crate) fn none() -> Self {
+        Self::default()
+    }
+
+    /// The rows that at least one of `lists` takes: each list once, and no
+    /// condition at all when one of them is empty, which takes every row.
+    pub(crate) fn any(lists: impl IntoIterator<Item = &'static [Predicate]>) -> Self {
+        let mut kept: Vec<&'static [Predicate]> = Vec::new();
+        for list in lists {
+            if list.is_empty() {
+                return Self::none();
+            }
+            if !kept.contains(&list) {
+                kept.push(list);
+            }
+        }
+        Self { lists: kept }
+    }
+
+    /// Every column a condition reads, with its type; a column once for
+    /// each condition on it.
+    fn columns(&self) -> impl Iterator<Item = Wanted> + '_ {
+        self.lists
+            .iter()
+            .flat_map(|list| list.iter())
+            .map(|predicate| (predicate.column(), predicate.column_type()))
+    }
+
+    /// The filters of a read of a file with `schema`, in the order they are
+    /// applied.
+    ///
+    /// One table's conditions are a filter each: every one drops most rows
+    /// for the price of one narrow column, and the next is evaluated on what
+    /// is left. Several tables' are one filter over the columns they read
+    /// between them, true where any table's conditions all hold.
+    fn filters(&self, schema: &SchemaDescriptor) -> Vec<Box<dyn ArrowPredicate>> {
+        let mut filters: Vec<Box<dyn ArrowPredicate>> = Vec::new();
+        match self.lists.as_slice() {
+            [] => {}
+            [list] => {
+                for &predicate in *list {
+                    filters.push(Box::new(ArrowPredicateFn::new(
+                        ProjectionMask::columns(schema, [predicate.column()]),
+                        move |batch: RecordBatch| predicate.evaluate(&batch),
+                    )));
+                }
+            }
+            lists => {
+                let mut columns: Vec<&'static str> = Vec::new();
+                for (column, _) in self.columns() {
+                    if !columns.contains(&column) {
+                        columns.push(column);
+                    }
+                }
+                let mask = ProjectionMask::columns(schema, columns);
+                if let Some((column, values)) = self.one_of() {
+                    filters.push(Box::new(ArrowPredicateFn::new(
+                        mask,
+                        move |batch: RecordBatch| {
+                            let text = text_of(&batch, column)?;
+                            let rows = BooleanBuffer::collect_bool(batch.num_rows(), |row| {
+                                text.is_valid(row) && values.contains(text.value(row))
+                            });
+                            Ok(BooleanArray::new(rows, None))
+                        },
+                    )));
+                } else {
+                    let lists = lists.to_vec();
+                    filters.push(Box::new(ArrowPredicateFn::new(
+                        mask,
+                        move |batch: RecordBatch| any_list(&lists, &batch),
+                    )));
+                }
+            }
+        }
+        filters
+    }
+
+    /// The column and the values, when every list is one condition and each
+    /// is "this one `string` column equals a value": the events of one tier,
+    /// each its own `topic0`. One lookup per row then answers for every
+    /// table, however many share the read.
+    fn one_of(&self) -> Option<(&'static str, HashSet<&'static str>)> {
+        let mut found: Option<&'static str> = None;
+        let mut values = HashSet::new();
+        for list in &self.lists {
+            let [Predicate::Equals { column, value }] = **list else {
+                return None;
+            };
+            if *found.get_or_insert(column) != column {
+                return None;
+            }
+            values.insert(value);
+        }
+        found.map(|column| (column, values))
+    }
+}
+
+/// The rows of `batch` that satisfy every condition of at least one of
+/// `lists`, none of which is empty.
+fn any_list(
+    lists: &[&'static [Predicate]],
+    batch: &RecordBatch,
+) -> Result<BooleanArray, ArrowError> {
+    let mut any: Option<BooleanArray> = None;
+    for list in lists {
+        let mut all: Option<BooleanArray> = None;
+        for predicate in *list {
+            let holds = predicate.evaluate(batch)?;
+            all = Some(match all {
+                Some(all) => and(&all, &holds)?,
+                None => holds,
+            });
+        }
+        let Some(all) = all else { continue };
+        any = Some(match any {
+            Some(any) => or(&any, &all)?,
+            None => all,
+        });
+    }
+    Ok(any.unwrap_or_else(|| BooleanArray::from(vec![false; batch.num_rows()])))
+}
+
+/// The `string` column `name` of a filter's batch.
+fn text_of<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a StringArray, ArrowError> {
+    batch
+        .column_by_name(name)
+        .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+        .ok_or_else(|| {
+            ArrowError::SchemaError(format!("the filter's batch has no string column `{name}`"))
+        })
+}
+
 /// The rows of one source table in a block range of one date, in the
 /// source's order: the date's files one after the other, each projected,
 /// pruned and filtered.
 pub(crate) struct Rows {
     store: ObjectStoreRef,
     table: SourceTable,
-    pushdown: &'static [Predicate],
+    pushdown: Pushdown,
     /// The files that can hold a block of the range, in block order; those
     /// not opened yet.
     files: std::vec::IntoIter<SourceFile>,
@@ -111,7 +267,7 @@ impl Rows {
     pub(crate) fn new(
         store: ObjectStoreRef,
         table: SourceTable,
-        pushdown: &'static [Predicate],
+        pushdown: Pushdown,
         mut files: Vec<SourceFile>,
         (after, through): (i64, i64),
         batch_rows: usize,
@@ -195,10 +351,7 @@ impl Rows {
 
         // Before any mask: a mask of a name the file lacks selects nothing.
         let projected = self.projected();
-        let filtered = self
-            .pushdown
-            .iter()
-            .map(|predicate| (predicate.column(), predicate.column_type()));
+        let filtered: Vec<Wanted> = self.pushdown.columns().collect();
         for (column, ty) in projected.iter().copied().chain(filtered) {
             check_column(builder.schema(), column, ty).map_err(|found| {
                 let problem = Problem::Column {
@@ -216,15 +369,9 @@ impl Rows {
             return Ok(None);
         }
         let schema = builder.parquet_schema();
-        // The spec's conditions first: they drop most rows for the price of
-        // one narrow column each. Then the range, on the rows that are left.
-        let mut filters: Vec<Box<dyn ArrowPredicate>> = Vec::new();
-        for &predicate in self.pushdown {
-            filters.push(Box::new(ArrowPredicateFn::new(
-                ProjectionMask::columns(schema, [predicate.column()]),
-                move |batch: RecordBatch| predicate.evaluate(&batch),
-            )));
-        }
+        // The tables' conditions first: they drop most rows for the price
+        // of a narrow column. Then the range, on the rows that are left.
+        let mut filters = self.pushdown.filters(schema);
         let (after, through) = (self.after, self.through);
         filters.push(Box::new(ArrowPredicateFn::new(
             ProjectionMask::columns(schema, [BLOCK_NUM]),
@@ -716,6 +863,8 @@ impl From<DecodeError> for ScanError {
 /// when the table's Delta log is gone too.
 ///
 /// On an error the sink holds part of the step: its owner discards it.
+///
+/// It is [`derive_all`] for one table.
 pub async fn derive<S: Sink>(
     source: &Source,
     pinned: &Pinned,
@@ -724,23 +873,69 @@ pub async fn derive<S: Sink>(
     batch_rows: usize,
     sink: &mut S,
 ) -> Result<Derived, ScanError> {
+    let specs = std::slice::from_ref(spec);
+    let sinks = std::slice::from_mut(sink);
+    let mut derived = derive_all(source, pinned, specs, step, batch_rows, sinks).await?;
+    derived.pop().unwrap_or_else(|| {
+        Err(ScanError::Internal(
+            "a read of one table has no result".to_owned(),
+        ))
+    })
+}
+
+/// Derives the rows of every table of `specs` from one read of the source
+/// blocks of `step`, and hands those of table `n` to `sinks[n]`, as
+/// [`derive`] does for one table. The tables read the same driver table and
+/// the same lookup table, and there is a sink for each.
+///
+/// The driver is read once, with the conditions of all the tables, and the
+/// transactions once. The result has one entry per table, in their order:
+///
+/// - an error of the read is every table's, and the call's: a source that
+///   breaks its contract, a file gone twice, a failed request. The order of
+///   the driver's rows is asserted on the rows read, those of all the
+///   tables, so a row out of order fails the tables it is no candidate of
+///   too. A file found gone is answered once for all of them: the source
+///   tables are refreshed, every sink restarts, and the step is read again
+///   for every table;
+/// - what only one table's rows meet is that table's entry, and the others
+///   are read to the end: rows its rules cannot derive
+///   ([`ScanError::Decode`]) or that its sink refuses
+///   ([`ScanError::Sink`]). Once every table has failed so, nothing more is
+///   read.
+///
+/// A table's sink holds part of the step whenever its entry, or the call, is
+/// an error: its owner discards it.
+pub async fn derive_all<S: Sink>(
+    source: &Source,
+    pinned: &Pinned,
+    specs: &[TableSpec],
+    step: Step,
+    batch_rows: usize,
+    sinks: &mut [S],
+) -> Result<Vec<Result<Derived, ScanError>>, ScanError> {
     within(pinned, step)?;
-    let first = read(source, spec, step, batch_rows, sink).await;
-    if !matches!(first, Err(ScanError::Source(SourceError::Gone { .. }))) {
-        return first.map(|counters| Derived {
-            counters,
-            attempts: 1,
-        });
-    }
+    let (driver, lookup) = shared(specs, sinks.len())?;
+    let mut failed: Vec<Option<ScanError>> = specs.iter().map(|_| None).collect();
+    let first = read(source, specs, step, batch_rows, sinks, &mut failed).await;
+    let attempts = match first {
+        Err(ScanError::Source(SourceError::Gone { .. })) => 2,
+        Err(error) => return Err(error),
+        Ok(counters) => return Ok(results(counters, failed, 1)),
+    };
     // Every table the step reads, not only the one whose file was missed
     // first: a compaction rewrites a date in all of them, and the VACUUM
     // after it deletes the old files of all of them.
-    for table in [BLOCKS.name, spec.driver.name, spec.lookup.name] {
+    for table in [BLOCKS.name, driver.name, lookup.name] {
         source.refresh_table(table).await?;
     }
-    sink.restart().await.map_err(ScanError::Sink)?;
-    let counters = match read(source, spec, step, batch_rows, sink).await {
-        Ok(counters) => counters,
+    // Every table again, also one whose rows failed before the file was
+    // missed: the files it is read from now are other files.
+    for (sink, failed) in sinks.iter_mut().zip(&mut failed) {
+        *failed = sink.restart().await.err().map(ScanError::Sink);
+    }
+    match read(source, specs, step, batch_rows, sinks, &mut failed).await {
+        Ok(counters) => Ok(results(counters, failed, attempts)),
         // Gone twice: a VACUUM again, or the source itself is gone. Only
         // the table's log tells; a listing that fails says nothing more.
         Err(ScanError::Source(SourceError::Gone { table, file })) => {
@@ -749,14 +944,46 @@ pub async fn derive<S: Sink>(
             } else {
                 SourceError::Gone { table, file }
             };
-            return Err(ScanError::Source(error));
+            Err(ScanError::Source(error))
         }
-        Err(error) => return Err(error),
+        Err(error) => Err(error),
+    }
+}
+
+/// The driver and the lookup table that the tables of one read share.
+fn shared(specs: &[TableSpec], sinks: usize) -> Result<(SourceTable, SourceTable), ScanError> {
+    let refused = |why: String| Err(ScanError::Internal(format!("a shared read {why}")));
+    let Some(first) = specs.first() else {
+        return refused("serves no table".to_owned());
     };
-    Ok(Derived {
-        counters,
-        attempts: 2,
-    })
+    if specs.len() != sinks {
+        return refused(format!("of {} tables has {sinks} sinks", specs.len()));
+    }
+    for spec in specs {
+        if spec.driver != first.driver || spec.lookup != first.lookup {
+            return refused(format!(
+                "cannot serve `{}` with `{}`: they read other tables or other columns",
+                spec.name, first.name
+            ));
+        }
+    }
+    Ok((first.driver, first.lookup))
+}
+
+/// One entry per table: what it derived, or why it failed.
+fn results(
+    counters: Vec<Counters>,
+    failed: Vec<Option<ScanError>>,
+    attempts: u32,
+) -> Vec<Result<Derived, ScanError>> {
+    counters
+        .into_iter()
+        .zip(failed)
+        .map(|(counters, failed)| match failed {
+            Some(error) => Err(error),
+            None => Ok(Derived { counters, attempts }),
+        })
+        .collect()
 }
 
 /// The step holds a block, and all of its blocks are in its date.
@@ -786,40 +1013,75 @@ fn within(pinned: &Pinned, step: Step) -> Result<(), ScanError> {
     Ok(())
 }
 
-/// One read of a step, from the source's handles as they are.
+/// One read of a step for the tables of `specs`, from the source's handles
+/// as they are. A table that has an entry in `failed` is not read for, and
+/// a table whose rows fail gets one; the counters of such a table are those
+/// of the rows it was given until then.
 async fn read<S: Sink>(
     source: &Source,
-    spec: &TableSpec,
+    specs: &[TableSpec],
     step: Step,
     batch_rows: usize,
-    sink: &mut S,
-) -> Result<Counters, ScanError> {
+    sinks: &mut [S],
+    failed: &mut [Option<ScanError>],
+) -> Result<Vec<Counters>, ScanError> {
     let batch_rows = batch_rows.max(1);
     let range = (step.after, step.through);
+    let (driver, lookup) = shared(specs, sinks.len())?;
+    if failed.iter().all(Option::is_some) {
+        return Ok(specs.iter().map(Counters::new).collect());
+    }
     // The files of both tables first: what the log alone refuses costs no
     // read.
-    let rows = |table: SourceTable, pushdown: &'static [Predicate]| {
+    let rows = |table: SourceTable, pushdown: Pushdown| {
         let store = source.object_store(table.name)?;
         let files = source.date_files(table.name, step.date)?;
         Ok::<_, SourceError>(Rows::new(store, table, pushdown, files, range, batch_rows))
     };
-    let mut driver = rows(spec.driver, spec.pushdown)?;
-    let mut lookup = Lookup::new(rows(spec.lookup, &[])?, spec.lookup, step.date)?;
+    let conditions = Pushdown::any(
+        specs
+            .iter()
+            .zip(failed.iter())
+            .filter(|(_, failed)| failed.is_none())
+            .map(|(spec, _)| spec.pushdown),
+    );
+    let mut driver = rows(driver, conditions)?;
+    let mut lookup = Lookup::new(rows(lookup, Pushdown::none())?, lookup, step.date)?;
     source
         .require_extended_in(step.date, step.after, step.through, batch_rows)
         .await?;
-    let mut decoder = Decoder::new(spec);
+    let mut decoders: Vec<Decoder> = specs.iter().map(Decoder::new).collect();
     let mut blocks = Vec::new();
-    while let Some(batch) = driver.next().await? {
+    while failed.iter().any(Option::is_none) {
+        let Some(batch) = driver.next().await? else {
+            break;
+        };
         distinct_blocks(&batch, &mut blocks);
         lookup.advance(&blocks).await?;
-        decoder.decode(&batch, &lookup.window)?;
-        if decoder.buffered() >= batch_rows {
-            flush(&mut decoder, sink).await?;
+        for ((decoder, sink), failed) in decoders.iter_mut().zip(sinks.iter_mut()).zip(&mut *failed)
+        {
+            if failed.is_some() {
+                continue;
+            }
+            let fed = async {
+                decoder.decode(&batch, &lookup.window)?;
+                if decoder.buffered() >= batch_rows {
+                    flush(decoder, sink).await?;
+                }
+                Ok::<_, ScanError>(())
+            };
+            *failed = fed.await.err();
         }
     }
-    flush(&mut decoder, sink).await?;
-    Ok(decoder.counters().clone())
+    for ((decoder, sink), failed) in decoders.iter_mut().zip(sinks.iter_mut()).zip(&mut *failed) {
+        if failed.is_none() {
+            *failed = flush(decoder, sink).await.err();
+        }
+    }
+    Ok(decoders
+        .iter()
+        .map(|decoder| decoder.counters().clone())
+        .collect())
 }
 
 /// Hands the decoder's buffered rows to the sink, if there are any.
