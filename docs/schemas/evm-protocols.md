@@ -895,7 +895,7 @@ Uniswap V4 PoolManager `Swap(bytes32 indexed id, address indexed sender, int128 
 | `sqrt_price_x96` | `string` (uint160) | no | `logs.data` | The pool's price after the swap: the square root of currency1 per currency0 in raw units, times 2^96. The event's `uint160 sqrtPriceX96`: bytes 64 to 95 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
 | `liquidity` | `string` (uint128) | no | `logs.data` | The pool's liquidity in range after the swap. The event's `uint128 liquidity`: bytes 96 to 127 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
 | `tick` | `long` (int24) | no | `logs.data` | The pool's tick after the swap: the logarithm of its price to the base 1.0001, rounded down. The event's `int24 tick`: bytes 128 to 159 of `data`, the number. |
-| `fee` | `long` (uint24) | no | `logs.data` | The fee the swap paid, in hundredths of a basis point: 3000 is 0.3%. The event's `uint24 fee`: bytes 160 to 191 of `data`, the number. |
+| `fee` | `long` (uint24) | no | `logs.data` | The whole fee the swap paid, in hundredths of a basis point: 3000 is 0.3%. It joins the pool's protocol fee for the swap's direction, taken first, and the liquidity providers' fee on what is left: `protocol + lp - protocol * lp / 1000000`. Where the pool has no protocol fee it is the liquidity providers' fee. The event's `uint24 fee`: bytes 160 to 191 of `data`, the number. |
 | `tx_from` | `string` (hex) | no | `transactions.from` | Sender of the transaction. |
 | `tx_to` | `string` (hex) | no | `transactions.to` | Recipient of the transaction; for a contract-creation transaction, the contract it created. |
 | `date` | `date` (partition) | no | the source row's `date` partition | Partition column: the UTC date of the block time, the `date` partition of the source row. Stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
@@ -1042,7 +1042,7 @@ Uniswap V4 PoolManager `Donate(bytes32 indexed id, address indexed sender, uint2
 
 ## `uniswap_v4_pool_manager_evt_protocol_fee_updated`
 
-Uniswap V4 PoolManager `ProtocolFeeUpdated(bytes32 indexed id, uint24 protocolFee)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. A change of a pool's protocol fee, set by the PoolManager's protocol fee controller. No swap event carries it (a `Swap` row's `fee` is the fee the liquidity earns): the protocol fee in force at a swap is that of the pool's last row here before it, and none before the first.
+Uniswap V4 PoolManager `ProtocolFeeUpdated(bytes32 indexed id, uint24 protocolFee)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. A change of a pool's protocol fee, set by the PoolManager's protocol fee controller. A `Swap` row's `fee` is the swap's whole fee, the protocol's part included, and does not say how much of it is the protocol's: that part is the protocol fee of the pool's last row here before the swap, for the swap's direction, and none before the first.
 
 - Decoder version: 1.
 - Key: `(block_num, block_index)`.

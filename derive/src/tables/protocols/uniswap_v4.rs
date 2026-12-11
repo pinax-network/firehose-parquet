@@ -64,7 +64,10 @@ pub const SWAP: Event = Event {
             "fee",
             "fee",
             Uint(24),
-            "The fee the swap paid, in hundredths of a basis point: 3000 is 0.3%.",
+            "The whole fee the swap paid, in hundredths of a basis point: 3000 is 0.3%. It \
+             joins the pool's protocol fee for the swap's direction, taken first, and the \
+             liquidity providers' fee on what is left: `protocol + lp - protocol * lp / \
+             1000000`. Where the pool has no protocol fee it is the liquidity providers' fee.",
         ),
     ],
 };
@@ -205,9 +208,10 @@ pub const PROTOCOL_FEE_UPDATED: Event = Event {
     topic0: "0xe9c42593e71f84403b84352cd168d693e2c9fcd1fdbcc3feb21d92b43e6696f9",
     decoder_version: 1,
     description: "A change of a pool's protocol fee, set by the PoolManager's protocol fee \
-                  controller. No swap event carries it (a `Swap` row's `fee` is the fee the \
-                  liquidity earns): the protocol fee in force at a swap is that of the pool's \
-                  last row here before it, and none before the first.",
+                  controller. A `Swap` row's `fee` is the swap's whole fee, the protocol's part \
+                  included, and does not say how much of it is the protocol's: that part is \
+                  the protocol fee of the pool's last row here before the swap, for the swap's \
+                  direction, and none before the first.",
     params: &[
         indexed("id", "id", Bytes32, ID),
         data(
