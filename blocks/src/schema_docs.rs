@@ -2112,13 +2112,24 @@ impl DerivedReference {
     fn title(&self) -> String {
         format!("{} {}", chain_title(self.kind), self.tier.label())
     }
+
+    /// The command that writes the tier's tables; none while no release has
+    /// it. The tables of the protocols tier are specified, and their rules
+    /// tested, before the job that derives them (#762).
+    fn command(&self) -> Option<String> {
+        match self.tier {
+            Tier::Core => Some(format!("fireparq derive {}", self.tier.label())),
+            Tier::Protocols => None,
+        }
+    }
 }
 
-/// Every tier `fireparq derive` has, from the registries of
-/// `fireparq_derive::tables`: so far the EVM core tier.
+/// Every tier of derived tables, from the registries of
+/// `fireparq_derive::tables`: the EVM core tier, then the EVM protocols
+/// tier.
 fn derived_references() -> Result<Vec<DerivedReference>> {
     let mut references: Vec<DerivedReference> = Vec::new();
-    for spec in fireparq_derive::tables::core() {
+    for spec in fireparq_derive::tables::all() {
         match references
             .iter_mut()
             .find(|reference| reference.family == spec.family && reference.tier == spec.tier)
@@ -2153,6 +2164,18 @@ fn source_schemas(kind: ChainKind) -> Result<Vec<(String, arrow::datatypes::Sche
             Ok((name, data))
         })
         .collect()
+}
+
+/// A derived column's type as its row of the reference shows it: the Delta
+/// type, then how the value is written when the specification says
+/// (`Column::form`): `` `string` (uint160) ``.
+fn derived_type_cell(column: &fireparq_derive::tables::Column) -> String {
+    let delta = column.ty.delta_name();
+    if column.form.is_empty() {
+        format!("`{delta}`")
+    } else {
+        format!("`{delta}` ({})", column.form)
+    }
 }
 
 /// `long` NOT NULL, or `string` (nullable).
@@ -2503,12 +2526,15 @@ fn render_derived_index(derived: &[DerivedReference], out: &mut String) {
          |---|---|---|---|---|\n",
     );
     for reference in derived {
+        let command = reference.command().map_or_else(
+            || "in no release yet (#762)".to_owned(),
+            |command| format!("`{command}`"),
+        );
         let _ = writeln!(
             out,
-            "| {} | `fireparq derive {}` | a lake of `--block-type {label}` \
+            "| {} | {command} | a lake of `--block-type {label}` \
              ([{label}.md]({label}.md)) | {} | [{file}]({file}) |",
             reference.title(),
-            reference.tier.label(),
             reference.tables.len(),
             label = reference.kind.label(),
             file = reference.file_name(),
@@ -2806,12 +2832,25 @@ fn render_derived(reference: &DerivedReference) -> String {
          (`fireparq_derive::tables` in `derive/src/tables/`); do not edit by hand. Regenerate \
          with `{REGENERATE_COMMAND}` (see [README](README.md) for the conventions).\n"
     );
-    let _ = writeln!(
-        out,
-        "- Written by `fireparq derive {tier}` into a root of its own (`--output`), from the \
-         tables of a lake that `fireparq build --block-type {label}` wrote \
-         ([{label}.md]({label}.md)). `fireparq build` writes none of these tables."
-    );
+    match reference.command() {
+        Some(command) => {
+            let _ = writeln!(
+                out,
+                "- Written by `{command}` into a root of its own (`--output`), from the tables \
+                 of a lake that `fireparq build --block-type {label}` wrote \
+                 ([{label}.md]({label}.md)). `fireparq build` writes none of these tables."
+            );
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "- No release writes these tables yet: this is the reference of what \
+                 `fireparq derive {tier}` will write (#762), into a root of its own, from the \
+                 tables of a lake that `fireparq build --block-type {label}` wrote \
+                 ([{label}.md]({label}.md)). `fireparq build` writes none of these tables."
+            );
+        }
+    }
     let _ = writeln!(
         out,
         "- Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data \
@@ -2824,6 +2863,19 @@ fn render_derived(reference: &DerivedReference) -> String {
         encoding_label(&encoding),
         encoding_description(&encoding)
     );
+    if reference
+        .tables
+        .iter()
+        .any(|spec| spec.columns.iter().any(|column| !column.form.is_empty()))
+    {
+        let _ = writeln!(
+            out,
+            "- A name in parentheses after a type says how the value is written: `hex` is \
+             bytes as text, and a Solidity integer type (`uint160`, `int24`) is the number an \
+             event's parameter holds, as exact decimal text where the column is a `string`: \
+             no leading zeros, `-` before a negative number."
+        );
+    }
     // Which canonical columns the tables have, when they all have the same.
     let canonical = |spec: &TableSpec| -> Vec<&'static str> {
         CANONICAL_COLUMNS
@@ -2922,9 +2974,9 @@ fn render_derived(reference: &DerivedReference) -> String {
         for column in spec.columns {
             let _ = writeln!(
                 out,
-                "| `{}` | `{}` | {} | `{}` | {} |",
+                "| `{}` | {} | {} | `{}` | {} |",
                 column.name,
-                column.ty.delta_name(),
+                derived_type_cell(column),
                 if column.nullable { "yes" } else { "no" },
                 column.source,
                 escape_cell(column.description),
@@ -3011,7 +3063,7 @@ mod tests {
             problems.join("\n  ")
         );
         // Both kinds of reference are among what was compared.
-        for file in ["README.md", "evm.md", "evm-core.md"] {
+        for file in ["README.md", "evm.md", "evm-core.md", "evm-protocols.md"] {
             assert!(expected.contains(file), "{file} is not rendered");
         }
     }
@@ -3487,7 +3539,7 @@ mod tests {
 
         // Generation makes the same check, and says what is wrong.
         let derived = derived_references().unwrap();
-        assert_eq!(derived.len(), 1);
+        assert_eq!(derived.len(), 2);
         let reference = &derived[0];
         assert_eq!(
             (
@@ -3501,6 +3553,27 @@ mod tests {
             reference.tables,
             fireparq_derive::tables::core().iter().collect::<Vec<_>>()
         );
+        assert_eq!(reference.command().as_deref(), Some("fireparq derive core"));
+        check_derived_sources(reference).unwrap();
+
+        // The protocols tier's tables read the same two tables of the lake,
+        // and have no command in a release yet.
+        let reference = &derived[1];
+        assert_eq!(
+            (
+                reference.kind,
+                reference.file_name().as_str(),
+                reference.title().as_str()
+            ),
+            (ChainKind::Evm, "evm-protocols.md", "EVM protocols")
+        );
+        assert_eq!(
+            reference.tables,
+            fireparq_derive::tables::protocols()
+                .iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(reference.command(), None);
         check_derived_sources(reference).unwrap();
     }
 
@@ -3620,7 +3693,40 @@ mod tests {
             "| [`native_transfers`](#native_transfers) | 1 | `(block_num, tx_index, call_index)` \
              | 15 | `calls` and `transactions` |"
         ));
-        for spec in fireparq_derive::tables::core() {
+        let protocols = &docs
+            .iter()
+            .find(|doc| doc.file_name == "evm-protocols.md")
+            .expect("the EVM protocols reference")
+            .contents;
+        assert!(protocols.starts_with(&generated_notice()));
+        assert!(protocols.contains("\n# EVM protocols tables\n"));
+        assert!(protocols.contains(
+            "- No release writes these tables yet: this is the reference of what `fireparq \
+             derive protocols` will write (#762)"
+        ));
+        assert!(!markdown.contains("No release writes"));
+        assert!(markdown.contains("- Written by `fireparq derive core` into a root of its own"));
+        // How a value is written follows its type, where the specification
+        // says: nowhere in the core tier.
+        assert!(protocols.contains(
+            "\n| `sqrt_price_x96` | `string` (uint160) | no | `logs.data` | The pool's price after \
+             the swap"
+        ));
+        assert!(protocols.contains("\n| `tick` | `long` (int24) | no | `logs.data` | "));
+        assert!(protocols.contains("\n| `tx_hash` | `string` (hex) | no | `logs.tx_hash` | "));
+        assert!(protocols.contains("\n| `block_num` | `long` | no | `logs.block_num` | "));
+        assert!(protocols.contains("- A name in parentheses after a type says how the value"));
+        assert!(!markdown.contains("A name in parentheses after a type"));
+        assert!(!markdown.contains("` (hex) |"));
+        assert!(protocols.contains(
+            "| [`uniswap_v3_pool_evt_swap`](#uniswap_v3_pool_evt_swap) | 1 | `(block_num, \
+             block_index)` | 19 | `logs` and `transactions` |"
+        ));
+        for spec in fireparq_derive::tables::all() {
+            let markdown = match spec.tier {
+                Tier::Core => markdown,
+                Tier::Protocols => protocols,
+            };
             let section = markdown
                 .split(&format!("\n## `{}`\n", spec.name))
                 .nth(1)
@@ -3630,13 +3736,15 @@ mod tests {
             assert!(section.contains(&format!("\n- Decoder version: {}.\n", spec.decoder_version)));
             assert!(section.contains(&format!("\n- Key: `({})`.\n", spec.key.join(", "))));
             for column in spec.columns {
+                let ty = if column.form.is_empty() {
+                    format!("`{}`", column.ty.delta_name())
+                } else {
+                    format!("`{}` ({})", column.ty.delta_name(), column.form)
+                };
                 assert!(
                     section.contains(&format!(
-                        "\n| `{}` | `{}` | no | `{}` | {} |\n",
-                        column.name,
-                        column.ty.delta_name(),
-                        column.source,
-                        column.description
+                        "\n| `{}` | {ty} | no | `{}` | {} |\n",
+                        column.name, column.source, column.description
                     )),
                     "{}.{}",
                     spec.name,
@@ -3708,6 +3816,13 @@ mod tests {
              ([evm.md](evm.md)) | 2 | [evm-core.md](evm-core.md) |\n",
         );
         assert!(derived < row && row < conventions);
+        let protocols = at(
+            "| EVM protocols | in no release yet (#762) | a lake of `--block-type evm` \
+             ([evm.md](evm.md)) | 25 | [evm-protocols.md](evm-protocols.md) |\n",
+        );
+        assert!(row < protocols && protocols < conventions);
+        assert!(!index[chains..derived].contains("evm-protocols"));
+        assert_eq!(index.matches("](evm-protocols.md)").count(), 1);
         // No derived table is a row of the `--block-type` table.
         assert!(!index[chains..derived].contains("evm-core"));
         assert!(!index[chains..derived].contains("derive"));
@@ -3754,11 +3869,13 @@ mod tests {
         use fireparq_derive::table::{Output, SourceIdentity};
 
         let docs = render_all().expect("render the schema reference");
-        let markdown = &docs
-            .iter()
-            .find(|doc| doc.file_name == "evm-core.md")
-            .expect("the EVM core reference")
-            .contents;
+        let reference = |file: &str| -> &String {
+            &docs
+                .iter()
+                .find(|doc| doc.file_name == file)
+                .unwrap_or_else(|| panic!("no {file}"))
+                .contents
+        };
         let dir = tempfile::tempdir().expect("a temporary directory");
         let root = dir.path().canonicalize().expect("a canonical path");
         let store =
@@ -3769,7 +3886,8 @@ mod tests {
             block_type: "evm".to_owned(),
             table_id: "the-id-of-the-lake's-blocks-table".to_owned(),
         };
-        for spec in fireparq_derive::tables::core() {
+        for spec in fireparq_derive::tables::all() {
+            let markdown = reference(&format!("evm-{}.md", spec.tier.label()));
             let section = markdown
                 .split(&format!("\n## `{}`\n", spec.name))
                 .nth(1)
@@ -3781,7 +3899,9 @@ mod tests {
                 .map(|line| {
                     let cells: Vec<&str> = line.split(" | ").collect();
                     let name = cells[0].trim_start_matches("| ").trim_matches('`');
-                    let ty = cells[1].trim_end_matches(" (partition)").trim_matches('`');
+                    // The Delta type, without what follows it in
+                    // parentheses: `(partition)`, or how the value is written.
+                    let ty = cells[1].split('`').nth(1).expect("a type in backticks");
                     let nullable = match cells[2] {
                         "no" => false,
                         "yes" => true,

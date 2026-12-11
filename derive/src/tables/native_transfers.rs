@@ -90,6 +90,7 @@ const fn column(
         name,
         ty,
         nullable: false,
+        form: "",
         source,
         description,
     }
