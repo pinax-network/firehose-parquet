@@ -178,7 +178,8 @@ cargo test -p fireparq-derive --lib a_changed_shape_or_changed_rows_need_a_highe
 
 ### Adding an event's table
 
-A table of the protocols tier (#762; no command derives the tier yet) is an
+A table of the protocols tier (#762; `fireparq derive protocols` derives the
+tier) is an
 `Event` (`derive/src/tables/event.rs`), which is data: the table's name, the
 protocol, contract and event it is named after, the event's `topic0`, and its
 parameters in the ABI's order, each with its column, its type and whether it
@@ -205,6 +206,10 @@ its own.
    `decoder_version`.
 5. Regenerate the reference (`cargo run -p blocks --example dump_schemas`)
    and commit `docs/schemas/evm-protocols.md`.
+6. The job needs nothing more: it derives every table of `EVENTS`, and
+   creates the new one on its next run. Wherever the tier is deployed, the
+   output's policy and its maintenance job have to name the table before that
+   run ([The protocols job](derived-tables.md#the-protocols-job)).
 
 ```bash
 cargo test -p fireparq-derive --lib tables::protocols --locked

@@ -2447,7 +2447,8 @@ fn explicit_env_file_argument_is_found_before_clap_parsing() {
     assert!(parse(&["fireparq", "--env-file="]).is_err());
 }
 
-/// Every environment variable `fireparq derive core` reads.
+/// Every environment variable `fireparq derive core` reads, which are those
+/// of `fireparq derive protocols`.
 const DERIVE_CORE_ENV: [&str; 13] = [
     "DERIVE_SOURCE",
     "DERIVE_OUTPUT",
@@ -2472,7 +2473,7 @@ fn without_derive_env() -> Vec<EnvVarGuard> {
         .collect()
 }
 
-fn derive_core(args: &[&str]) -> Result<derive::CoreArgs, clap::Error> {
+fn derive_core(args: &[&str]) -> Result<derive::JobArgs, clap::Error> {
     let arguments = ["test-cli", "derive", "core"];
     let arguments: Vec<&str> = arguments.iter().chain(args).copied().collect();
     match try_parse(&arguments)?.command {
@@ -2510,22 +2511,24 @@ fn derive_core_defaults_are_unset_roots_and_the_documented_numbers() {
 #[test]
 fn derive_core_declares_exactly_its_environment_names_and_hides_their_values() {
     let command = TestCli::command();
-    let core = command
-        .find_subcommand("derive")
-        .and_then(|derive| derive.find_subcommand("core"))
-        .expect("derive core");
-    let mut declared: Vec<String> = core
-        .get_arguments()
-        .filter_map(|arg| {
-            let name = arg.get_env()?.to_string_lossy().into_owned();
-            assert!(arg.is_hide_env_values_set(), "{name} would show its value");
-            Some(name)
-        })
-        .collect();
-    declared.sort();
-    let mut expected = DERIVE_CORE_ENV.map(str::to_owned).to_vec();
-    expected.sort();
-    assert_eq!(declared, expected);
+    for job in ["core", "protocols"] {
+        let job = command
+            .find_subcommand("derive")
+            .and_then(|derive| derive.find_subcommand(job))
+            .unwrap_or_else(|| panic!("derive {job}"));
+        let mut declared: Vec<String> = job
+            .get_arguments()
+            .filter_map(|arg| {
+                let name = arg.get_env()?.to_string_lossy().into_owned();
+                assert!(arg.is_hide_env_values_set(), "{name} would show its value");
+                Some(name)
+            })
+            .collect();
+        declared.sort();
+        let mut expected = DERIVE_CORE_ENV.map(str::to_owned).to_vec();
+        expected.sort();
+        assert_eq!(declared, expected);
+    }
     // Every option of the job follows the job: `derive` itself has none.
     let derive = command.find_subcommand("derive").unwrap();
     assert!(derive.get_arguments().all(|arg| arg.get_env().is_none()));
@@ -2553,14 +2556,17 @@ fn derive_core_states_its_region_default_and_no_other_command_changes() {
     let mut found = Vec::new();
     regions(&TestCli::command(), "test-cli", &mut found);
     assert!(found.len() > 2, "{found:?}");
+    let jobs = ["test-cli derive core", "test-cli derive protocols"];
     for (path, help) in &found {
-        if path == "test-cli derive core" {
+        if jobs.contains(&path.as_str()) {
             assert_eq!(help, derive::AWS_REGION_HELP);
         } else {
             assert_eq!(help, "AWS region (for S3 access)", "{path}");
         }
     }
-    assert!(found.iter().any(|(path, _)| path == "test-cli derive core"));
+    for job in jobs {
+        assert!(found.iter().any(|(path, _)| path == job), "{job}");
+    }
     assert_eq!(
         derive::AWS_REGION_HELP,
         "AWS region of both roots (default: us-east-1)"
@@ -2577,6 +2583,93 @@ fn derive_core_states_its_region_default_and_no_other_command_changes() {
         .unwrap();
     assert!(region.is_hide_env_values_set());
     assert_eq!(region.get_help_heading(), Some("AWS / S3"));
+}
+
+/// The two jobs are the tiers, each with the options of the other: what
+/// `derive core` reads from a flag or a variable, `derive protocols` reads
+/// alike.
+#[test]
+#[serial]
+fn derive_protocols_is_a_job_with_the_options_of_derive_core() {
+    let _env = without_derive_env();
+    let command = TestCli::command();
+    let derive = command.find_subcommand("derive").expect("derive");
+    let jobs: Vec<&str> = derive
+        .get_subcommands()
+        .map(clap::Command::get_name)
+        .collect();
+    assert_eq!(jobs, ["core", "protocols"]);
+    let options = |job: &str| -> Vec<(String, Option<String>)> {
+        derive
+            .find_subcommand(job)
+            .unwrap()
+            .get_arguments()
+            .map(|arg| {
+                (
+                    arg.get_id().to_string(),
+                    arg.get_help().map(ToString::to_string),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(options("protocols"), options("core"));
+    let about = derive
+        .find_subcommand("protocols")
+        .and_then(clap::Command::get_about)
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    assert_eq!(
+        about,
+        "The EVM protocols tables, one per event of a DEX protocol (Uniswap V1 to V4), from an \
+         EVM lake"
+    );
+
+    let _source = EnvVarGuard::set("DERIVE_SOURCE", "s3://eth-v1-datasets");
+    let _dates = EnvVarGuard::set("DERIVE_MAX_DATES", "30");
+    let cli = try_parse(&[
+        "test-cli",
+        "derive",
+        "protocols",
+        "--output",
+        "s3://eth-protocols-v1-datasets",
+        "--tables",
+        "uniswap_v3_pool_evt_swap, uniswap_v2_pair_evt_swap",
+        "--max-seconds",
+        "0",
+    ])
+    .unwrap();
+    let Some(Commands::Derive(derive::DeriveArgs { job })) = cli.command else {
+        panic!("expected derive");
+    };
+    assert_eq!(job.name(), "protocols");
+    assert!(matches!(job, derive::DeriveJob::Protocols(_)));
+    let args = job.args();
+    assert_eq!(args.source.as_deref(), Some("s3://eth-v1-datasets"));
+    assert_eq!(
+        args.output.as_deref(),
+        Some("s3://eth-protocols-v1-datasets")
+    );
+    assert_eq!(
+        args.tables,
+        Some(derive::TableList(vec![
+            "uniswap_v3_pool_evt_swap".into(),
+            "uniswap_v2_pair_evt_swap".into()
+        ]))
+    );
+    assert_eq!(args.max_seconds, 0);
+    assert_eq!(args.max_dates, Some(derive::DateCap(Some(30))));
+    assert_eq!((args.concurrency, args.file_rows), (2, 4_000_000));
+
+    // And `core` is the job it was.
+    let cli = try_parse(&["test-cli", "derive", "core"]).unwrap();
+    let Some(Commands::Derive(derive::DeriveArgs { job })) = cli.command else {
+        panic!("expected derive");
+    };
+    assert_eq!(job.name(), "core");
+    assert!(matches!(job, derive::DeriveJob::Core(_)));
+    // A job is required: `derive` alone derives nothing.
+    assert!(try_parse(&["test-cli", "derive"]).is_err());
+    assert!(try_parse(&["test-cli", "derive", "decoded"]).is_err());
 }
 
 #[test]

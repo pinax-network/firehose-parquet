@@ -2113,14 +2113,10 @@ impl DerivedReference {
         format!("{} {}", chain_title(self.kind), self.tier.label())
     }
 
-    /// The command that writes the tier's tables; none while no release has
-    /// it. The tables of the protocols tier are specified, and their rules
-    /// tested, before the job that derives them (#762).
-    fn command(&self) -> Option<String> {
-        match self.tier {
-            Tier::Core => Some(format!("fireparq derive {}", self.tier.label())),
-            Tier::Protocols => None,
-        }
+    /// The command that writes the tier's tables: the job of `fireparq
+    /// derive` named as the tier is.
+    fn command(&self) -> String {
+        format!("fireparq derive {}", self.tier.label())
     }
 }
 
@@ -2526,16 +2522,13 @@ fn render_derived_index(derived: &[DerivedReference], out: &mut String) {
          |---|---|---|---|---|\n",
     );
     for reference in derived {
-        let command = reference.command().map_or_else(
-            || "in no release yet (#762)".to_owned(),
-            |command| format!("`{command}`"),
-        );
         let _ = writeln!(
             out,
-            "| {} | {command} | a lake of `--block-type {label}` \
+            "| {} | `{command}` | a lake of `--block-type {label}` \
              ([{label}.md]({label}.md)) | {} | [{file}]({file}) |",
             reference.title(),
             reference.tables.len(),
+            command = reference.command(),
             label = reference.kind.label(),
             file = reference.file_name(),
         );
@@ -2821,7 +2814,6 @@ fn key_tuple(key: &[&str]) -> String {
 /// version, key, source, columns and rules, all from its specification.
 fn render_derived(reference: &DerivedReference) -> String {
     let label = reference.kind.label();
-    let tier = reference.tier.label();
     let encoding = reference.kind.default_bytes_encoding();
     let mut out = generated_notice();
 
@@ -2832,29 +2824,22 @@ fn render_derived(reference: &DerivedReference) -> String {
          (`fireparq_derive::tables` in `derive/src/tables/`); do not edit by hand. Regenerate \
          with `{REGENERATE_COMMAND}` (see [README](README.md) for the conventions).\n"
     );
-    match reference.command() {
-        Some(command) => {
-            let _ = writeln!(
-                out,
-                "- Written by `{command}` into a root of its own (`--output`), from the tables \
-                 of a lake that `fireparq build --block-type {label}` wrote \
-                 ([{label}.md]({label}.md)). `fireparq build` writes none of these tables."
-            );
-        }
-        None => {
-            let _ = writeln!(
-                out,
-                "- No release writes these tables yet: this is the reference of what \
-                 `fireparq derive {tier}` will write (#762), into a root of its own, from the \
-                 tables of a lake that `fireparq build --block-type {label}` wrote \
-                 ([{label}.md]({label}.md)). `fireparq build` writes none of these tables."
-            );
-        }
-    }
+    let _ = writeln!(
+        out,
+        "- Written by `{command}` into a root of its own (`--output`), from the tables of a \
+         lake that `fireparq build --block-type {label}` wrote ([{label}.md]({label}.md)). \
+         `fireparq build` writes none of these tables.",
+        command = reference.command()
+    );
     let _ = writeln!(
         out,
         "- Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data \
          files hold every other column. Read it through its log."
+    );
+    let _ = writeln!(
+        out,
+        "- A run creates each table it derives, whether the lake holds a row of it or not: \
+         a table without a row is a Delta log that names no data file."
     );
     let _ = writeln!(
         out,
@@ -3553,11 +3538,11 @@ mod tests {
             reference.tables,
             fireparq_derive::tables::core().iter().collect::<Vec<_>>()
         );
-        assert_eq!(reference.command().as_deref(), Some("fireparq derive core"));
+        assert_eq!(reference.command(), "fireparq derive core");
         check_derived_sources(reference).unwrap();
 
         // The protocols tier's tables read the same two tables of the lake,
-        // and have no command in a release yet.
+        // and are written by the job named as the tier is.
         let reference = &derived[1];
         assert_eq!(
             (
@@ -3573,7 +3558,7 @@ mod tests {
                 .iter()
                 .collect::<Vec<_>>()
         );
-        assert_eq!(reference.command(), None);
+        assert_eq!(reference.command(), "fireparq derive protocols");
         check_derived_sources(reference).unwrap();
     }
 
@@ -3700,12 +3685,17 @@ mod tests {
             .contents;
         assert!(protocols.starts_with(&generated_notice()));
         assert!(protocols.contains("\n# EVM protocols tables\n"));
-        assert!(protocols.contains(
-            "- No release writes these tables yet: this is the reference of what `fireparq \
-             derive protocols` will write (#762)"
-        ));
-        assert!(!markdown.contains("No release writes"));
+        assert!(
+            protocols.contains("- Written by `fireparq derive protocols` into a root of its own")
+        );
         assert!(markdown.contains("- Written by `fireparq derive core` into a root of its own"));
+        for tier in [protocols, markdown] {
+            assert!(tier.contains(
+                "- A run creates each table it derives, whether the lake holds a row of it or \
+                 not: a table without a row is a Delta log that names no data file."
+            ));
+            assert!(!tier.contains("No release writes"));
+        }
         // How a value is written follows its type, where the specification
         // says: nowhere in the core tier.
         assert!(protocols.contains(
@@ -3817,7 +3807,7 @@ mod tests {
         );
         assert!(derived < row && row < conventions);
         let protocols = at(
-            "| EVM protocols | in no release yet (#762) | a lake of `--block-type evm` \
+            "| EVM protocols | `fireparq derive protocols` | a lake of `--block-type evm` \
              ([evm.md](evm.md)) | 25 | [evm-protocols.md](evm-protocols.md) |\n",
         );
         assert!(row < protocols && protocols < conventions);

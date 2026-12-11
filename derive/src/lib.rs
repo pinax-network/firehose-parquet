@@ -7,7 +7,10 @@
 //! lake's own Delta tables, in a separate process and into a separate root,
 //! so that ingestion never waits for a decoder and a decoder fix rewrites
 //! derived data only. Phase 1 is the EVM core tier, `erc20_transfers` and
-//! `native_transfers` (`fireparq derive core`).
+//! `native_transfers` (`fireparq derive core`). The EVM protocols tier, one
+//! table per event of a DEX protocol (#762), is a second job of the same
+//! kind, `fireparq derive protocols`: a job is a tier ([`tables::Tier`]),
+//! the tables it selects from, and nothing else of a run differs.
 //!
 //! - [`tables`]: the tables, their decoder versions and the rules that
 //!   derive their rows;
@@ -59,7 +62,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Datelike as _, Timelike as _};
 use deltalake_core::logstore::ObjectStoreRef;
 use firehose_parquet::cli::derive::{
-    CoreArgs, DeriveArgs, DeriveJob, CONCURRENCY, FILE_ROWS, MAX_SECONDS,
+    DeriveArgs, DeriveJob, JobArgs, CONCURRENCY, FILE_ROWS, MAX_SECONDS,
 };
 use firehose_parquet::delta::store::{s3_data_client, s3_log_client, s3_read_client, DeltaStore};
 use firehose_parquet::job::clock::{Clock, SystemClock};
@@ -71,14 +74,10 @@ use uuid::Uuid;
 
 pub use firehose_parquet::job::{ConfigError, Env};
 
-use crate::tables::TableSpec;
+use crate::tables::{TableSpec, Tier};
 
 /// The command, as its messages and the S3 guards name it.
 const COMMAND: &str = "fireparq derive";
-
-/// The job this crate runs so far: the events' `mode` and the run id's
-/// prefix.
-const MODE: &str = "core";
 
 /// How the messages name the source root's setting.
 const SOURCE: &str = "--source or DERIVE_SOURCE";
@@ -91,6 +90,9 @@ const OUTPUT: &str = "--output or DERIVE_OUTPUT";
 /// it holds the AWS credentials.
 #[derive(Clone)]
 pub struct Settings {
+    /// The job: the tier whose tables the run derives. Its label is the
+    /// events' `mode` and the run id's prefix.
+    pub tier: Tier,
     /// The raw lake, which is only read: `s3://<bucket>[/<prefix>]` or an
     /// absolute local directory; required.
     pub source: Option<String>,
@@ -114,10 +116,12 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The defaults: no roots, every table, a 600 s budget, no date cap, two
-    /// dates at once, files of 4,000,000 rows, no AWS settings.
+    /// The defaults: the core tier, no roots, every table, a 600 s budget,
+    /// no date cap, two dates at once, files of 4,000,000 rows, no AWS
+    /// settings.
     pub fn new() -> Self {
         Self {
+            tier: Tier::Core,
             source: None,
             output: None,
             tables: None,
@@ -207,7 +211,7 @@ impl Settings {
             guards.check(&settings.aws, env)?;
             verbatim(&settings.aws)?;
         }
-        let tables = select(settings.tables.as_deref())?;
+        let tables = select(settings.tier, settings.tables.as_deref())?;
         if settings.concurrency == 0 {
             return Err(ConfigError(
                 "--concurrency or DERIVE_CONCURRENCY must be at least 1".into(),
@@ -236,6 +240,7 @@ impl Settings {
             }
         };
         Ok(Config {
+            tier: settings.tier,
             source,
             output,
             tables,
@@ -262,15 +267,22 @@ impl From<&DeriveArgs> for Settings {
     /// The command line's settings, every empty value unset (clap passes an
     /// empty environment value through).
     fn from(args: &DeriveArgs) -> Self {
-        let DeriveJob::Core(core) = &args.job;
-        Self::from(core)
+        let tier = match &args.job {
+            DeriveJob::Core(_) => Tier::Core,
+            DeriveJob::Protocols(_) => Tier::Protocols,
+        };
+        // A job is named as its tier is: the messages name a job's command
+        // by the label of its tier.
+        debug_assert_eq!(args.job.name(), tier.label());
+        Self::of(tier, args.job.args())
     }
 }
 
-impl From<&CoreArgs> for Settings {
-    /// The `core` job's settings.
-    fn from(args: &CoreArgs) -> Self {
+impl Settings {
+    /// The settings of the job of `tier` with these options.
+    fn of(tier: Tier, args: &JobArgs) -> Self {
         Self {
+            tier,
             source: args.source.clone(),
             output: args.output.clone(),
             tables: args.tables.as_ref().map(|tables| tables.0.clone()),
@@ -332,10 +344,11 @@ fn verbatim(aws: &AwsConfig) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// The tables `names` selects, in the registry's order, each once; without
-/// names, every table of the tier.
-fn select(names: Option<&[String]>) -> Result<Vec<&'static TableSpec>, ConfigError> {
-    let known = tables::core();
+/// The tables of `tier` that `names` selects, in the registry's order, each
+/// once; without names, every table of the tier. A table of another tier is
+/// no table of this job: each tier has a root of its own.
+fn select(tier: Tier, names: Option<&[String]>) -> Result<Vec<&'static TableSpec>, ConfigError> {
+    let known = tables::tier(tier);
     let Some(names) = names else {
         return Ok(known.iter().collect());
     };
@@ -344,9 +357,17 @@ fn select(names: Option<&[String]>) -> Result<Vec<&'static TableSpec>, ConfigErr
         .find(|name| !known.iter().any(|table| table.name == name.as_str()))
     {
         let derived: Vec<&str> = known.iter().map(|table| table.name).collect();
+        let mode = tier.label();
+        // Where the table is, when another job derives it.
+        let elsewhere = tables::find(unknown).map_or_else(String::new, |table| {
+            format!(
+                "; `{COMMAND} {}` derives it, into a root of its own",
+                table.tier.label()
+            )
+        });
         return Err(ConfigError(format!(
-            "--tables or DERIVE_TABLES names no table of `{COMMAND} {MODE}`: {unknown} (it \
-             derives {})",
+            "--tables or DERIVE_TABLES names no table of `{COMMAND} {mode}`: {unknown} (it \
+             derives {}){elsewhere}",
             derived.join(", ")
         )));
     }
@@ -394,6 +415,8 @@ fn client_error(setting: &str, error: &dyn std::fmt::Display) -> ConfigError {
 /// A run's configuration once every check has passed, with the stores of
 /// its two roots. Building it requested nothing.
 pub struct Config {
+    /// The job: the tier of [`Config::tables`].
+    pub tier: Tier,
     /// The raw lake.
     pub source: Root,
     /// The derived tables' root: not the source, inside it or above it.
@@ -515,7 +538,8 @@ pub async fn run_with(settings: Settings, rt: Runtime<'_>, out: Box<dyn Write + 
             return 2;
         }
     };
-    let run_id = run_id(MODE, rt.clock.now_micros());
+    let mode = config.tier.label();
+    let run_id = run_id(mode, rt.clock.now_micros());
     let names: Vec<&str> = config.tables.iter().map(|table| table.name).collect();
     let decoder_versions: Map<String, Value> = config
         .tables
@@ -528,7 +552,7 @@ pub async fn run_with(settings: Settings, rt: Runtime<'_>, out: Box<dyn Write + 
     let mut start = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "run_id": run_id,
-        "mode": MODE,
+        "mode": mode,
         "source": config.source.to_string(),
         "output": config.output.to_string(),
         "tables": names,

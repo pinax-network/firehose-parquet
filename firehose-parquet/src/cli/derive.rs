@@ -6,7 +6,9 @@
 //! its own settings. A job is one tier of derived tables, and every option
 //! follows it, as in `fireparq derive core --source s3://eth-v1-datasets
 //! --output s3://eth-core-v1-datasets`: the tiers to come will not share
-//! every option, so none belongs to `derive` itself.
+//! every option, so none belongs to `derive` itself. Its two jobs so far,
+//! `core` and `protocols`, take the same options ([`JobArgs`]): they differ
+//! in the tables they derive and in the root a deployment gives each.
 //!
 //! What the job reports as a `config_error` line (a missing or overlapping
 //! root, a root with a control character, an unknown table, a zero
@@ -48,15 +50,39 @@ pub enum DeriveJob {
         // region is object_store's.
         mut_arg("aws_region", |arg| arg.help(AWS_REGION_HELP))
     )]
-    Core(CoreArgs),
+    Core(JobArgs),
+
+    /// The EVM protocols tables, one per event of a DEX protocol (Uniswap V1 to V4), from an EVM lake
+    #[command(
+        after_long_help = SETTINGS_HELP,
+        mut_arg("aws_region", |arg| arg.help(AWS_REGION_HELP))
+    )]
+    Protocols(JobArgs),
 }
 
-/// `fireparq derive core --help` on `--aws-region`.
+impl DeriveJob {
+    /// The job's name on the command line: `core`, `protocols`.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            DeriveJob::Core(_) => "core",
+            DeriveJob::Protocols(_) => "protocols",
+        }
+    }
+
+    /// The job's options, which every job takes alike.
+    pub const fn args(&self) -> &JobArgs {
+        match self {
+            DeriveJob::Core(args) | DeriveJob::Protocols(args) => args,
+        }
+    }
+}
+
+/// `fireparq derive <job> --help` on `--aws-region`.
 pub const AWS_REGION_HELP: &str = "AWS region of both roots (default: us-east-1)";
 
-/// `core` options.
+/// A job's options: those of `core` and of `protocols`.
 #[derive(Args, Clone)]
-pub struct CoreArgs {
+pub struct JobArgs {
     /// The raw lake to derive from, which is only read: s3://<bucket>[/<prefix>]
     /// or an absolute local directory (required)
     #[arg(
@@ -156,10 +182,10 @@ pub struct CoreArgs {
     pub aws: AwsArgs,
 }
 
-impl std::fmt::Debug for CoreArgs {
+impl std::fmt::Debug for JobArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // `aws` holds the credentials.
-        f.debug_struct("CoreArgs")
+        f.debug_struct("JobArgs")
             .field("source", &self.source)
             .field("output", &self.output)
             .field("tables", &self.tables)
@@ -246,8 +272,8 @@ pub fn switch(text: &str) -> Result<bool, String> {
     }
 }
 
-/// What `fireparq derive --help` and `fireparq derive core --help` end with:
-/// the settings by environment name, the exit statuses and examples.
+/// What `fireparq derive --help` and each job's `--help` end with: the
+/// settings by environment name, the exit statuses and examples.
 pub const SETTINGS_HELP: &str = "\
 Settings (a flag, or its environment variable; an empty value is unset):
   DERIVE_SOURCE                   --source: the raw lake that `fireparq build` writes, s3://<bucket>[/<prefix>]
@@ -290,6 +316,11 @@ Examples:
   # One table between two local directories, without a time limit
   fireparq derive core --source /lake/mainnet --output /lake/mainnet-core \\
     --tables erc20_transfers --max-seconds 0
+
+  # The protocols tier, into a root of its own: one table per event, and a table
+  # whose event the chain never emitted stays empty
+  DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets \\
+    fireparq derive protocols
 ";
 
 #[cfg(test)]
@@ -403,5 +434,12 @@ mod tests {
         assert!(SETTINGS_HELP.contains(&format!("(default {MAX_SECONDS}; 0: no limit)")));
         assert!(SETTINGS_HELP.contains(&format!("(default {CONCURRENCY})")));
         assert!(SETTINGS_HELP.contains(&format!("(default {FILE_ROWS})")));
+        // An example of each job, each into a root of its own.
+        assert!(
+            SETTINGS_HELP.contains("DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core")
+        );
+        assert!(SETTINGS_HELP.contains(
+            "DERIVE_OUTPUT=s3://eth-protocols-v1-datasets \\\n    fireparq derive protocols"
+        ));
     }
 }

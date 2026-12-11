@@ -72,8 +72,9 @@ variables instead ([Delta maintenance](delta-maintenance.md)).
 `fireparq hypercore-reference` reads `HLREF_*`, `HL_INFO_URL` and, like
 `build`, `AWS_ENDPOINT_URL_S3` and the AWS credentials, through its flags; an
 empty value is unset for it ([HyperLiquid reference tables](hypercore-reference.md)).
-`fireparq derive core` reads `DERIVE_*`, `AWS_ENDPOINT_URL_S3` and the AWS
-credentials the same way ([Derived tables](derived-tables.md)).
+`fireparq derive core` and `fireparq derive protocols` read `DERIVE_*`,
+`AWS_ENDPOINT_URL_S3` and the AWS credentials the same way ([Derived
+tables](derived-tables.md)).
 Since #617:
 
 - `fireparq` loads `.env` from the **current working directory only**. Parent
@@ -360,21 +361,26 @@ the example CronJobs.
 ### `derive` — derived tables
 
 Derives tables from the Delta tables of a lake that `build` wrote, never from
-Firehose, into a root of their own, never the lake's. Its one job, `core`,
-derives the EVM core tables `erc20_transfers` and `native_transfers` from an
-EVM lake: the newest blocks first, then history, newest date first, a bounded
-amount per run. It is run on a schedule beside `build`; a run takes no lock,
-and the next run goes on from the tables' own logs.
+Firehose, into a root of their own, never the lake's. It has two jobs, each
+with a root of its own: `core` derives the EVM core tables `erc20_transfers`
+and `native_transfers` from an EVM lake, and `protocols` the EVM protocols
+tables, one per event of a DEX protocol (`uniswap_v3_pool_evt_swap`; the 25
+of Uniswap V1 to V4). Both work the newest blocks first, then history, newest
+date first, a bounded amount per run. A job is run on a schedule beside
+`build`; a run takes no lock, and the next run goes on from the tables' own
+logs.
 
 ```
 fireparq derive [OPTIONS] <JOB>
 fireparq derive core [OPTIONS]
+fireparq derive protocols [OPTIONS]
 ```
 
-Options come after the job. They are `--source` (`DERIVE_SOURCE`, required:
+Options come after the job, and are the same for both. They are `--source` (`DERIVE_SOURCE`, required:
 the lake, only read), `--output` (`DERIVE_OUTPUT`, required: never the source,
 inside it or above it), both `s3://<bucket>[/<prefix>]` or an absolute local
-directory; `--tables` (`DERIVE_TABLES`), `--max-seconds`
+directory; `--tables` (`DERIVE_TABLES`: tables of the job, a table of the
+other job is refused), `--max-seconds`
 (`DERIVE_MAX_SECONDS`, default 600), `--max-dates` (`DERIVE_MAX_DATES`),
 `--concurrency` (`DERIVE_CONCURRENCY`, default 2), `--file-rows`
 (`DERIVE_FILE_ROWS`, default 4000000), `--adopt-source`
@@ -401,7 +407,13 @@ is clap's usage error on stderr instead).
 DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
 fireparq derive core --source /lake/mainnet --output /lake/mainnet-core \
   --tables erc20_transfers --max-seconds 0
+DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets \
+  fireparq derive protocols
 ```
+
+`protocols` creates every table of its tier, and a table whose event the lake
+does not hold stays an empty Delta table. It is not measured on a production
+lake yet ([The protocols job](derived-tables.md#the-protocols-job)).
 
 [Derived tables](derived-tables.md) has the tables, their progress and
 versions, the source contract, every setting and line, maintenance on a

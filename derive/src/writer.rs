@@ -54,15 +54,16 @@ use serde_json::Value;
 use crate::scan::{Sink, SinkError};
 use crate::source::BLOCK_NUM;
 use crate::table::{FileKind, Table, DECODER_VERSION_TAG, KIND_TAG, STATS_COLUMNS};
-use crate::tables::{ColumnType, TableSpec, PARTITION_COLUMN};
+use crate::tables::{TableSpec, PARTITION_COLUMN};
 
 /// The rows of one row group, at most: memory while writing is about one,
 /// and what a Bloom filter is sized for.
 pub const ROW_GROUP_ROWS: usize = 65_536;
 
-/// The columns a reader looks a row up by, each with a Bloom filter in every
-/// row group: the same names `fireparq build` gives one in the raw tables.
-pub const BLOOM_COLUMNS: [&str; 4] = ["tx_hash", "contract_address", "from", "to"];
+/// The columns with a Bloom filter in every derived table that has them; an
+/// event's table adds its `address` and `bytes32` parameters
+/// ([`TableSpec::bloom_columns`]).
+pub use crate::tables::BLOOM_COLUMNS;
 
 /// The false-positive rate a Bloom filter is sized for, as in the raw
 /// tables. With at most [`ROW_GROUP_ROWS`] distinct values a filter reserves
@@ -129,8 +130,8 @@ fn store_error(error: impl fmt::Display) -> WriteError {
 
 /// The writer properties of a data file of `spec` (design §4.5): ZSTD 3, row
 /// groups of at most [`ROW_GROUP_ROWS`] rows, column statistics, `block_num`
-/// declared as the sort column, a bounded Bloom filter on each of
-/// [`BLOOM_COLUMNS`] the table has, and the two footer keys.
+/// declared as the sort column, a bounded Bloom filter on each of the
+/// table's [`TableSpec::bloom_columns`], and the two footer keys.
 ///
 /// The sort declaration is true of every file: [`FileWriter`] refuses a row
 /// whose block is below the one before it.
@@ -173,12 +174,8 @@ pub fn properties(spec: &TableSpec) -> Result<WriterProperties, WriteError> {
                 spec.decoder_version.to_string(),
             ),
         ]));
-    for column in spec
-        .columns
-        .iter()
-        .filter(|column| BLOOM_COLUMNS.contains(&column.name) && column.ty == ColumnType::String)
-    {
-        let path = ColumnPath::new(vec![column.name.to_owned()]);
+    for column in spec.bloom_columns() {
+        let path = ColumnPath::new(vec![column.to_owned()]);
         properties = properties
             .set_column_bloom_filter_enabled(path.clone(), true)
             .set_column_bloom_filter_fpp(path.clone(), BLOOM_FPP)

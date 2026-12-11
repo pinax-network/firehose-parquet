@@ -169,6 +169,11 @@ pub struct Column {
     pub description: &'static str,
 }
 
+/// The columns that have a Bloom filter in whatever derived table holds
+/// them as text: the same names `fireparq build` gives one in the raw
+/// tables. [`TableSpec::bloom_columns`] is a table's own list.
+pub const BLOOM_COLUMNS: [&str; 4] = ["tx_hash", "contract_address", "from", "to"];
+
 /// The name of every derived table's partition column.
 pub const PARTITION_COLUMN: &str = "date";
 
@@ -439,6 +444,30 @@ impl TableSpec {
     /// The data column named `name`.
     pub fn column(&self, name: &str) -> Option<&'static Column> {
         self.columns.iter().find(|column| column.name == name)
+    }
+
+    /// The columns a reader looks a row up by, each with a Bloom filter in
+    /// every row group of the table's data files, in the table's order:
+    /// those of [`BLOOM_COLUMNS`] the table holds as text, and in an event's
+    /// table every `address` and `bytes32` parameter too (a pool's id, a
+    /// token, a sender), which is what its rows are asked for by.
+    ///
+    /// They are no part of the table's shape or of its rows: a change here
+    /// changes the files written from then on, and needs no decoder version.
+    pub fn bloom_columns(&self) -> Vec<&'static str> {
+        let looked_up = |column: &Column| match self.derivation {
+            Derivation::Event(event) => event.params.iter().any(|param| {
+                param.column == column.name
+                    && matches!(param.ty, abi::AbiType::Address | abi::AbiType::Bytes32)
+            }),
+            Derivation::Erc20Transfers | Derivation::NativeTransfers => false,
+        };
+        self.columns
+            .iter()
+            .filter(|column| column.ty == ColumnType::String)
+            .filter(|column| BLOOM_COLUMNS.contains(&column.name) || looked_up(column))
+            .map(|column| column.name)
+            .collect()
     }
 
     /// The source tables a run needs to derive the table: the driver, then

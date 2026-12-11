@@ -29,8 +29,10 @@ use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
 use crate::table::{rows_of, FileKind, Progress, Table};
-use crate::tables::testing::{calls, canonical, cells, logs};
-use crate::tables::{self, erc20_transfers, native_transfers, TableSpec};
+use crate::tables::event::Event;
+use crate::tables::protocols::{uniswap_v2, uniswap_v3, uniswap_v4};
+use crate::tables::testing::{bytes, calls, canonical, cells, event_log, logs};
+use crate::tables::{self, erc20_transfers, native_transfers, TableSpec, Tier};
 use crate::testing::derived::{actions_of, commit_json, file_batch, files_on_disk, output};
 use crate::testing::{date, extended_blocks, lookup, Chain, ChainRows, FileSpec, Lake};
 use crate::{run_with, Runtime, Settings};
@@ -3149,4 +3151,283 @@ async fn two_runs_on_two_lakes_at_once_bind_the_table_to_the_lake_whose_rows_it_
         }
     }
     println!("{tally:#?}");
+}
+
+/// The events the chain of [`with_events`] emits: five of the protocols
+/// tier's twenty-five, so that most of its tables never get a row.
+const EMITTED: [&Event; 5] = [
+    &uniswap_v2::SWAP,
+    &uniswap_v3::SWAP,
+    &uniswap_v3::SET_FEE_PROTOCOL,
+    &uniswap_v3::POOL_CREATED,
+    &uniswap_v4::SWAP,
+];
+
+/// The chain with events of DEX protocols in it: each transaction's log
+/// that is no transfer (the chain's "another event", whose `topic0` is
+/// `0xee..ee`) becomes a well-formed log of one of [`EMITTED`], chosen by
+/// its block and transaction, where it was. A failed transaction emits its
+/// event like any other, and the transfers stay. The choice is not the
+/// chain's of the transactions that fail (`block + index`), so every event
+/// is emitted by transactions of both kinds.
+fn with_events(rows: &mut ChainRows) {
+    let other = bytes(0xee, 32);
+    for log in &mut rows.logs {
+        if log.topics[0].as_deref() != Some(other.as_str()) {
+            continue;
+        }
+        let pick = (log.block_num + 2 * log.tx_index).rem_euclid(EMITTED.len() as i64);
+        let seed = u8::try_from(log.block_num.rem_euclid(200) + 1).expect("a byte");
+        let emitted = event_log(EMITTED[pick as usize], 0, seed, 3);
+        log.topics = emitted.topics;
+        log.data = emitted.data;
+    }
+}
+
+/// The settings of the protocols job between a world's lake and its output
+/// root.
+fn protocols(world: &World) -> Settings {
+    Settings {
+        tier: Tier::Protocols,
+        ..world.settings()
+    }
+}
+
+/// The protocols job is the core job over other tables: every table of the
+/// tier is created, a table whose event the chain emits holds its rows, and
+/// a table whose event it never emits is an empty Delta table, with its
+/// progress and no data file.
+#[tokio::test]
+async fn the_protocols_job_derives_each_event_into_its_table_and_leaves_the_others_empty() {
+    let world = World::edited(with_events);
+    let frontier = day_blocks(3).0 + 4;
+    world.grow(frontier).await;
+    let ran = world.run(protocols(&world)).await;
+    ran.assert_ok();
+
+    let registered: Vec<&str> = tables::protocols().iter().map(|spec| spec.name).collect();
+    assert_eq!(registered.len(), 25);
+    let start = &ran.events[0];
+    assert_eq!(start["event"], "start", "{start}");
+    assert_eq!(start["mode"], "protocols", "{start}");
+    assert!(
+        start["run_id"].as_str().unwrap().starts_with("protocols-"),
+        "{start}"
+    );
+    assert_eq!(start["tables"], json!(registered), "{start}");
+    assert_eq!(start["tables_named"], false, "{start}");
+    let versions = start["decoder_versions"].as_object().unwrap();
+    assert_eq!(versions.len(), registered.len(), "{start}");
+    assert!(versions.values().all(|version| version == 1), "{start}");
+
+    let mut filled = Vec::new();
+    for spec in tables::protocols() {
+        // Each date of the table holds what the rules derive from the
+        // chain's blocks of it, and nothing else.
+        let progress = world.check(spec).await;
+        assert_eq!(
+            (progress.version, progress.head, progress.low),
+            (spec.decoder_version, frontier, d(1)),
+            "{}",
+            spec.name
+        );
+        // A first run: the open date, then the history, newest first.
+        assert_eq!(
+            ran.steps(spec),
+            steps(&[("start", 3), ("backfill", 2), ("backfill", 1)]),
+            "{}",
+            spec.name
+        );
+        let line = ran.table(spec);
+        assert_eq!(line["state"], "ok", "{line}");
+        assert_eq!(line["head"], frontier, "{line}");
+        assert_eq!(line["backfill_remaining_dates"], 0, "{line}");
+
+        let expected = world.oracle(spec, None, FIRST..=frontier).num_rows();
+        let rows: u64 = ran
+            .of("date")
+            .into_iter()
+            .filter(|line| line["table"] == spec.name)
+            .map(|line| line["rows"].as_u64().unwrap())
+            .sum();
+        assert_eq!(rows, expected as u64, "{}", spec.name);
+        let emitted = EMITTED.iter().any(|event| event.table == spec.name);
+        assert_eq!(expected > 0, emitted, "{}", spec.name);
+        if emitted {
+            filled.push(spec.name);
+        } else {
+            // A log and nothing else: no data file, written or left behind.
+            assert!(
+                files_on_disk(&world.core(), spec.name).is_empty(),
+                "{}",
+                spec.name
+            );
+            let table = world.table(spec, None).await;
+            assert!(table.files().unwrap().is_empty(), "{}", spec.name);
+        }
+        assert!(world.orphans(spec).await.is_empty(), "{}", spec.name);
+
+        // The table says which tier it is of.
+        let created = commit_json(&world.core(), spec.name, 0);
+        let metadata = actions_of(&created, "metaData");
+        assert_eq!(
+            metadata[0]["configuration"]["fireparq.derive.tier"], "protocols",
+            "{}",
+            spec.name
+        );
+    }
+    let emitted: Vec<&str> = tables::protocols()
+        .iter()
+        .map(|spec| spec.name)
+        .filter(|name| EMITTED.iter().any(|event| event.table == *name))
+        .collect();
+    assert_eq!(filled, emitted);
+    assert_eq!(filled.len(), EMITTED.len());
+    // The output root holds the tier's tables and no other.
+    let mut directories: Vec<String> = std::fs::read_dir(world.core())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    directories.sort();
+    let mut sorted = registered.clone();
+    sorted.sort_unstable();
+    assert_eq!(directories, sorted);
+}
+
+/// What the source gains is appended to every table, the empty ones
+/// included, whose heads move without a file; and a run with nothing new
+/// commits nothing.
+#[tokio::test]
+async fn the_protocols_job_follows_the_source_and_commits_nothing_when_nothing_is_new() {
+    let world = World::edited(with_events);
+    world.grow(day_blocks(1).0 + 9).await;
+    world.run(protocols(&world)).await.assert_ok();
+    let swap = *tables::find("uniswap_v3_pool_evt_swap").unwrap();
+    let never = *tables::find("uniswap_v1_factory_evt_new_exchange").unwrap();
+    let before = (world.version(&swap).await, world.version(&never).await);
+
+    let frontier = day_blocks(2).0 + 5;
+    world.grow(frontier).await;
+    let ran = world.run(protocols(&world)).await;
+    ran.assert_ok();
+    for spec in tables::protocols() {
+        // The rest of day 1, then day 2 up to the frontier; and day 1, now
+        // closed, is sealed where it holds pieces, which a table without a
+        // row does not.
+        let taken = ran.steps(spec);
+        assert_eq!(
+            taken[..2],
+            steps(&[("append", 1), ("whole", 2)]),
+            "{}",
+            spec.name
+        );
+        let emitted = EMITTED.iter().any(|event| event.table == spec.name);
+        let seals = if emitted {
+            steps(&[("seal", 1)])
+        } else {
+            Vec::new()
+        };
+        assert_eq!(taken[2..], seals, "{}", spec.name);
+        assert_eq!(world.check(spec).await.head, frontier, "{}", spec.name);
+    }
+    assert!(world.version(&swap).await > before.0);
+    // The head of a table without rows moved too, by commits without a file.
+    assert!(world.version(&never).await > before.1);
+    let moved = ran.step(&never, "whole", d(2));
+    assert_eq!((&moved["rows"], &moved["files"]), (&json!(0), &json!(0)));
+    assert!(files_on_disk(&world.core(), never.name).is_empty());
+
+    let versions = (world.version(&swap).await, world.version(&never).await);
+    let idle = world.run(protocols(&world)).await;
+    idle.assert_ok();
+    assert!(idle.of("date").is_empty(), "{}", idle.text);
+    assert_eq!(
+        (world.version(&swap).await, world.version(&never).await),
+        versions
+    );
+}
+
+/// `--tables` selects among the tier's tables, and only those are created.
+#[tokio::test]
+async fn the_protocols_job_derives_only_the_tables_it_is_given() {
+    let world = World::edited(with_events);
+    let frontier = day_blocks(2).1;
+    world.grow(frontier).await;
+    let settings = Settings {
+        tables: Some(vec![
+            "uniswap_v4_pool_manager_evt_swap".into(),
+            "uniswap_v2_pair_evt_swap".into(),
+        ]),
+        ..protocols(&world)
+    };
+    let ran = world.run(settings).await;
+    ran.assert_ok();
+    // In the registry's order, whatever the order they were named in.
+    assert_eq!(
+        ran.events[0]["tables"],
+        json!([
+            "uniswap_v2_pair_evt_swap",
+            "uniswap_v4_pool_manager_evt_swap"
+        ])
+    );
+    assert_eq!(ran.events[0]["tables_named"], true);
+    let mut directories: Vec<String> = std::fs::read_dir(world.core())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    directories.sort();
+    assert_eq!(
+        directories,
+        [
+            "uniswap_v2_pair_evt_swap",
+            "uniswap_v4_pool_manager_evt_swap"
+        ]
+    );
+    for name in &directories {
+        let spec = *tables::find(name).unwrap();
+        assert_eq!(world.check(&spec).await.head, frontier);
+        assert!(world.oracle(&spec, None, FIRST..=frontier).num_rows() > 0);
+    }
+}
+
+/// The two jobs read one lake and write a root each: neither creates, reads
+/// or moves a table of the other.
+#[tokio::test]
+async fn the_two_jobs_derive_one_lake_into_a_root_each() {
+    let world = World::edited(with_events);
+    let frontier = day_blocks(2).0 + 3;
+    world.grow(frontier).await;
+    let elsewhere = world.root.join("protocols");
+    let into = Settings {
+        output: Some(elsewhere.display().to_string()),
+        ..protocols(&world)
+    };
+    let job = world.run(into).await;
+    job.assert_ok();
+    let core = world.run(world.settings()).await;
+    core.assert_ok();
+    assert_eq!(core.events[0]["mode"], "core");
+    assert_eq!(
+        core.events[0]["tables"],
+        json!(["erc20_transfers", "native_transfers"])
+    );
+    // The chain's transfers are where they were, beside the events.
+    for spec in [ERC20, NATIVE] {
+        assert_eq!(world.check(&spec).await.head, frontier);
+    }
+    let names = |root: &Path| -> BTreeSet<String> {
+        std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let core_tables: BTreeSet<String> = ["erc20_transfers", "native_transfers"]
+        .map(str::to_owned)
+        .into();
+    assert_eq!(names(&world.core()), core_tables);
+    let tier: BTreeSet<String> = tables::protocols()
+        .iter()
+        .map(|spec| spec.name.to_owned())
+        .collect();
+    assert_eq!(names(&elsewhere), tier);
 }

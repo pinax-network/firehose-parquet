@@ -6,7 +6,9 @@
 //! than it was derived from (its `refill` left pending by `--max-dates 0`,
 //! then done), and a run that dies at each of its durable steps (a
 //! refill's included) and is finished by the next one with no operator
-//! step, no duplicate row and no missing one.
+//! step, no duplicate row and no missing one. And `fireparq derive
+//! protocols`, the other job: its tables created in a root of its own, those
+//! whose events the lake holds derived, the others left empty.
 //!
 //! The rounds, the planner, the commit function and the source contract are
 //! tested at the library (`derive/`). Here the process is real, because a
@@ -29,11 +31,16 @@ use chrono::NaiveDate;
 use common::derive::small::{small_day, SmallLake, SMALL_FIRST};
 #[cfg(debug_assertions)]
 use common::derive::DerivedTable;
-use common::derive::Run;
+use common::derive::{derive_job, Root, Run};
+use deltalake_core::arrow::array::RecordBatch;
+use deltalake_core::arrow::compute::concat_batches;
+use deltalake_core::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use firehose_parquet::delta::store::DeltaStore;
 use fireparq_derive::table::Output;
-use fireparq_derive::tables::{erc20_transfers, native_transfers, TableSpec};
-use fireparq_derive::testing::{extended_blocks, Lake};
+use fireparq_derive::tables::protocols::{uniswap_v2, uniswap_v3};
+use fireparq_derive::tables::testing::{bytes, canonical, event_log, logs};
+use fireparq_derive::tables::{self, erc20_transfers, native_transfers, TableSpec};
+use fireparq_derive::testing::{extended_blocks, lookup, ChainRows, Lake};
 use serde_json::{json, Value};
 
 const ERC20: TableSpec = erc20_transfers::SPEC;
@@ -719,6 +726,217 @@ async fn the_crash_tests_reach_every_point_the_binary_has() {
     let listed: BTreeSet<&str> = listed.split(", ").collect();
     let tested: BTreeSet<&str> = POINTS.iter().chain(&REFILL_POINTS).copied().collect();
     assert_eq!(listed, tested, "{message}");
+}
+
+/// The chain's logs that are no transfer, as Uniswap V3 `Swap` and V2
+/// `Sync` events in turn: the lake of the protocols job's run.
+fn with_swaps_and_syncs(rows: &mut ChainRows) {
+    let other = bytes(0xee, 32);
+    for log in &mut rows.logs {
+        if log.topics[0].as_deref() != Some(other.as_str()) {
+            continue;
+        }
+        let event = if (log.block_num + 2 * log.tx_index) % 2 == 0 {
+            &uniswap_v3::SWAP
+        } else {
+            &uniswap_v2::SYNC
+        };
+        let seed = u8::try_from(log.block_num % 100 + 1).unwrap();
+        let emitted = event_log(event, 0, seed, 3);
+        log.topics = emitted.topics;
+        log.data = emitted.data;
+    }
+}
+
+/// `fireparq derive protocols`, the real binary: every table of the tier is
+/// created in the root it is given, the two whose events the lake holds get
+/// their rows, the others stay empty tables, and a second run commits
+/// nothing. The other job refuses its tables, and it refuses the other's.
+#[tokio::test]
+async fn derive_protocols_derives_the_event_tables_and_a_second_run_commits_nothing() {
+    let roots = SmallLake::new();
+    roots.flush_with(FIRST, 145, with_swaps_and_syncs).await;
+    let output = Root::local(&roots.root.join("protocols"));
+    let protocols = |args: &'static [&'static str]| {
+        let (cwd, source, output) = (roots.root.clone(), roots.source(), output.clone());
+        async move { derive_job("protocols", &cwd, &source, &output, args, &[]).await }
+    };
+
+    let first = protocols(&[]).await;
+    println!("first run:\n{}", first.stdout);
+    first.assert_ok();
+    assert_eq!(first.stderr, "", "nothing but JSON lines is printed");
+    let registered: Vec<&str> = tables::protocols().iter().map(|spec| spec.name).collect();
+    let start = first.start();
+    assert_eq!(start["mode"], "protocols", "{start}");
+    assert!(start["run_id"].as_str().unwrap().starts_with("protocols-"));
+    assert_eq!(start["tables"], json!(registered), "{start}");
+    assert_eq!(
+        start["output"],
+        json!(roots.root.join("protocols").to_str().unwrap())
+    );
+    let done = first.done();
+    assert_eq!(done["failed"], json!([]), "{done}");
+    assert_eq!(done["skipped"], json!([]), "{done}");
+
+    let edited = |first: i64, last: i64| {
+        let mut rows = roots.chain.rows(first..=last);
+        with_swaps_and_syncs(&mut rows);
+        rows
+    };
+    let store = Output::new(
+        DeltaStore::local(&roots.root.join("protocols")).unwrap(),
+        None,
+    );
+    let mut filled = Vec::new();
+    for spec in tables::protocols() {
+        let line = first.table(spec);
+        assert_eq!(line["state"], "ok", "{line}");
+        assert_eq!(
+            (&line["head"], &line["low"]),
+            (&json!(145), &json!("2026-09-20"))
+        );
+        assert_eq!(
+            first.steps(spec),
+            [
+                ("start".to_owned(), d(3).to_string()),
+                ("backfill".to_owned(), d(2).to_string()),
+                ("backfill".to_owned(), d(1).to_string()),
+            ],
+            "{}",
+            spec.name
+        );
+        // Each date as a reader finds it, against the rules applied in
+        // memory to the same blocks.
+        let table = store.open(spec).await.unwrap().expect("the table exists");
+        let mut rows = 0;
+        for day in 1..=3 {
+            let (low, high) = (
+                FIRST + (day as i64 - 1) * 20,
+                (FIRST + day as i64 * 20 - 1).min(145),
+            );
+            let chain = edited(low, high);
+            let (expected, _) =
+                tables::testing::derive(spec, &logs(&chain.logs), &lookup(&chain.transactions))
+                    .unwrap();
+            let mut batches = Vec::new();
+            for file in table.date_files(d(day)).unwrap() {
+                let path = roots
+                    .root
+                    .join("protocols")
+                    .join(spec.name)
+                    .join(&file.path);
+                let reader =
+                    ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(&path).unwrap())
+                        .unwrap()
+                        .build()
+                        .unwrap();
+                for batch in reader {
+                    batches.push(batch.unwrap());
+                }
+            }
+            let found = match batches.first() {
+                Some(first) => concat_batches(&first.schema(), &batches).unwrap(),
+                None => RecordBatch::new_empty(spec.file_schema()),
+            };
+            assert_eq!(
+                canonical(&found),
+                canonical(&expected),
+                "{} {}",
+                spec.name,
+                d(day)
+            );
+            rows += found.num_rows();
+        }
+        if rows > 0 {
+            filled.push(spec.name);
+        } else {
+            // A log, and no directory of a date.
+            let entries: Vec<String> =
+                std::fs::read_dir(roots.root.join("protocols").join(spec.name))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+            assert_eq!(entries, ["_delta_log"], "{}", spec.name);
+        }
+    }
+    assert_eq!(
+        filled,
+        ["uniswap_v2_pair_evt_sync", "uniswap_v3_pool_evt_swap"]
+    );
+    // The core job's root was never made.
+    assert!(!roots.core().exists());
+
+    let second = protocols(&[]).await;
+    second.assert_ok();
+    assert!(second.of("date").is_empty(), "{second:?}");
+    assert_eq!(second.lines.len(), registered.len() + 2, "{second:?}");
+
+    // A table is a table of its own job.
+    let refused = protocols(&["--tables", "erc20_transfers"]).await;
+    assert_eq!(refused.status, Some(2), "{refused:?}");
+    assert_eq!(refused.lines.len(), 1, "{refused:?}");
+    let message = refused.lines[0]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(
+            "--tables or DERIVE_TABLES names no table of `fireparq derive protocols`: \
+             erc20_transfers (it derives uniswap_v1_exchange_evt_token_purchase, "
+        ) && message.ends_with("; `fireparq derive core` derives it, into a root of its own"),
+        "{message}"
+    );
+    let refused = roots
+        .derive(&["--tables", "uniswap_v3_pool_evt_swap"], &[])
+        .await;
+    assert_eq!(refused.status, Some(2), "{refused:?}");
+    assert_eq!(
+        refused.lines[0]["message"],
+        "--tables or DERIVE_TABLES names no table of `fireparq derive core`: \
+         uniswap_v3_pool_evt_swap (it derives erc20_transfers, native_transfers); `fireparq \
+         derive protocols` derives it, into a root of its own"
+    );
+    assert!(!roots.core().exists());
+}
+
+/// `derive --help` lists both jobs, and each job's help its options.
+#[test]
+fn the_help_of_derive_lists_both_jobs_and_each_job_its_options() {
+    let roots = SmallLake::new();
+    let help = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_fireparq"))
+            .args(args)
+            .current_dir(&roots.root)
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let derive = help(&["derive", "--help"]);
+    for line in [
+        "  core       The EVM core tables, erc20_transfers and native_transfers, from an EVM lake",
+        "  protocols  The EVM protocols tables, one per event of a DEX protocol (Uniswap V1 to V4), \
+         from an EVM lake",
+    ] {
+        assert!(derive.contains(line), "{line}\n{derive}");
+    }
+    let (core, protocols) = (
+        help(&["derive", "core", "--help"]),
+        help(&["derive", "protocols", "--help"]),
+    );
+    // The same options, under the job's own name.
+    assert_eq!(
+        protocols.replace("fireparq derive protocols [OPTIONS]", ""),
+        core.replace("fireparq derive core [OPTIONS]", "").replace(
+            "The EVM core tables, erc20_transfers and native_transfers, from an EVM lake",
+            "The EVM protocols tables, one per event of a DEX protocol (Uniswap V1 to V4), \
+                 from an EVM lake"
+        )
+    );
+    assert!(
+        protocols.contains("fireparq derive protocols [OPTIONS]"),
+        "{protocols}"
+    );
+    assert!(!derive.contains("FIREPARQ_DEBUG"), "{derive}");
 }
 
 #[test]

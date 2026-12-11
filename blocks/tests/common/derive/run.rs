@@ -1,7 +1,8 @@
 //! The real binary, `fireparq` of this build, run with a cleared
 //! environment: `fireparq derive core` to its end ([`derive_core`]) or as a
-//! child a test kills or waits for ([`spawn_derive_core`]), and `fireparq
-//! maintenance` on a root ([`maintenance`]).
+//! child a test kills or waits for ([`spawn_derive_core`]), another job of
+//! `derive` to its end ([`derive_job`]), and `fireparq maintenance` on a
+//! root ([`maintenance`]).
 //!
 //! The debug variables are environment pairs like any other:
 //! `("FIREPARQ_DEBUG_FAULT", "crash-after-commit-seal:erc20_transfers")`,
@@ -201,7 +202,13 @@ impl Run {
 /// The arguments of `fireparq derive core` from `source` into `output`, then
 /// `args`.
 fn derive_args<'a>(source: &'a str, output: &'a str, args: &[&'a str]) -> Vec<&'a str> {
-    let mut all = vec!["derive", "core", "--source", source, "--output", output];
+    job_args("core", source, output, args)
+}
+
+/// The arguments of `fireparq derive <job>` from `source` into `output`,
+/// then `args`.
+fn job_args<'a>(job: &'a str, source: &'a str, output: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+    let mut all = vec!["derive", job, "--source", source, "--output", output];
     all.extend(args);
     all
 }
@@ -243,6 +250,31 @@ pub async fn derive_core(
         &derive_env(source, output, env),
     );
     let output = output_of(command, "fireparq derive core").await;
+    Run::new(
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// `fireparq derive <job> --source <source> --output <output> <args>` to its
+/// end, as [`derive_core`] runs the `core` job: `protocols`, or a job there
+/// is not.
+pub async fn derive_job(
+    job: &str,
+    cwd: &Path,
+    source: &Root,
+    output: &Root,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Run {
+    let (from, to) = (source.url(), output.url());
+    let command = fireparq(
+        cwd,
+        &job_args(job, &from, &to, args),
+        &derive_env(source, output, env),
+    );
+    let output = output_of(command, "fireparq derive").await;
     Run::new(
         output.status.code(),
         String::from_utf8(output.stdout).unwrap(),

@@ -78,7 +78,9 @@ pub use oracle::{Counts, Oracle, ERC20, NATIVE, TABLES};
 pub use read::{DerivedFile, DerivedTable, Progress};
 pub use roots::{build, build_payloads, Bucket, Build, Root};
 pub use rows::{assert_rows, compare_rows, Rows};
-pub use run::{derive_core, derive_core_raw, maintenance, spawn_derive_core, Run, Running};
+pub use run::{
+    derive_core, derive_core_raw, derive_job, maintenance, spawn_derive_core, Run, Running,
+};
 pub use small::SmallLake;
 
 use std::path::{Path, PathBuf};
