@@ -12,11 +12,13 @@ use deltalake_core::parquet::file::properties::{EnabledStatistics, WriterPropert
 
 use super::*;
 use crate::source::FileOrder;
+use crate::tables::event::Event;
+use crate::tables::protocols::{uniswap_v2, uniswap_v3, uniswap_v4};
 use crate::tables::testing::{
     self as rows, address, calls, canonical, cells, logs, mixed_calls, mixed_logs,
     mixed_transactions, reordered, retyped, split, with_null, without, Call, Log,
 };
-use crate::tables::{erc20_transfers, native_transfers, TRANSACTIONS};
+use crate::tables::{self, erc20_transfers, native_transfers, TRANSACTIONS};
 use crate::testing::bucket::Bucket;
 use crate::testing::{
     blocks, extended_blocks, lookup, transactions, Block, Chain, ChainRows, Collected, FileSpec,
@@ -1648,7 +1650,14 @@ async fn a_sink_that_fails_fails_the_step() {
 fn lookup_of(source: &Source, date: NaiveDate, range: (i64, i64), batch_rows: usize) -> Lookup {
     let files = source.date_files(TRANSACTIONS.name, date).unwrap();
     let store = source.object_store(TRANSACTIONS.name).unwrap();
-    let rows = Rows::new(store, TRANSACTIONS, &[], files, range, batch_rows);
+    let rows = Rows::new(
+        store,
+        TRANSACTIONS,
+        Pushdown::none(),
+        files,
+        range,
+        batch_rows,
+    );
     Lookup::new(rows, TRANSACTIONS, date).unwrap()
 }
 
@@ -1764,7 +1773,7 @@ async fn a_lookup_table_needs_a_key_of_one_column() {
     let files = source.date_files("calls", day(20)).unwrap();
     let store = source.object_store("calls").unwrap();
     let calls = native_transfers::CALLS;
-    let rows = Rows::new(store, calls, &[], files, (999, 1_019), 4);
+    let rows = Rows::new(store, calls, Pushdown::none(), files, (999, 1_019), 4);
     let Err(ScanError::Internal(message)) = Lookup::new(rows, calls, day(20)) else {
         panic!("a lookup by two columns");
     };
@@ -1790,4 +1799,520 @@ async fn a_step_can_be_derived_on_another_thread() {
     }));
     let (derived, _, _) = task.await.unwrap().unwrap();
     assert_eq!(derived, expected);
+}
+
+// ---------------------------------------------------------------------------
+// Several tables, one read
+// ---------------------------------------------------------------------------
+
+/// The events the chain of [`two_days_of_events`] emits.
+const EMITTED: [&Event; 3] = [&uniswap_v2::SWAP, &uniswap_v3::SWAP, &uniswap_v4::SWAP];
+
+fn emitting(rows: &mut ChainRows) {
+    rows.emit(&EMITTED);
+}
+
+/// [`two_days`] of the chain as `edit` changes it.
+async fn two_days_as(edit: fn(&mut ChainRows)) -> Fixture {
+    let fixture = empty_lake();
+    let mut first = FIRST;
+    while first <= LAST {
+        fixture.flush_with(&chain(), first..=first + 4, edit).await;
+        first += 5;
+    }
+    fixture
+}
+
+/// [`two_days`] of a chain that emits [`EMITTED`].
+async fn two_days_of_events() -> Fixture {
+    two_days_as(emitting).await
+}
+
+/// Tables that read `logs` and `transactions`: the ERC-20 transfers, the
+/// three events the chain emits, and one it never does.
+fn sharing() -> Vec<TableSpec> {
+    let mut specs = vec![erc20_transfers::SPEC];
+    specs.extend(
+        EMITTED
+            .iter()
+            .map(|event| *tables::find(event.table).unwrap()),
+    );
+    specs.push(*tables::find("uniswap_v1_factory_evt_new_exchange").unwrap());
+    specs
+}
+
+fn source_of(lake: &Lake, specs: &[TableSpec]) -> Source {
+    Source::new(lake.store(), &specs.iter().collect::<Vec<_>>())
+}
+
+/// The rows `edit` leaves of the chain's blocks `FIRST` to `LAST`.
+fn edited(edit: fn(&mut ChainRows)) -> ChainRows {
+    let mut all = chain().rows(FIRST..=LAST);
+    edit(&mut all);
+    all
+}
+
+/// One step of every table of `specs` in one read, each into a sink that
+/// keeps the rows.
+async fn run_all(
+    source: &Source,
+    pinned: &Pinned,
+    specs: &[TableSpec],
+    step: Step,
+    batch_rows: usize,
+) -> Result<(Vec<Result<Derived, ScanError>>, Vec<Collected>), ScanError> {
+    let mut sinks: Vec<Collected> = specs.iter().map(|_| Collected::default()).collect();
+    let derived = derive_all(source, pinned, specs, step, batch_rows, &mut sinks).await?;
+    Ok((derived, sinks))
+}
+
+#[tokio::test]
+async fn tables_that_share_a_read_derive_what_each_derives_alone() {
+    let lake = two_days_of_events().await;
+    let specs = sharing();
+    let source = source_of(&lake, &specs);
+    let pinned = source.refresh().await.unwrap();
+    let all = edited(emitting);
+    for on in [day(20), day(21)] {
+        let step = whole(&pinned, on);
+        for batch_rows in [1, 3, BATCH_ROWS] {
+            let (derived, sinks) = run_all(&source, &pinned, &specs, step, batch_rows)
+                .await
+                .unwrap();
+            assert_eq!(derived.len(), specs.len());
+            for ((spec, derived), sink) in specs.iter().zip(derived).zip(&sinks) {
+                let derived = derived.unwrap();
+                // What the rules derive in memory, and what the table's own
+                // read derives.
+                let (expected, counters) = oracle(spec, &all, step.after, step.through);
+                let name = spec.name;
+                assert_eq!(canonical(&sink.rows(spec)), expected, "{name}");
+                assert_eq!(derived.counters, counters, "{name}");
+                assert_eq!((derived.attempts, sink.restarts), (1, 0), "{name}");
+                let (alone, counted, _) =
+                    run(&source, &pinned, spec, step, batch_rows).await.unwrap();
+                assert_eq!(alone, expected, "{name}");
+                assert_eq!(counted, derived, "{name}");
+                // A sink gets its table's rows in the source's order, at
+                // least `batch_rows` at a time but for the last.
+                let sizes: Vec<usize> = sink.batches.iter().map(RecordBatch::num_rows).collect();
+                if let Some((_, full)) = sizes.split_last() {
+                    assert!(
+                        full.iter().all(|rows| *rows >= batch_rows),
+                        "{name}: {sizes:?}"
+                    );
+                }
+                let emitted = EMITTED.iter().any(|event| event.table == name);
+                assert_eq!(
+                    counters.rows > 0,
+                    emitted || name == "erc20_transfers",
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_shared_read_asks_for_each_file_once_whatever_the_tables() {
+    let lake = two_days_of_events().await;
+    let bucket = Bucket::new(lake.root().parent().unwrap());
+    let specs = sharing();
+    let source = Source::new(bucket.store("lake"), &specs.iter().collect::<Vec<_>>());
+    let pinned = source.refresh().await.unwrap();
+    let step = whole(&pinned, day(20));
+    let files = |asked: &[String]| {
+        let mut files = asked.to_vec();
+        files.sort();
+        files.dedup();
+        files
+    };
+
+    bucket.take_requests();
+    // Each table by itself: a table without a candidate, as the last one
+    // is, asks for no transaction.
+    let mut alone_requests = 0;
+    let mut alone_files = Vec::new();
+    for spec in &specs {
+        run(&source, &pinned, spec, step, BATCH_ROWS).await.unwrap();
+        let asked = bucket.take_requests();
+        alone_requests += asked.len();
+        if spec.name == specs.last().unwrap().name {
+            assert!(!asked.iter().any(|file| file.contains("/transactions/")));
+        }
+        alone_files.extend(asked);
+    }
+    let alone_files = files(&alone_files);
+    run_all(&source, &pinned, &specs, step, BATCH_ROWS)
+        .await
+        .unwrap();
+    let asked = bucket.take_requests();
+    // The files the tables ask for between them: the date's four of
+    // `blocks`, `logs` and `transactions`.
+    assert_eq!(files(&asked), alone_files);
+    assert_eq!(alone_files.len(), 12);
+    // And about as many requests as one table's read, not five times that.
+    assert!(
+        asked.len() * 3 < alone_requests,
+        "{} requests shared, {alone_requests} one table at a time",
+        asked.len()
+    );
+}
+
+/// The chain of [`emitting`], with the `data` of one Uniswap V3 swap of
+/// block 1011, in a transaction that succeeded, no hex.
+fn emitting_a_swap_that_is_no_hex(rows: &mut ChainRows) {
+    rows.emit(&EMITTED);
+    let swap = rows.logs.iter_mut().find(|log| {
+        log.block_num == 1_011
+            && log.topics[0].as_deref() == Some(uniswap_v3::SWAP.topic0)
+            && (log.block_num + log.tx_index) % 5 != 0
+    });
+    if let Some(log) = swap {
+        let bytes = (log.data.as_ref().expect("a swap's data").len() - 2) / 2;
+        log.data = Some(format!("0x{}", "zz".repeat(bytes)));
+    }
+}
+
+#[tokio::test]
+async fn rows_that_one_table_cannot_derive_fail_that_table_and_no_other() {
+    let lake = two_days_as(emitting_a_swap_that_is_no_hex).await;
+    let specs = sharing();
+    let source = source_of(&lake, &specs);
+    let pinned = source.refresh().await.unwrap();
+    let all = edited(emitting_a_swap_that_is_no_hex);
+    let step = whole(&pinned, day(20));
+    let broken = uniswap_v3::SWAP.table;
+
+    for batch_rows in [2, BATCH_ROWS] {
+        let (derived, sinks) = run_all(&source, &pinned, &specs, step, batch_rows)
+            .await
+            .unwrap();
+        for ((spec, derived), sink) in specs.iter().zip(derived).zip(&sinks) {
+            let alone = run(&source, &pinned, spec, step, batch_rows).await;
+            if spec.name == broken {
+                let error = derived.unwrap_err();
+                assert!(matches!(error, ScanError::Decode(_)), "{error:?}");
+                assert!(error.to_string().contains("block 1011"), "{error}");
+                // As the table's own read fails.
+                assert_eq!(error.to_string(), alone.unwrap_err().to_string());
+                continue;
+            }
+            let derived = derived.unwrap();
+            let (expected, counters) = oracle(spec, &all, step.after, step.through);
+            assert_eq!(canonical(&sink.rows(spec)), expected, "{}", spec.name);
+            assert_eq!(derived.counters, counters, "{}", spec.name);
+            let (alone, counted, _) = alone.unwrap();
+            assert_eq!((alone, counted), (expected, derived), "{}", spec.name);
+        }
+    }
+    // The date after it is every table's.
+    let (derived, _) = run_all(&source, &pinned, &specs, whole(&pinned, day(21)), 4)
+        .await
+        .unwrap();
+    assert!(derived.iter().all(Result::is_ok));
+}
+
+#[tokio::test]
+async fn a_read_ends_once_every_table_of_it_has_failed() {
+    let lake = two_days_as(emitting_a_swap_that_is_no_hex).await;
+    let bucket = Bucket::new(lake.root().parent().unwrap());
+    let swaps = *tables::find(uniswap_v3::SWAP.table).unwrap();
+    // Twice the one table: a read of two that both fail at block 1011.
+    let specs = [swaps, swaps];
+    let source = Source::new(bucket.store("lake"), &[&swaps]);
+    let pinned = source.refresh().await.unwrap();
+    let on = day(20);
+    let last = source.date_files("logs", on).unwrap()[3].path.clone();
+    bucket.take_requests();
+    let (derived, _) = run_all(&source, &pinned, &specs, whole(&pinned, on), 1)
+        .await
+        .unwrap();
+    assert!(derived.iter().all(Result::is_err), "{derived:?}");
+    // The file of blocks 1015 to 1019 was never opened.
+    let asked = bucket.take_requests();
+    assert!(asked.iter().any(|request| request.contains("/logs/")));
+    assert!(
+        !asked.iter().any(|request| request.ends_with(&last)),
+        "{asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_sink_that_fails_fails_its_table_and_no_other() {
+    let lake = two_days_of_events().await;
+    let specs = sharing();
+    let source = source_of(&lake, &specs);
+    let pinned = source.refresh().await.unwrap();
+    let all = edited(emitting);
+    let step = whole(&pinned, day(20));
+    // The second table's sink refuses.
+    let mut sinks: Vec<Refusing> = specs.iter().map(|_| Refusing::default()).collect();
+    sinks[1].writes = true;
+    let derived = derive_all(&source, &pinned, &specs, step, 4, &mut sinks)
+        .await
+        .unwrap();
+    for (at, ((spec, derived), sink)) in specs.iter().zip(derived).zip(&sinks).enumerate() {
+        if at == 1 {
+            assert_eq!(
+                derived.unwrap_err().to_string(),
+                "writing the derived rows failed: the disk is full"
+            );
+            continue;
+        }
+        let (_, counters) = oracle(spec, &all, step.after, step.through);
+        assert_eq!(derived.unwrap().counters, counters, "{}", spec.name);
+        assert_eq!(sink.written as u64, counters.rows, "{}", spec.name);
+    }
+}
+
+#[tokio::test]
+async fn a_file_found_gone_is_read_again_once_for_every_table() {
+    let all = edited(emitting);
+    let on = day(20);
+    let specs = sharing();
+    for table in ["blocks", "logs", "transactions"] {
+        let lake = two_days_of_events().await;
+        let source = source_of(&lake, &specs);
+        let pinned = source.refresh().await.unwrap();
+        for path in lake.compact(table, on).await {
+            lake.delete(table, &path);
+        }
+        let step = whole(&pinned, on);
+        let (derived, sinks) = run_all(&source, &pinned, &specs, step, 4).await.unwrap();
+        for ((spec, derived), sink) in specs.iter().zip(derived).zip(&sinks) {
+            let derived = derived.unwrap();
+            let (expected, counters) = oracle(spec, &all, step.after, step.through);
+            // No row twice: every sink started over.
+            assert_eq!(
+                canonical(&sink.rows(spec)),
+                expected,
+                "{} {table}",
+                spec.name
+            );
+            assert_eq!(derived.counters, counters);
+            assert_eq!((derived.attempts, sink.restarts), (2, 1), "{}", spec.name);
+        }
+    }
+
+    // A sink that cannot start over fails its table; the others are read
+    // again.
+    let lake = two_days_of_events().await;
+    let source = source_of(&lake, &specs);
+    let pinned = source.refresh().await.unwrap();
+    for path in lake.compact("logs", on).await {
+        lake.delete("logs", &path);
+    }
+    let mut sinks: Vec<Refusing> = specs.iter().map(|_| Refusing::default()).collect();
+    sinks[2].restarts = true;
+    let step = whole(&pinned, on);
+    let derived = derive_all(&source, &pinned, &specs, step, 4, &mut sinks)
+        .await
+        .unwrap();
+    for (at, ((spec, derived), sink)) in specs.iter().zip(derived).zip(&sinks).enumerate() {
+        if at == 2 {
+            assert_eq!(
+                derived.unwrap_err().to_string(),
+                "writing the derived rows failed: the files cannot be deleted"
+            );
+            continue;
+        }
+        let (_, counters) = oracle(spec, &all, step.after, step.through);
+        let derived = derived.unwrap();
+        assert_eq!((derived.counters, derived.attempts), (counters.clone(), 2));
+        assert_eq!(sink.written as u64, counters.rows, "{}", spec.name);
+    }
+}
+
+#[tokio::test]
+async fn a_row_out_of_order_fails_every_table_of_the_read() {
+    // Block 1010 whole in two files of `logs`: every log of it is there
+    // twice, the events as much as the transfers.
+    let lake = two_days_of_events().await;
+    let on = day(20);
+    let piece = |numbers| {
+        let mut rows = chain().rows(numbers);
+        emitting(&mut rows);
+        FileSpec::tagged(on, logs(&rows.logs))
+    };
+    let twice = vec![
+        piece(1_000..=1_010).named("first.parquet"),
+        piece(1_010..=1_019).named("second.parquet"),
+    ];
+    lake.replace("logs", on, twice).await;
+    let specs = sharing();
+    let source = source_of(&lake, &specs);
+    let pinned = source.refresh().await.unwrap();
+    let step = whole(&pinned, on);
+    let error = run_all(&source, &pinned, &specs, step, 4)
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(refused(error).rule(), "rows_order");
+    // A table without a row of the block is in the read, and fails with it;
+    // read alone it meets no row at all.
+    let never = specs.last().unwrap();
+    let (_, derived, sink) = run(&source, &pinned, never, step, 4).await.unwrap();
+    assert_eq!(derived.counters.candidates, 0);
+    assert!(sink.batches.is_empty());
+}
+
+#[tokio::test]
+async fn a_shared_read_is_of_tables_that_read_the_same_source_tables() {
+    let lake = two_days().await;
+    let source = source(&lake);
+    let pinned = source.refresh().await.unwrap();
+    let step = whole(&pinned, day(20));
+    let message = |specs: &[TableSpec], sinks: usize| {
+        let (source, pinned) = (&source, &pinned);
+        let specs = specs.to_vec();
+        async move {
+            let mut sinks: Vec<Collected> = (0..sinks).map(|_| Collected::default()).collect();
+            derive_all(source, pinned, &specs, step, 4, &mut sinks)
+                .await
+                .map(|_| ())
+                .unwrap_err()
+                .to_string()
+        }
+    };
+    assert_eq!(
+        message(&[erc20_transfers::SPEC, native_transfers::SPEC], 2).await,
+        "a shared read cannot serve `native_transfers` with `erc20_transfers`: they read other \
+         tables or other columns (a defect of fireparq derive)"
+    );
+    assert_eq!(
+        message(&[], 0).await,
+        "a shared read serves no table (a defect of fireparq derive)"
+    );
+    assert_eq!(
+        message(&[erc20_transfers::SPEC], 2).await,
+        "a shared read of 1 tables has 2 sinks (a defect of fireparq derive)"
+    );
+}
+
+const TOPIC0: &str = "topic0";
+
+/// Conditions of two shapes: one column and one value, and two columns.
+static TRANSFERS: [Predicate; 1] = [Predicate::Equals {
+    column: TOPIC0,
+    value: erc20_transfers::TRANSFER_TOPIC,
+}];
+static V2_SWAPS: [Predicate; 1] = [Predicate::Equals {
+    column: TOPIC0,
+    value: uniswap_v2::SWAP.topic0,
+}];
+static V3_SWAPS_OF_OTHERS: [Predicate; 2] = [
+    Predicate::Equals {
+        column: TOPIC0,
+        value: uniswap_v3::SWAP.topic0,
+    },
+    Predicate::Differs {
+        column: "address",
+        value: "0x0000000000000000000000000000000000000000",
+    },
+];
+
+#[test]
+fn the_conditions_of_a_read_are_each_tables_once_and_none_when_a_table_has_none() {
+    let none = Pushdown::none();
+    assert_eq!(Pushdown::any([]), none);
+    assert_eq!(Pushdown::any([&TRANSFERS[..], &[]]), none);
+    assert_eq!(none.columns().count(), 0);
+    let one = Pushdown::any([&TRANSFERS[..]]);
+    assert_eq!(Pushdown::any([&TRANSFERS[..], &TRANSFERS[..]]), one);
+    assert_eq!(one.lists.len(), 1);
+
+    // One lookup per row serves conditions that are each one value of one
+    // column, and no others.
+    let (column, values) = Pushdown::any([&TRANSFERS[..], &V2_SWAPS[..]])
+        .one_of()
+        .unwrap();
+    assert_eq!(column, TOPIC0);
+    assert_eq!(values.len(), 2);
+    let mixed = Pushdown::any([&TRANSFERS[..], &V3_SWAPS_OF_OTHERS[..]]);
+    assert!(mixed.one_of().is_none());
+    let columns: Vec<&str> = mixed.columns().map(|(column, _)| column).collect();
+    assert_eq!(columns, [TOPIC0, TOPIC0, "address"]);
+    static ELSEWHERE: [Predicate; 1] = [Predicate::Equals {
+        column: "address",
+        value: "0x00",
+    }];
+    assert!(Pushdown::any([&TRANSFERS[..], &ELSEWHERE[..]])
+        .one_of()
+        .is_none());
+}
+
+/// The `block_index` of every row `rows` gives, in order.
+async fn indexes(mut rows: Rows) -> Vec<(i64, i64)> {
+    let mut found = Vec::new();
+    while let Some(batch) = rows.next().await.unwrap() {
+        let column = |name: &str| {
+            batch
+                .column_by_name(name)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .clone()
+        };
+        let (blocks, indexes) = (column(BLOCK_NUM), column("block_index"));
+        found.extend((0..batch.num_rows()).map(|row| (blocks.value(row), indexes.value(row))));
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_read_with_several_tables_conditions_takes_the_rows_any_of_them_takes() {
+    let lake = two_days_of_events().await;
+    let specs = sharing();
+    let source = source_of(&lake, &specs);
+    let pinned = source.refresh().await.unwrap();
+    let on = day(20);
+    let range = pinned.dates.get(on).unwrap();
+    let all = edited(emitting);
+    let read = |pushdown: Pushdown| {
+        let store = source.object_store("logs").unwrap();
+        let files = source.date_files("logs", on).unwrap();
+        let blocks = (range.first - 1, range.last);
+        indexes(Rows::new(
+            store,
+            erc20_transfers::LOGS,
+            pushdown,
+            files,
+            blocks,
+            3,
+        ))
+    };
+    // The rows of the date whose `topic0` is one of `topics`.
+    let expected = |topics: &[&str]| -> Vec<(i64, i64)> {
+        all.logs
+            .iter()
+            .filter(|log| log.block_num <= range.last)
+            .filter(|log| topics.contains(&log.topics[0].as_deref().unwrap()))
+            .map(|log| (log.block_num, log.block_index))
+            .collect()
+    };
+    let transfers = erc20_transfers::TRANSFER_TOPIC;
+    let (v2, v3) = (uniswap_v2::SWAP.topic0, uniswap_v3::SWAP.topic0);
+
+    let one = read(Pushdown::any([&TRANSFERS[..]])).await;
+    assert_eq!(one, expected(&[transfers]));
+    // One value of one column each: one lookup per row.
+    let two = read(Pushdown::any([&TRANSFERS[..], &V2_SWAPS[..]])).await;
+    assert_eq!(two, expected(&[transfers, v2]));
+    assert!(two.len() > one.len());
+    // Conditions of other shapes: each list evaluated, and any of them
+    // takes the row. No log of the chain is emitted by the zero address.
+    let mixed = read(Pushdown::any([&V2_SWAPS[..], &V3_SWAPS_OF_OTHERS[..]])).await;
+    assert_eq!(mixed, expected(&[v2, v3]));
+    assert!(!mixed.is_empty() && mixed.len() < two.len() + one.len());
+    // Without a condition, every row.
+    let every = read(Pushdown::none()).await;
+    assert_eq!(
+        every.len(),
+        all.logs
+            .iter()
+            .filter(|log| log.block_num <= range.last)
+            .count()
+    );
 }

@@ -24,15 +24,17 @@ use chrono::NaiveDate;
 use deltalake_core::arrow::array::{BooleanArray, RecordBatch};
 use deltalake_core::arrow::compute::{concat_batches, filter_record_batch};
 use firehose_parquet::job::clock::{Clock, FakeClock};
-use firehose_parquet::job::log::MemoryLog;
+use firehose_parquet::job::log::{Logger, MemoryLog};
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
+use crate::fault::Faults;
 use crate::table::{rows_of, FileKind, Progress, Table};
 use crate::tables::event::Event;
 use crate::tables::protocols::{uniswap_v2, uniswap_v3, uniswap_v4};
-use crate::tables::testing::{bytes, calls, canonical, cells, event_log, logs};
+use crate::tables::testing::{calls, canonical, cells, logs};
 use crate::tables::{self, erc20_transfers, native_transfers, TableSpec, Tier};
+use crate::testing::bucket::Bucket;
 use crate::testing::derived::{actions_of, commit_json, file_batch, files_on_disk, output};
 use crate::testing::{date, extended_blocks, lookup, Chain, ChainRows, FileSpec, Lake};
 use crate::{run_with, Runtime, Settings};
@@ -3163,25 +3165,11 @@ const EMITTED: [&Event; 5] = [
     &uniswap_v4::SWAP,
 ];
 
-/// The chain with events of DEX protocols in it: each transaction's log
-/// that is no transfer (the chain's "another event", whose `topic0` is
-/// `0xee..ee`) becomes a well-formed log of one of [`EMITTED`], chosen by
-/// its block and transaction, where it was. A failed transaction emits its
-/// event like any other, and the transfers stay. The choice is not the
-/// chain's of the transactions that fail (`block + index`), so every event
-/// is emitted by transactions of both kinds.
+/// The chain with events of DEX protocols in it ([`ChainRows::emit`]): each
+/// transaction emits one of [`EMITTED`] beside its transfers, a failed
+/// transaction like any other.
 fn with_events(rows: &mut ChainRows) {
-    let other = bytes(0xee, 32);
-    for log in &mut rows.logs {
-        if log.topics[0].as_deref() != Some(other.as_str()) {
-            continue;
-        }
-        let pick = (log.block_num + 2 * log.tx_index).rem_euclid(EMITTED.len() as i64);
-        let seed = u8::try_from(log.block_num.rem_euclid(200) + 1).expect("a byte");
-        let emitted = event_log(EMITTED[pick as usize], 0, seed, 3);
-        log.topics = emitted.topics;
-        log.data = emitted.data;
-    }
+    rows.emit(&EMITTED);
 }
 
 /// The settings of the protocols job between a world's lake and its output
@@ -3430,4 +3418,315 @@ async fn the_two_jobs_derive_one_lake_into_a_root_each() {
         .map(|spec| spec.name.to_owned())
         .collect();
     assert_eq!(names(&elsewhere), tier);
+}
+
+// ---------------------------------------------------------------------------
+// One read for the tables that read the same blocks
+// ---------------------------------------------------------------------------
+
+/// One run of the protocols job whose source is read through `bucket`, which
+/// records every request: the lines, and the data files of `logs` the run
+/// asked for, one entry per request.
+async fn run_through(bucket: &Arc<Bucket>, settings: Settings) -> (Ran, Vec<String>) {
+    let lookup = |_: &str| None;
+    let mut config = settings.check(&lookup).unwrap();
+    config.source_store = bucket.store("lake");
+    let memory = MemoryLog::new();
+    let log = Logger::new(Box::new(memory.writer()), Vec::new());
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
+    let started = clock.monotonic();
+    let runtime = Runtime {
+        clock,
+        env: &lookup,
+    };
+    bucket.take_requests();
+    let faults = Faults::default();
+    let status = super::execute(&config, &runtime, &log, "protocols-test", started, &faults).await;
+    let asked = bucket
+        .take_requests()
+        .into_iter()
+        .filter(|request| request.starts_with("GET lake/logs/date="))
+        .collect();
+    let ran = Ran {
+        status,
+        text: memory.text(),
+        events: memory.events(),
+    };
+    (ran, asked)
+}
+
+/// How often the most asked-for file of `asked` was asked for.
+fn most(asked: &[String]) -> usize {
+    let mut by_file: BTreeMap<&str, usize> = BTreeMap::new();
+    for request in asked {
+        *by_file.entry(request.as_str()).or_default() += 1;
+    }
+    by_file.into_values().max().unwrap_or(0)
+}
+
+/// The tables of the protocols tier move together, so every step of theirs
+/// reads the same blocks: a date of `logs` is read once for all of them, as
+/// often as for one table alone.
+#[tokio::test]
+async fn the_tables_of_the_protocols_job_share_one_read_of_each_date() {
+    let frontier = day_blocks(3).0 + 4;
+    // The same lake twice: one table derived from one, the tier from the
+    // other.
+    let one = World::edited(with_events);
+    let all = World::edited(with_events);
+    for world in [&one, &all] {
+        world.grow_at_once(frontier).await;
+    }
+    let table = "uniswap_v3_pool_evt_swap";
+    let (ran, alone) = run_through(
+        &Bucket::new(&one.root),
+        Settings {
+            tables: Some(vec![table.into()]),
+            ..protocols(&one)
+        },
+    )
+    .await;
+    ran.assert_ok();
+    let bucket = Bucket::new(&all.root);
+    let (ran, shared) = run_through(&bucket, protocols(&all)).await;
+    ran.assert_ok();
+    assert_eq!(ran.of("date").len(), 25 * 3, "{}", ran.text);
+
+    // Three steps, each one read of its date: the same files, each asked
+    // for as often as one table asks for it, where 25 reads would ask 25
+    // times.
+    let files = |asked: &[String]| -> BTreeSet<String> { asked.iter().cloned().collect() };
+    let name = |request: &String| request.rsplit('/').next().unwrap().to_owned();
+    let names = |asked: &[String]| -> BTreeSet<String> { asked.iter().map(name).collect() };
+    assert_eq!(files(&shared).len(), 3);
+    assert_eq!(names(&shared).len(), names(&alone).len());
+    assert_eq!(most(&shared), most(&alone), "{shared:?}");
+    assert!(most(&shared) < 25, "{shared:?}");
+    for spec in tables::protocols() {
+        assert_eq!(all.check(spec).await.head, frontier, "{}", spec.name);
+    }
+
+    // What the source gains is one read too, and so is the seal of the date
+    // it closes.
+    let next = day_blocks(4).0 + 2;
+    all.grow_at_once(next).await;
+    let (ran, shared) = run_through(&bucket, protocols(&all)).await;
+    ran.assert_ok();
+    assert!(most(&shared) < 25, "{shared:?}");
+    for spec in tables::protocols() {
+        assert_eq!(all.check(spec).await.head, next, "{}", spec.name);
+    }
+}
+
+/// [`with_events`], with the `data` of one Uniswap V3 swap of `block` no
+/// hex: the first such log of the block in a transaction that succeeded.
+fn spoil(rows: &mut ChainRows, block: i64) {
+    rows.emit(&EMITTED);
+    let swap = rows.logs.iter_mut().find(|log| {
+        log.block_num == block
+            && log.topics[0].as_deref() == Some(uniswap_v3::SWAP.topic0)
+            && (log.block_num + log.tx_index) % 5 != 0
+    });
+    if let Some(log) = swap {
+        let bytes = (log.data.as_ref().expect("a swap's data").len() - 2) / 2;
+        log.data = Some(format!("0x{}", "zz".repeat(bytes)));
+    }
+}
+
+/// A block of day 1 and a block of day 3 that hold such a swap.
+const SPOILED_OLD: i64 = FIRST + 11;
+const SPOILED_NEW: i64 = FIRST + 2 * DAY + 1;
+
+fn spoiled_in_day_1(rows: &mut ChainRows) {
+    spoil(rows, SPOILED_OLD);
+}
+
+fn spoiled_in_day_3(rows: &mut ChainRows) {
+    spoil(rows, SPOILED_NEW);
+}
+
+/// Rows one table cannot derive fail that table's step, in a read it
+/// shares: its head is not derived, or its backfill stops at the date, and
+/// every other table of the read is derived as if it were not there.
+#[tokio::test]
+async fn rows_one_table_cannot_derive_fail_its_step_and_no_other_tables() {
+    let swaps = *tables::find(uniswap_v3::SWAP.table).unwrap();
+    let frontier = day_blocks(3).0 + 9;
+    let others = || {
+        tables::protocols()
+            .iter()
+            .filter(|spec| spec.name != swaps.name)
+    };
+
+    // In the open date: the table's head fails, and it takes no further
+    // part in the run.
+    let world = World::edited(spoiled_in_day_3);
+    world.grow(frontier).await;
+    assert!(
+        world
+            .rows(SPOILED_NEW..=SPOILED_NEW)
+            .logs
+            .iter()
+            .any(|log| {
+                log.data
+                    .as_deref()
+                    .is_some_and(|data| data.starts_with("0xzz"))
+            }),
+        "the chain has a swap to spoil in block {SPOILED_NEW}"
+    );
+    let ran = world.run(protocols(&world)).await;
+    assert_eq!(ran.status, 1, "{}", ran.text);
+    assert_eq!(ran.done()["failed"], json!([swaps.name]), "{}", ran.text);
+    let errors = ran.of("date_error");
+    assert_eq!(errors.len(), 1, "{}", ran.text);
+    assert_eq!(
+        (&errors[0]["table"], &errors[0]["kind"], &errors[0]["date"]),
+        (
+            &json!(swaps.name),
+            &json!("start"),
+            &json!(d(3).to_string())
+        ),
+        "{}",
+        errors[0]
+    );
+    assert!(ran.steps(&swaps).is_empty());
+    let line = ran.table(&swaps);
+    assert_eq!(line["state"], "failed", "{line}");
+    assert_eq!(line["head"], Value::Null, "{line}");
+    // The table exists, with no progress and no file.
+    assert!(world.invariant(&swaps, None, &[]).await.is_none());
+    for spec in others() {
+        assert_eq!(world.check(spec).await.head, frontier, "{}", spec.name);
+        assert_eq!(
+            ran.steps(spec),
+            steps(&[("start", 3), ("backfill", 2), ("backfill", 1)]),
+            "{}",
+            spec.name
+        );
+    }
+
+    // In a date of the backfill: the table's head and the dates above are
+    // derived, its backfill stops at the date, and the run says why.
+    let world = World::edited(spoiled_in_day_1);
+    world.grow(frontier).await;
+    let ran = world.run(protocols(&world)).await;
+    assert_eq!(ran.status, 1, "{}", ran.text);
+    assert_eq!(ran.done()["failed"], json!([swaps.name]), "{}", ran.text);
+    assert_eq!(
+        ran.steps(&swaps),
+        steps(&[("start", 3), ("backfill", 2)]),
+        "{}",
+        ran.text
+    );
+    let errors = ran.of("date_error");
+    assert_eq!(errors.len(), 1, "{}", ran.text);
+    assert_eq!(
+        (&errors[0]["table"], &errors[0]["kind"], &errors[0]["date"]),
+        (
+            &json!(swaps.name),
+            &json!("backfill"),
+            &json!(d(1).to_string())
+        ),
+        "{}",
+        errors[0]
+    );
+    let line = ran.table(&swaps);
+    assert_eq!(
+        (
+            &line["head"],
+            &line["low"],
+            &line["backfill_remaining_dates"]
+        ),
+        (&json!(frontier), &json!(d(2).to_string()), &json!(1)),
+        "{line}"
+    );
+    assert!(
+        line["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("the backfill is blocked at {}: ", d(1))),
+        "{line}"
+    );
+    // Nothing of the date was left behind for it.
+    assert!(world.orphans(&swaps).await.is_empty());
+    assert_eq!(world.check(&swaps).await.low, d(2));
+    for spec in others() {
+        let progress = world.check(spec).await;
+        assert_eq!(
+            (progress.head, progress.low),
+            (frontier, d(1)),
+            "{}",
+            spec.name
+        );
+    }
+}
+
+/// Tables that are not where the others are read for themselves, and join
+/// the others' reads where their steps meet: a table derived ahead of the
+/// tier, and a tier that catches up with it.
+#[tokio::test]
+async fn a_table_at_another_place_is_read_for_by_itself_until_its_steps_are_the_others() {
+    let world = World::edited(with_events);
+    let bucket = Bucket::new(&world.root);
+    let ahead = *tables::find("uniswap_v2_pair_evt_swap").unwrap();
+    let rest = *tables::find("uniswap_v4_pool_manager_evt_swap").unwrap();
+
+    // One table first, to the middle of day 2.
+    let first = day_blocks(2).0 + 6;
+    world.grow_at_once(first).await;
+    let only = Settings {
+        tables: Some(vec![ahead.name.into()]),
+        ..protocols(&world)
+    };
+    let (ran, _) = run_through(&bucket, only).await;
+    ran.assert_ok();
+    assert_eq!(ran.steps(&ahead), steps(&[("start", 2), ("backfill", 1)]));
+
+    // Then the tier, later the same day: the table that is ahead appends
+    // what is new, the others start the day, and day 1 is theirs alone.
+    let frontier = day_blocks(2).0 + 15;
+    world.grow_at_once(frontier).await;
+    let (ran, asked) = run_through(&bucket, protocols(&world)).await;
+    ran.assert_ok();
+    assert_eq!(ran.steps(&ahead), steps(&[("append", 2)]));
+    assert_eq!(ran.steps(&rest), steps(&[("start", 2), ("backfill", 1)]));
+    // Two reads of day 2's new file (the append, and the others' start) and
+    // one of each older file: never one per table.
+    assert!(most(&asked) < 2 * most_of_one(&world, &bucket, &rest).await + 1);
+    for spec in tables::protocols() {
+        let progress = world.check(spec).await;
+        assert_eq!(
+            (progress.head, progress.low),
+            (frontier, d(1)),
+            "{}",
+            spec.name
+        );
+    }
+
+    // From here on they are all at one place: the next day is one read.
+    let next = day_blocks(3).0 + 1;
+    world.grow_at_once(next).await;
+    let (ran, asked) = run_through(&bucket, protocols(&world)).await;
+    ran.assert_ok();
+    for spec in [&ahead, &rest] {
+        assert_eq!(ran.steps(spec)[..2], steps(&[("append", 2), ("whole", 3)]));
+    }
+    assert!(most(&asked) < 25, "{asked:?}");
+    for spec in tables::protocols() {
+        assert_eq!(world.check(spec).await.head, next, "{}", spec.name);
+    }
+}
+
+/// How often one table's first run asks for the file of `logs` it asks for
+/// most, on a copy of nothing: the tables of `world` as they are, read into
+/// a root of its own.
+async fn most_of_one(world: &World, bucket: &Arc<Bucket>, spec: &TableSpec) -> usize {
+    let settings = Settings {
+        tables: Some(vec![spec.name.into()]),
+        output: Some(world.root.join("one").display().to_string()),
+        ..protocols(world)
+    };
+    let (ran, asked) = run_through(bucket, settings).await;
+    ran.assert_ok();
+    most(&asked)
 }

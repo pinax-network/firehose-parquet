@@ -38,7 +38,7 @@ use deltalake_core::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilde
 use firehose_parquet::delta::store::DeltaStore;
 use fireparq_derive::table::Output;
 use fireparq_derive::tables::protocols::{uniswap_v2, uniswap_v3};
-use fireparq_derive::tables::testing::{bytes, canonical, event_log, logs};
+use fireparq_derive::tables::testing::{canonical, logs};
 use fireparq_derive::tables::{self, erc20_transfers, native_transfers, TableSpec};
 use fireparq_derive::testing::{extended_blocks, lookup, ChainRows, Lake};
 use serde_json::{json, Value};
@@ -731,20 +731,151 @@ async fn the_crash_tests_reach_every_point_the_binary_has() {
 /// The chain's logs that are no transfer, as Uniswap V3 `Swap` and V2
 /// `Sync` events in turn: the lake of the protocols job's run.
 fn with_swaps_and_syncs(rows: &mut ChainRows) {
-    let other = bytes(0xee, 32);
-    for log in &mut rows.logs {
-        if log.topics[0].as_deref() != Some(other.as_str()) {
-            continue;
+    rows.emit(&[&uniswap_v3::SWAP, &uniswap_v2::SYNC]);
+}
+
+/// Asserts that every table of the protocols tier in `<root>/protocols`
+/// holds, date by date as a reader finds it, what its rules derive in memory
+/// from the chain's blocks up to `head` as [`with_swaps_and_syncs`] changes
+/// them, and that a table without a row is a log and nothing else. Returns
+/// the tables that have rows.
+async fn assert_protocols(roots: &SmallLake, head: i64) -> Vec<&'static str> {
+    let root = roots.root.join("protocols");
+    let store = Output::new(DeltaStore::local(&root).unwrap(), None);
+    let days = u64::try_from((head - FIRST) / 20 + 1).unwrap();
+    let mut filled = Vec::new();
+    for spec in tables::protocols() {
+        let table = store.open(spec).await.unwrap().expect("the table exists");
+        let mut rows = 0;
+        for day in 1..=days {
+            let low = FIRST + (i64::try_from(day).unwrap() - 1) * 20;
+            let mut chain = roots.chain.rows(low..=(low + 19).min(head));
+            with_swaps_and_syncs(&mut chain);
+            let (expected, _) =
+                tables::testing::derive(spec, &logs(&chain.logs), &lookup(&chain.transactions))
+                    .unwrap();
+            let mut batches = Vec::new();
+            for file in table.date_files(d(day)).unwrap() {
+                let path = root.join(spec.name).join(&file.path);
+                let reader =
+                    ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(&path).unwrap())
+                        .unwrap()
+                        .build()
+                        .unwrap();
+                for batch in reader {
+                    batches.push(batch.unwrap());
+                }
+            }
+            let found = match batches.first() {
+                Some(first) => concat_batches(&first.schema(), &batches).unwrap(),
+                None => RecordBatch::new_empty(spec.file_schema()),
+            };
+            assert_eq!(
+                canonical(&found),
+                canonical(&expected),
+                "{} {}",
+                spec.name,
+                d(day)
+            );
+            rows += found.num_rows();
         }
-        let event = if (log.block_num + 2 * log.tx_index) % 2 == 0 {
-            &uniswap_v3::SWAP
-        } else {
-            &uniswap_v2::SYNC
+        if rows > 0 {
+            filled.push(spec.name);
+        } else if table.files().unwrap().dates().next().is_none() {
+            // Never a file: a log, and no directory of a date.
+            let entries: Vec<String> = std::fs::read_dir(root.join(spec.name))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(entries, ["_delta_log"], "{}", spec.name);
+        }
+    }
+    filled
+}
+
+/// The protocols job killed inside a step its tables share: the tables
+/// before the one the fault names have committed the step, the others have
+/// only files no commit names. The next run, with no fault and no operator
+/// step, finishes every table, each from where its own log says it is.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn derive_protocols_killed_inside_a_shared_step_is_finished_by_the_next_run() {
+    let registered: Vec<&str> = tables::protocols().iter().map(|spec| spec.name).collect();
+    for (point, table, kind) in [
+        (
+            "crash-after-commit-start",
+            "uniswap_v2_pair_evt_sync",
+            "start",
+        ),
+        (
+            "crash-after-files-start",
+            "uniswap_v3_pool_evt_swap",
+            "start",
+        ),
+        (
+            "crash-after-commit-backfill",
+            "uniswap_v3_pool_evt_swap",
+            "backfill",
+        ),
+        (
+            "crash-between-backfill",
+            "uniswap_v2_pair_evt_sync",
+            "backfill",
+        ),
+    ] {
+        let roots = SmallLake::new();
+        roots.flush_with(FIRST, 145, with_swaps_and_syncs).await;
+        let output = Root::local(&roots.root.join("protocols"));
+        let fault = format!("{point}:{table}");
+        let env = [("FIREPARQ_DEBUG_FAULT", fault.as_str())];
+        let died = derive_job(
+            "protocols",
+            &roots.root,
+            &roots.source(),
+            &output,
+            &[],
+            &env,
+        )
+        .await;
+        died.assert_died_at(&fault);
+
+        // The tables commit a shared step in the registry's order: those
+        // before the table named have the step the run died in, those after
+        // it do not.
+        let at = registered.iter().position(|name| *name == table).unwrap();
+        let committed = |name: &str| {
+            died.dates(name)
+                .iter()
+                .filter(|line| line["kind"] == kind)
+                .count()
         };
-        let seed = u8::try_from(log.block_num % 100 + 1).unwrap();
-        let emitted = event_log(event, 0, seed, 3);
-        log.topics = emitted.topics;
-        log.data = emitted.data;
+        let dies_before_its_commit = point == "crash-after-files-start";
+        for (nth, name) in registered.iter().enumerate() {
+            let has = committed(name) > 0;
+            let expected = nth < at || (nth == at && !dies_before_its_commit);
+            assert_eq!(has, expected, "{fault}: {name}: {died:?}");
+        }
+
+        let next = derive_job("protocols", &roots.root, &roots.source(), &output, &[], &[]).await;
+        next.assert_ok();
+        assert_eq!(next.done()["failed"], json!([]), "{fault}: {next:?}");
+        for spec in tables::protocols() {
+            let line = next.table(spec);
+            assert_eq!(
+                (&line["state"], &line["head"], &line["low"]),
+                (&json!("ok"), &json!(145), &json!("2026-09-20")),
+                "{fault}: {line}"
+            );
+        }
+        assert_eq!(
+            assert_protocols(&roots, 145).await,
+            ["uniswap_v2_pair_evt_sync", "uniswap_v3_pool_evt_swap"],
+            "{fault}"
+        );
+        // And nothing is left to do.
+        let idle = derive_job("protocols", &roots.root, &roots.source(), &output, &[], &[]).await;
+        idle.assert_ok();
+        assert!(idle.of("date").is_empty(), "{fault}: {idle:?}");
     }
 }
 
@@ -779,16 +910,6 @@ async fn derive_protocols_derives_the_event_tables_and_a_second_run_commits_noth
     assert_eq!(done["failed"], json!([]), "{done}");
     assert_eq!(done["skipped"], json!([]), "{done}");
 
-    let edited = |first: i64, last: i64| {
-        let mut rows = roots.chain.rows(first..=last);
-        with_swaps_and_syncs(&mut rows);
-        rows
-    };
-    let store = Output::new(
-        DeltaStore::local(&roots.root.join("protocols")).unwrap(),
-        None,
-    );
-    let mut filled = Vec::new();
     for spec in tables::protocols() {
         let line = first.table(spec);
         assert_eq!(line["state"], "ok", "{line}");
@@ -806,60 +927,8 @@ async fn derive_protocols_derives_the_event_tables_and_a_second_run_commits_noth
             "{}",
             spec.name
         );
-        // Each date as a reader finds it, against the rules applied in
-        // memory to the same blocks.
-        let table = store.open(spec).await.unwrap().expect("the table exists");
-        let mut rows = 0;
-        for day in 1..=3 {
-            let (low, high) = (
-                FIRST + (day as i64 - 1) * 20,
-                (FIRST + day as i64 * 20 - 1).min(145),
-            );
-            let chain = edited(low, high);
-            let (expected, _) =
-                tables::testing::derive(spec, &logs(&chain.logs), &lookup(&chain.transactions))
-                    .unwrap();
-            let mut batches = Vec::new();
-            for file in table.date_files(d(day)).unwrap() {
-                let path = roots
-                    .root
-                    .join("protocols")
-                    .join(spec.name)
-                    .join(&file.path);
-                let reader =
-                    ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(&path).unwrap())
-                        .unwrap()
-                        .build()
-                        .unwrap();
-                for batch in reader {
-                    batches.push(batch.unwrap());
-                }
-            }
-            let found = match batches.first() {
-                Some(first) => concat_batches(&first.schema(), &batches).unwrap(),
-                None => RecordBatch::new_empty(spec.file_schema()),
-            };
-            assert_eq!(
-                canonical(&found),
-                canonical(&expected),
-                "{} {}",
-                spec.name,
-                d(day)
-            );
-            rows += found.num_rows();
-        }
-        if rows > 0 {
-            filled.push(spec.name);
-        } else {
-            // A log, and no directory of a date.
-            let entries: Vec<String> =
-                std::fs::read_dir(roots.root.join("protocols").join(spec.name))
-                    .unwrap()
-                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                    .collect();
-            assert_eq!(entries, ["_delta_log"], "{}", spec.name);
-        }
     }
+    let filled = assert_protocols(&roots, 145).await;
     assert_eq!(
         filled,
         ["uniswap_v2_pair_evt_sync", "uniswap_v3_pool_evt_swap"]
