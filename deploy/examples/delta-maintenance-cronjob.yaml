@@ -107,7 +107,7 @@ spec:
             - name: maintenance
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production, the writer's.
-              image: ghcr.io/pinax-network/firehose-parquet:1.9.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.10.0
               args: ["maintenance"]
               envFrom:
                 - configMapRef:
@@ -176,7 +176,7 @@ spec:
             - name: maintenance
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production, the writer's.
-              image: ghcr.io/pinax-network/firehose-parquet:1.9.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.10.0
               args: ["maintenance"]
               env:
                 - name: FULL_VACUUM
