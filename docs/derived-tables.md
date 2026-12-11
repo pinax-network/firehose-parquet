@@ -80,9 +80,10 @@ into typed columns: one table per event, named
 `<protocol>_<contract>_evt_<event>` (`uniswap_v3_pool_evt_swap`). The first
 25 are the events of Uniswap V1 to V4 that swap, add or remove liquidity,
 collect fees, create a pool or a pair, or set the protocol's fee (V3
-`SetFeeProtocol`, V4 `ProtocolFeeUpdated`: what a swap pays and no swap
-event carries). A protocol's other administration, such as ownership, has no
-table. Nothing is added to an event: no token metadata, no prices, no pool
+`SetFeeProtocol`, V4 `ProtocolFeeUpdated`: the protocol's part of what a
+swap pays, which no swap event states: V3's `Swap` has no fee, and V4's
+`fee` is the whole fee, that part included). A protocol's other
+administration, such as ownership, has no table. Nothing is added to an event: no token metadata, no prices, no pool
 state carried from one row to another.
 
 - A row is a log whose `topic0` is the hash of the event's signature, with
