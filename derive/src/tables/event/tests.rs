@@ -369,7 +369,7 @@ fn an_emitter_a_topic_or_data_of_another_length_is_no_row() {
         }
     }
     // Two words of data: `int24 tickSpacing` and `address pool`.
-    assert_eq!(event.data_bytes(), 64);
+    assert_eq!(event.head_bytes(), 64);
     for len in [0, 32, 63, 65, 96] {
         assert_eq!(
             rejected(event, base().data(Some(bytes(0x00, len)))),
@@ -632,14 +632,14 @@ fn a_signature_is_the_name_and_the_types_and_a_declaration_adds_the_rest() {
         "Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, \
          uint160 sqrtPriceX96, uint128 liquidity, int24 tick)"
     );
-    assert_eq!((event.indexed(), event.data_bytes()), (2, 160));
+    assert_eq!((event.indexed(), event.head_bytes()), (2, 160));
     // An unnamed parameter has a type and no name.
     assert_eq!(
         uniswap_v2::PAIR_CREATED.declaration(),
         "PairCreated(address indexed token0, address indexed token1, address pair, uint256)"
     );
     let all = &uniswap_v1::NEW_EXCHANGE;
-    assert_eq!((all.indexed(), all.data_bytes()), (2, 0));
+    assert_eq!((all.indexed(), all.head_bytes()), (2, 0));
 }
 
 /// What [`spec`] makes of an event: the table of the protocols tier, with
@@ -806,4 +806,122 @@ fn a_decoder_of_an_unregistered_event_is_a_defect() {
         params: &[],
     };
     let _ = crate::tables::Decoder::new(&spec(&OTHER));
+}
+
+/// An ABI payload written independently of the registry and test encoder.
+fn payload(event: &Event, words: &[u128]) -> Log {
+    let data: String = words.iter().map(|word| format!("{word:064x}")).collect();
+    event_log(event, 0, 1, 0).data(Some(format!("0x{data}")))
+}
+
+#[test]
+fn indexed_flags_and_left_aligned_selectors_are_canonical() {
+    let pool = &protocols::aerodrome::POOL_CREATED;
+    let flag = |n| payload(pool, &[9, 30]).topic(3, Some(word(n)));
+    let (rows, counters) = derived(pool, &[flag(0), flag(2), flag(1)]);
+    assert_eq!(counters.rejected("encoding"), 1);
+    assert_eq!(cells(&rows, "stable"), ["false", "true"]);
+    assert_eq!(cells(&rows, "pool_count"), ["30", "30"]);
+
+    let interaction = &protocols::cow::INTERACTION;
+    let selector = format!("0xDEADBEEF{}", "00".repeat(28));
+    let good = event_log_of(interaction, 0, &[topic(1), word(3), selector]);
+    let wrong_end = payload(interaction, &[3, 0xdeadbeef]);
+    let (rows, counters) = derived(interaction, &[wrong_end, good]);
+    assert_eq!(counters.rejected("encoding"), 1);
+    assert_eq!(cells(&rows, "selector"), ["0xdeadbeef"]);
+}
+
+#[test]
+fn dynamic_bytes_preserve_length_and_leading_zeros_and_check_padding() {
+    let event = &protocols::cow::PRE_SIGNATURE;
+    let uid = format!("00{}", "AB".repeat(55));
+    let data = format!("0x{:064x}{:064x}{:064x}{uid}{}", 64, 1, 56, "00".repeat(8));
+    let good = event_log(event, 0, 1, 0).data(Some(data.clone()));
+    let dirty = good
+        .clone()
+        .data(Some(format!("{}1", &data[..data.len() - 1])));
+    let empty = payload(event, &[64, 0, 0]);
+    let (rows, counters) = derived(event, &[dirty, good, empty]);
+    assert_eq!(counters.rejected("encoding"), 1);
+    assert_eq!(
+        cells(&rows, "order_uid"),
+        [format!("0x{}", uid.to_lowercase()), "0x".to_owned()]
+    );
+    assert_eq!(cells(&rows, "signed"), ["true", "false"]);
+    for words in [
+        &[64, 1, 33, 0][..],
+        &[64, 1, u128::MAX],
+        &[64, 1, 0, 0],
+        &[64, 2, 0],
+    ] {
+        assert_eq!(rejected(event, payload(event, words)), Some("encoding"));
+    }
+}
+
+#[test]
+fn arrays_validate_each_tail_before_appending_any_element() {
+    let event = &protocols::traderjoe::DEPOSITED_TO_BINS;
+    let good = payload(event, &[64, 160, 2, 5, 42, 2, 12, 13]);
+    let empty = payload(event, &[64, 96, 0, 0]);
+    for invalid in [
+        [0, 96, 0, 0],                   // pointer into head
+        [65, 96, 0, 0],                  // unaligned
+        [64, 64, 0, 0],                  // alias
+        [64, 128, 0, 0],                 // gap
+        [64, 96, 0, u128::MAX],          // length wider than usize
+        [64, 96, 0, usize::MAX as u128], // multiplication would overflow
+        [64, 96, 0, 1],                  // truncated tail
+    ] {
+        assert_eq!(rejected(event, payload(event, &invalid)), Some("encoding"));
+    }
+    assert_eq!(
+        rejected(event, payload(event, &[64, 96, 0])),
+        Some("data_length")
+    );
+    let overlap = payload(event, &[64, 128, 2, 3, 1, 4]);
+    let (rows, counters) = derived(event, &[empty.clone(), overlap, good, empty]);
+    assert_eq!(counters.rejected("encoding"), 1);
+    assert_eq!(cells(&rows, "ids"), ["[]", "[5, 42]", "[]"]);
+    assert_eq!(
+        cell(&rows, "amounts", 1),
+        format!("[{}, {}]", word(12), word(13))
+    );
+
+    let curve = &protocols::curve::POOL_ADD_LIQUIDITY;
+    let (rows, _) = derived(curve, &[payload(curve, &[1, 2, 3, 4, 5, 6, 7, 8])]);
+    assert_eq!(cell(&rows, "token_amounts", 0), "[1, 2, 3]");
+    assert_eq!(cell(&rows, "fees", 0), "[4, 5, 6]");
+    assert_eq!(cell(&rows, "invariant", 0), "7");
+    assert_eq!(cell(&rows, "token_supply", 0), "8");
+}
+
+#[test]
+fn a_bad_nested_field_never_leaks_into_the_next_pool_registration() {
+    let event = &protocols::balancer::POOL_REGISTERED;
+    // One offset, two scalars, three role addresses, eleven hook fields,
+    // four liquidity flags, then a length and two four-word token records.
+    let mut words = [0u128; 30];
+    words[0] = 21 * 32;
+    words[1..6].copy_from_slice(&[100, 101, 102, 103, 104]);
+    words[16] = 105;
+    words[20] = 1;
+    words[21..].copy_from_slice(&[2, 11, 0, 12, 0, 13, 1, 14, 1]);
+    let good = payload(event, &words);
+    let mut logs = vec![good.clone()];
+    for (at, invalid) in [(0, 32), (6, 2), (20, 2), (21, 3), (27, 256), (29, 2)] {
+        let mut bad = words;
+        bad[at] = invalid;
+        logs.push(payload(event, &bad));
+    }
+    logs.push(good.clone());
+    let (rows, counters) = derived(event, &logs);
+    assert_eq!(counters.rejected("encoding"), 6);
+    assert_eq!(rows, derived(event, &[good.clone(), good]).0);
+    assert_eq!(cell(&rows, "pause_window_end_time", 0), "101");
+    let tokens = cell(&rows, "token_config", 0);
+    assert!(
+        tokens.contains("token_type: 0") && tokens.contains("token_type: 1"),
+        "{tokens}"
+    );
 }

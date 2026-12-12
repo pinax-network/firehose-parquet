@@ -18,18 +18,13 @@
 //!   topics is another event, as an ERC-721 `Transfer` is to an ERC-20 one;
 //! - its own address is 20 bytes and each topic 32 (`address_length`,
 //!   `topic_length`);
-//! - its data is exactly one word per parameter that is not indexed
+//! - its data has the required head and space for each dynamic length
 //!   (`data_length`);
-//! - every word is the encoding of its parameter's type (`encoding`,
-//!   [`AbiType::decode`]): no value is cut to size.
+//! - scalar words, offsets, lengths and padding are canonical (`encoding`).
 //!
 //! The contract that emitted the log is not a condition. A protocol is its
 //! forks too, and no registry of contracts is kept: a reader who wants one
 //! factory's pools joins the table of its creation event.
-//!
-//! Only parameters of one word are read ([`AbiType`]), which is every
-//! parameter of most events. An event with an array, a string or a struct
-//! needs offsets, and has no table yet.
 //!
 //! A row is the event and where it happened, nothing derived from other
 //! rows: the columns a log already has in `erc20_transfers` (block,
@@ -44,7 +39,8 @@ use deltalake_core::arrow::array::{
 use deltalake_core::arrow::datatypes::SchemaRef;
 use deltalake_core::arrow::error::ArrowError;
 
-use super::abi::{AbiType, Value, TEXT_CHARS};
+mod parameters;
+use super::abi::AbiType;
 use super::decode::{batch, long, micros, text, Source};
 use super::erc20_transfers::LOGS;
 use super::hex::Hex;
@@ -53,6 +49,7 @@ use super::{
     Column, ColumnType, Counters, DecodeError, Derivation, Family, Predicate, RowRef, TableSpec,
     Tier, Transactions, SUCCEEDED, TRANSACTIONS,
 };
+use parameters::Parameters;
 
 /// Bytes of an address.
 const ADDRESS_BYTES: usize = 20;
@@ -167,10 +164,17 @@ impl Event {
         self.params.iter().filter(|param| param.indexed).count()
     }
 
-    /// The bytes of the event's data: one word per parameter that is not
-    /// indexed.
-    pub fn data_bytes(&self) -> usize {
-        (self.params.len() - self.indexed()) * WORD_BYTES
+    /// Bytes in the head of the data, excluding dynamic tails.
+    pub fn head_bytes(&self) -> usize {
+        self.params
+            .iter()
+            .filter(|p| !p.indexed)
+            .map(|p| p.ty.head_bytes())
+            .sum()
+    }
+
+    fn dynamic_count(&self) -> usize {
+        self.params.iter().filter(|p| p.ty.dynamic()).count()
     }
 }
 
@@ -336,19 +340,36 @@ fn word_of(event: &Event, at: usize) -> (&'static str, String) {
         let topic = ["logs.topic1", "logs.topic2", "logs.topic3"][before];
         (topic, format!("`topic{}`", before + 1))
     } else {
-        let first = before * WORD_BYTES;
+        let first: usize = event.params[..at]
+            .iter()
+            .filter(|p| !p.indexed)
+            .map(|p| p.ty.head_bytes())
+            .sum();
+        let last = first + param.ty.head_bytes() - 1;
+        let prefix = if param.ty.dynamic() { "offset at " } else { "" };
         (
             "logs.data",
-            format!("bytes {first} to {} of `data`", first + WORD_BYTES - 1),
+            format!("{prefix}bytes {first} to {last} of `data`"),
         )
     }
 }
 
-/// How a word of type `ty` is written into its column.
+/// How a value of type `ty` is written into its column.
 fn written(ty: AbiType) -> &'static str {
     match (ty, ty.column()) {
         (AbiType::Address, _) => "its last 20 bytes, as `0x` and lowercase hex",
         (AbiType::Bytes32, _) => "the 32 bytes, as `0x` and lowercase hex",
+        (AbiType::Bool, _) => "false for 0 or true for 1",
+        (AbiType::Bytes4, _) => {
+            "the first four bytes as `0x` and lowercase hex, followed in the word by 28 zero bytes"
+        }
+        (AbiType::Bytes, _) => {
+            "the length-prefixed bytes as `0x` and lowercase hex without padding"
+        }
+        (AbiType::Array(_) | AbiType::FixedArray(..), _) => {
+            "an array in ABI order with no null elements"
+        }
+        (AbiType::Tuple(_), _) => "a struct in ABI order with no null fields",
         (_, ColumnType::Long) => "the number",
         (AbiType::Int(_), _) => {
             "the number as an exact decimal, `-` before a negative one, without leading zeros \
@@ -382,6 +403,12 @@ pub fn spec(event: &'static Event) -> TableSpec {
 
     let mut columns = LOG_COLUMNS.to_vec();
     for (at, param) in event.params.iter().enumerate() {
+        assert!(
+            param.ty.exists() && (!param.indexed || param.ty.scalar()),
+            "{}.{}: unsupported ABI parameter",
+            event.table,
+            param.column
+        );
         let (source, place) = word_of(event, at);
         let declared = if param.name.is_empty() {
             format!("unnamed `{}` parameter", param.ty.name())
@@ -433,6 +460,13 @@ pub fn spec(event: &'static Event) -> TableSpec {
         ),
     };
     let data_length = match unindexed {
+        _ if event.dynamic_count() > 0 => format!(
+            "`data_length`: `data` holds whole 32-byte words, at least {} bytes in total including the head and a length word per dynamic value.",
+            event.head_bytes() + event.dynamic_count() * WORD_BYTES
+        ),
+        _ if event.head_bytes() != unindexed * WORD_BYTES => format!(
+            "`data_length`: `data` is exactly {} bytes, including all elements of fixed arrays and all tuple fields.", event.head_bytes()
+        ),
         0 => "`data_length`: `data` is empty, NULL or `0x`: every parameter of the event is \
               indexed."
             .to_owned(),
@@ -442,7 +476,7 @@ pub fn spec(event: &'static Event) -> TableSpec {
         _ => format!(
             "`data_length`: `data` is exactly {} bytes, one ABI word for each of the event's \
              {unindexed} parameters that are not indexed. NULL `data` is empty data.",
-            event.data_bytes()
+            event.head_bytes()
         ),
     };
     let rules = vec![
@@ -458,9 +492,17 @@ pub fn spec(event: &'static Event) -> TableSpec {
         "`address_length`: `address` is 20 bytes.",
         leaked(topic_length),
         leaked(data_length),
-        "`encoding`: each parameter's word is the ABI encoding of its type: an `address` starts \
+        if event
+            .params
+            .iter()
+            .any(|p| !p.ty.scalar() || matches!(p.ty, AbiType::Bool | AbiType::Bytes4))
+        {
+            "`encoding`: each value must have canonical ABI encoding, including integer extension, address padding, booleans (0 or 1) and zero right padding of bytes. Dynamic values follow the head in order, with no gaps, overlaps or trailing bytes."
+        } else {
+            "`encoding`: each parameter's word is the ABI encoding of its type: an `address` starts \
          with 12 zero bytes, a `uint<N>` has no bit set above its N, and an `int<N>` is \
-         sign-extended from its N bits. A word that is not is not cut to a value.",
+         sign-extended from its N bits. A word that is not is not cut to a value."
+        },
         "A candidate whose transaction is not in `transactions` fails the date. So does an \
          `address`, a topic or `data` that is not `0x` hex, or a NULL in a column the raw lake \
          declares NOT NULL, once the rules reach it, that is, in a candidate no earlier rule \
@@ -497,22 +539,6 @@ pub fn spec(event: &'static Event) -> TableSpec {
     }
 }
 
-/// The rows of one column, as they are built.
-enum Cells {
-    Long(Int64Builder),
-    Text(StringBuilder),
-}
-
-/// A parameter's value of the row at hand, held until every value of the
-/// row is known to be one.
-#[derive(Clone, Copy)]
-struct Slot {
-    long: i64,
-    text: [u8; TEXT_CHARS],
-    /// The characters of `text` in use; meaningless for a `long` column.
-    chars: usize,
-}
-
 /// The rules of an event's table, with the rows derived since the last
 /// [`Rules::finish`].
 pub(super) struct Rules {
@@ -529,30 +555,14 @@ pub(super) struct Rules {
     block_index: Int64Builder,
     ordinal: Int64Builder,
     contract_address: StringBuilder,
-    /// One per parameter, in the event's order.
-    params: Vec<Cells>,
+    params: Parameters,
     tx_from: StringBuilder,
     tx_to: StringBuilder,
-    /// One per parameter: the row at hand.
-    slots: Vec<Slot>,
 }
 
 impl Rules {
     /// The rules of `event`, whose registered specification is `spec`.
     pub(super) fn new(spec: &'static TableSpec, event: &'static Event) -> Self {
-        let params = event
-            .params
-            .iter()
-            .map(|param| match param.ty.column() {
-                ColumnType::Long => Cells::Long(Int64Builder::new()),
-                _ => Cells::Text(StringBuilder::new()),
-            })
-            .collect();
-        let empty = Slot {
-            long: 0,
-            text: [0; TEXT_CHARS],
-            chars: 0,
-        };
         Self {
             spec,
             event,
@@ -567,10 +577,9 @@ impl Rules {
             block_index: Int64Builder::new(),
             ordinal: Int64Builder::new(),
             contract_address: StringBuilder::new(),
-            params,
+            params: Parameters::new(event),
             tx_from: StringBuilder::new(),
             tx_to: StringBuilder::new(),
-            slots: vec![empty; event.params.len()],
         }
     }
 
@@ -591,10 +600,10 @@ impl Rules {
         &mut self,
         logs: &RecordBatch,
         transactions: &dyn Transactions,
+        rows: impl Iterator<Item = usize>,
     ) -> Result<(), DecodeError> {
         let event = self.event;
         let indexed = event.indexed();
-        let data_bytes = event.data_bytes();
 
         let source = Source::new(&LOGS, logs);
         let block_num = source.long("block_num")?;
@@ -614,7 +623,7 @@ impl Rules {
         let data = source.text("data")?;
         let ordinal = source.long("ordinal")?;
 
-        for row in 0..logs.num_rows() {
+        for row in rows {
             // The pushed-down condition, applied here too: a batch nothing
             // was filtered from derives the same rows. A log without topics
             // has a NULL `topic0`.
@@ -673,36 +682,12 @@ impl Rules {
 
             // NULL `data` is empty data.
             let payload = hex("data", text(data, row).unwrap_or("0x"))?;
-            if payload.len() != data_bytes {
+            if !self.params.accepts_length(payload.len()) {
                 self.reject(Reject::DataLength);
                 continue;
             }
 
-            // Each parameter's word, in the event's order: the next topic or
-            // the next word of the data.
-            let (mut topic, mut offset) = (0, 0);
-            let mut encoded = true;
-            for (param, slot) in event.params.iter().zip(&mut self.slots) {
-                let word = if param.indexed {
-                    topic += 1;
-                    words[topic - 1]
-                } else {
-                    offset += WORD_BYTES;
-                    payload
-                        .slice(offset - WORD_BYTES, WORD_BYTES)
-                        .and_then(|word| word.bytes::<WORD_BYTES>())
-                };
-                let word = word.expect("the topics and the data were measured");
-                match param.ty.decode(&word, &mut slot.text) {
-                    Some(Value::Long(value)) => slot.long = value,
-                    Some(Value::Text(value)) => slot.chars = value.len(),
-                    None => {
-                        encoded = false;
-                        break;
-                    }
-                }
-            }
-            if !encoded {
+            if self.params.decode(event, &words, payload).is_none() {
                 self.reject(Reject::Encoding);
                 continue;
             }
@@ -724,15 +709,7 @@ impl Rules {
             self.block_index.append_value(index);
             self.ordinal.append_value(ord);
             self.contract_address.append_value(contract);
-            for (cells, slot) in self.params.iter_mut().zip(&self.slots) {
-                match cells {
-                    Cells::Long(cells) => cells.append_value(slot.long),
-                    Cells::Text(cells) => cells.append_value(
-                        std::str::from_utf8(&slot.text[..slot.chars])
-                            .expect("a word's text is ASCII"),
-                    ),
-                }
-            }
+            self.params.append();
             self.tx_from.append_value(transaction.from);
             self.tx_to.append_value(transaction.to);
             self.counters.rows += 1;
@@ -760,11 +737,7 @@ impl Rules {
             ("ordinal", Arc::new(self.ordinal.finish())),
             ("contract_address", Arc::new(self.contract_address.finish())),
         ];
-        for (param, cells) in self.event.params.iter().zip(&mut self.params) {
-            let array: ArrayRef = match cells {
-                Cells::Long(cells) => Arc::new(cells.finish()),
-                Cells::Text(cells) => Arc::new(cells.finish()),
-            };
+        for (param, array) in self.event.params.iter().zip(self.params.finish()) {
             columns.push((param.column, array));
         }
         columns.push(("tx_from", Arc::new(self.tx_from.finish())));

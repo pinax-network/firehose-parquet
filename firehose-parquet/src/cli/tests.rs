@@ -2620,7 +2620,7 @@ fn derive_protocols_is_a_job_with_the_options_of_derive_core() {
         .unwrap_or_default();
     assert_eq!(
         about,
-        "The EVM protocols tables, one per event of a DEX protocol (Uniswap V1 to V4), from an \
+        "The EVM protocols tables, one per DEX event, from an \
          EVM lake"
     );
 

@@ -29,6 +29,7 @@ fn word(fill: u8, tail: &[u8]) -> [u8; WORD_BYTES] {
 fn decoded(ty: AbiType, word: &[u8; WORD_BYTES]) -> Option<(Option<i64>, Option<String>)> {
     let mut buf = [0u8; TEXT_CHARS];
     ty.decode(word, &mut buf).map(|value| match value {
+        Value::Boolean(value) => (Some(i64::from(value)), None),
         Value::Long(value) => (Some(value), None),
         Value::Text(value) => (None, Some(value.to_owned())),
     })

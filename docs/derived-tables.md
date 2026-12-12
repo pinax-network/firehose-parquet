@@ -75,36 +75,54 @@ root of its own: never the lake's, and not the core tier's. The
 [EVM protocols schema reference](schemas/evm-protocols.md) lists its tables,
 generated from their specifications as the core tier's is.
 
-Each table is one event of a DEX contract, decoded from the lake's `logs`
-into typed columns: one table per event, named
-`<protocol>_<contract>_evt_<event>` (`uniswap_v3_pool_evt_swap`). The first
-25 are the events of Uniswap V1 to V4 that swap, add or remove liquidity,
-collect fees, create a pool or a pair, or set the protocol's fee (V3
-`SetFeeProtocol`, V4 `ProtocolFeeUpdated`: the protocol's part of what a
-swap pays, which no swap event states: V3's `Swap` has no fee, and V4's
-`fee` is the whole fee, that part included). A protocol's other
-administration, such as ownership, has no table. Nothing is added to an event: no token metadata, no prices, no pool
-state carried from one row to another.
+Each table holds the typed parameters of one event signature from the lake's
+`logs`. Names follow `<protocol>_<contract>_evt_<event>`, for example
+`uniswap_v3_pool_evt_swap`. The 80 tables cover the EVM events in
+[substreams-evm-dex](https://github.com/pinax-network/substreams-evm-dex/tree/d8c3634/dex)
+at `d8c3634`, using the ABIs in `substreams-abis` v2.0.0 and the exclusions
+in [#762](https://github.com/pinax-network/firehose-parquet/issues/762).
 
-- A row is a log whose `topic0` is the hash of the event's signature, with
-  exactly one more topic for each indexed parameter, a 20-byte `address`,
-  topics of 32 bytes, `data` of exactly 32 bytes for each parameter that is
-  not indexed, and every one of those words the ABI encoding of its
-  parameter's type, in a transaction whose `status` is `SUCCEEDED`. A word
-  that is not (an `address` under a byte that is not zero, a `uint24` with a
-  bit above its 24) is rejected, never cut to a value.
-- The emitter is no condition: a table holds its event from every contract
-  that emits it, forks included (`contract_address` says which). No two
-  tables share a signature.
+| Protocol | Tables | Coverage |
+|---|---:|---|
+| Uniswap V1 to V4 | 25 | Factory, Exchange, Pair, Pool and PoolManager events, including V3 `SetFeeProtocol` and V4 `ProtocolFeeUpdated` |
+| Aerodrome | 6 | Pool swaps, reserves, burns, fees, claims and factory pool creation |
+| Balancer V3 | 5 | Vault swaps, liquidity changes, pool initialization and registration |
+| Bancor | 15 | Conversions, liquidity changes, activation, `TokenRateUpdate`, registry and factory events |
+| CoW Protocol | 5 | GPv2 settlement, trades, interactions, invalidations and pre-signatures |
+| Curve | 16 | StableSwap and CryptoSwap pools and factories, including `ClaimAdminFee` |
+| DODO V2 | 1 | RouteProxy order history |
+| Kyber Elastic | 1 | Reinvestment token burns |
+| Trader Joe | 5 | Liquidity Book swaps, bin deposits and withdrawals, composition fees and pair creation |
+| WOOFi | 1 | WooPP V2 swaps |
+
+- A row requires a successful transaction, the signature hash as `topic0`,
+  one more 32-byte topic per indexed parameter and a 20-byte emitter.
+  The ABI decoder checks widths, sign extension, boolean values and byte
+  padding. Offsets must point to contiguous tails in declaration order.
+  Invalid lengths, overlapping tails and trailing data reject the log.
+- Matching includes forks. Use `contract_address` to identify the emitter.
+  Aerodrome's `Mint` goes to `uniswap_v2_pair_evt_mint`. Kyber Elastic's
+  `Swap`, `Mint`, `Burn`, `Flash`, `Initialize` and `PoolCreated` share the
+  corresponding Uniswap V3 tables. An event alone does not prove that a
+  protocol deployed on a network.
+- The tables omit Tron-only events and the admin list in #762. They include
+  the Uniswap fee settings because no swap states the protocol's share.
+  V4's `Swap.fee` is the whole fee. Rows carry no pool state, token metadata
+  or prices. Curve array lengths are part of the ABI, so a `uint256[3]`
+  signature only captures the three-coin variant.
 - The columns are the log's identity (`block_num`, `block_id`, `timestamp`,
   `tx_hash`, `tx_index`, `log_index`, `block_index`, `ordinal`),
   `contract_address`, the event's parameters in the ABI's order under their
   names in snake_case (`sqrtPriceX96` is `sqrt_price_x96`), then `tx_from`
   and `tx_to`. The key is `(block_num, block_index)`, as `erc20_transfers`'.
-- An `address` or a `bytes32` is a `string` of `0x` and lowercase hex. A
+- An `address`, `bytes4`, `bytes32` or `bytes` is a `string` of `0x` and lowercase hex. A
   `uint8` to `uint56` or an `int8` to `int64` is a `long`. A wider integer is
   a `string` holding the exact decimal number, with `-` before a negative
-  one: a `long` cannot hold every `uint64`.
+  one. A `long` cannot hold every `uint64`.
+- A `bool` is a Delta `boolean`. Fixed and variable arrays retain typed,
+  non-null elements in ABI order. Balancer's `PoolRegistered` uses an array
+  of token configuration structs and three named structs for the roles,
+  hooks and liquidity settings. Trader Joe's packed amounts stay in hex.
 - The failures of a date are the core tier's: a candidate without its
   transaction, a value a rule reads that is not `0x` hex, a NULL in a column
   the lake declares NOT NULL.
@@ -130,21 +148,18 @@ the exit statuses are those of the rest of this page. What differs:
   output root for both jobs. Give each its own all the same: a bucket, its
   policy and its maintenance job are then those of one set of tables.
 - **The lines.** The `start` line has `"mode":"protocols"`, a `run_id` that
-  starts with `protocols-`, and the job's 25 tables. Each table has the
+  starts with `protocols-`, and the job's 80 tables. Each table has the
   property `fireparq.derive.tier` = `protocols` (`core` on a core table).
 - **The source.** It reads `blocks`, `transactions` and `logs`, never
   `calls`.
 - **Bloom filters** are on `tx_hash`, `contract_address` and every `address`
   and `bytes32` parameter of the table's event (a pool's `id`, a `sender`, a
   `token0`); not on `tx_from` and `tx_to`.
-- **One read of a date for all the tables.** The tier's tables all read
-  `logs` and `transactions`, and they move together: created by one run,
-  their heads, low dates and backfill are at the same blocks. So each step is
-  one read of the date's `logs`, keeping the logs whose `topic0` is any
-  table's, and one of its `transactions`; each table's rules then take their
-  own event from every batch, and each table commits to its own log, in the
-  tables' order ([What a run does](#what-a-run-does)). 25 tables read a date
-  as often as one would.
+- **One read per matching block range.** Tables that need the same blocks
+  share the reads of `logs` and `transactions`. A per-batch index of
+  `topic0` values sends each event decoder its candidate rows in source
+  order. Each table commits independently in the
+  [order of the run](#what-a-run-does).
   - A table that is somewhere else (a release added it, `--tables` derived it
     alone, a step of it failed) is read for by itself until its next step
     reads what the others' does.
@@ -155,19 +170,18 @@ the exit statuses are those of the rest of this page. What differs:
   - Each table's `date` line counts the read it shares in its `seconds`, so
     the `seconds` of the tables of one step do not add up to the time the
     step took.
-- **Nothing is measured on a production lake yet.** The times, sizes and
-  memory under [Measured on Ethereum, Base and
-  BSC](#measured-on-ethereum-base-and-bsc) are the core job's. A shared read
-  holds a writer open for each of its tables, and a backfill batch
-  `--concurrency` such reads at once. The time budget is one for all the
-  tables and is asked before each date. Run it by hand first (`--max-dates 0`
-  follows only the newest blocks, `--tables` takes a few tables) and size
-  `--max-seconds`, the schedule and the memory from that, before a CronJob
-  runs it. The example CronJob is the core job's.
-- **Before the first run on S3**, the output's policy has to allow every
-  table of the tier, not only the ones expected to have rows: the first run
-  creates all 25. `LAKE_TABLES` of the root's maintenance job lists them too
-  ([Maintenance on a derived root](#maintenance-on-a-derived-root)).
+- **Adding events to an existing root.** Keep the existing protocols
+  bucket and namespace. Expand the bucket and gateway policies first and
+  include the new tables in `DERIVE_TABLES` if set, in the maintenance
+  jobs' `LAKE_TABLES`, and in the catalog sync. The job creates all 80
+  logs even on networks where only a few tables have rows. Configure
+  the sync to register each table only after its first data file.
+  New tables begin on the open day and backfill newest first. Existing
+  tables keep their decoder versions and progress.
+- **Sizing.** A shared scan can hold one writer for each active table per
+  date in flight. Measure memory and time with the expanded set at
+  `--concurrency 1` before increasing it. The [measurements
+  below](#measured-on-ethereum-base-and-bsc) are for the core job.
 
 ## Coverage and limits
 
@@ -768,7 +782,7 @@ Which user:
 | Root | Requests |
 |---|---|
 | source (`blocks`, `transactions`, `logs`, `calls`; the protocols job reads no `calls`) | `LIST prefix=<T>/_delta_log/`, `GET <T>/_delta_log/_last_checkpoint`, `GET` of log entries and checkpoint parts, ranged `GET` of data files. Nothing else: no `PUT`, `POST` or `DELETE` ever goes to the source |
-| output (`erc20_transfers`, `native_transfers`; the protocols job's 25 tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
+| output (`erc20_transfers`, `native_transfers`; the protocols job's 80 tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
 
 A missing `_last_checkpoint` must answer 404, not 403, and a second
 conditional `PUT` of one version 412: qualify both against the target store
@@ -967,9 +981,9 @@ no `date` column: it is in the log and the directory, as in the lake.
   signature; `tables::event::tests` holds the rules every event's table
   shares, and `tables::abi::tests` each ABI type's values against
   `num-bigint`. `run::tests` runs the protocols job on a lake whose logs
-  hold five of its events: every table created, the twenty others empty,
+  hold five of its events: every table created, the others empty,
   what the source gains appended to all of them, the two jobs on one
-  lake, each date of `logs` asked for as often by 25 tables as by one, rows
+  lake, each date of `logs` asked for as often by 80 tables as by one, rows
   that fail one table's step and no other's, and a table that is ahead of
   the others. `scan::tests` holds the shared read itself against each
   table's own read.
@@ -982,7 +996,10 @@ no `date` column: it is in the log and the directory, as in the lake.
     step, a refill's included, finished by the next run, and `derive
     protocols` on a lake with two of its events (the other tables empty,
     each job refusing the other's tables, and a run killed inside a step
-    its tables share, finished by the next run);
+    its tables share, finished by the next run). A two-day lake with all 80
+    events exercises the upgrade from the original 25. Only the 55 new
+    tables backfill. The test reads every table through delta-rs and checks
+    row counts and nested values in DuckDB.
   - `derive_source_columns.rs`: the columns `build` writes are the ones derive
     reads, in the types its reads require;
   - `derive_equivalence.rs`: lakes written by the real `build` from protobuf

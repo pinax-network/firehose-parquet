@@ -1,15 +1,14 @@
-//! The types of an event's parameters that are one ABI word, and the value
-//! a derived column holds for each.
-//!
-//! A parameter of one of these types is 32 bytes wherever it is: a topic
-//! when the event declares it `indexed`, a word at a fixed offset of the
-//! log's data when it does not. So an event whose parameters are all of
-//! these types is decoded without an ABI library: by position.
+//! The ABI types the protocol events use. Scalar types occupy one word in
+//! the event data or an indexed topic. The event decoder handles the layout
+//! of arrays, tuples and dynamic bytes, using the same scalar checks inside.
 //!
 //! | Solidity type | Column | Value |
 //! |---|---|---|
 //! | `address` | `string` | the last 20 bytes, as `0x` and lowercase hex |
 //! | `bytes32` | `string` | the word, as `0x` and lowercase hex |
+//! | `bytes4`, `bytes` | `string` | the bytes without padding, as `0x` and lowercase hex |
+//! | `bool` | `boolean` | false for 0 and true for 1 |
+//! | arrays, tuples | `array`, `struct` | typed elements and named fields in ABI order |
 //! | `uint8` to `uint56` | `long` | the number |
 //! | `uint64` to `uint256` | `string` | the number in decimal, no leading zeros |
 //! | `int8` to `int64` | `long` | the number |
@@ -43,13 +42,26 @@ const LONG_INT_BITS: u16 = 64;
 /// of 2^255, which is longer than `0x` and the 64 digits of a `bytes32`.
 pub const TEXT_CHARS: usize = 1 + DIGITS;
 
-/// A Solidity type whose ABI encoding is one word.
+/// Tuple fields in ABI order, with their Delta column names.
+pub type Fields = &'static [(&'static str, AbiType)];
+
+/// A Solidity type used by the event registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AbiType {
     /// `address`.
     Address,
     /// `bytes32`.
     Bytes32,
+    /// Four bytes, padded on the right.
+    Bytes4,
+    Bool,
+    /// A length followed by right-padded bytes in the tail.
+    Bytes,
+    /// Arrays and tuples have static members. Only top-level event
+    /// parameters may need an offset in the events we support.
+    Array(&'static AbiType),
+    FixedArray(&'static AbiType, usize),
+    Tuple(Fields),
     /// `uint<bits>`: `bits` is a multiple of 8 from 8 to 256.
     Uint(u16),
     /// `int<bits>`, in two's complement: `bits` is a multiple of 8 from 8 to
@@ -60,6 +72,7 @@ pub enum AbiType {
 /// What a word holds, as its column's type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Value<'a> {
+    Boolean(bool),
     /// A `long` column's value.
     Long(i64),
     /// A `string` column's value.
@@ -73,6 +86,19 @@ impl AbiType {
         match self {
             AbiType::Address => "address".to_owned(),
             AbiType::Bytes32 => "bytes32".to_owned(),
+            AbiType::Bytes4 => "bytes4".to_owned(),
+            AbiType::Bool => "bool".to_owned(),
+            AbiType::Bytes => "bytes".to_owned(),
+            AbiType::Array(item) => format!("{}[]", item.name()),
+            AbiType::FixedArray(item, n) => format!("{}[{n}]", item.name()),
+            AbiType::Tuple(fields) => format!(
+                "({})",
+                fields
+                    .iter()
+                    .map(|(_, ty)| ty.name())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
             AbiType::Uint(bits) => format!("uint{bits}"),
             AbiType::Int(bits) => format!("int{bits}"),
         }
@@ -80,18 +106,54 @@ impl AbiType {
 
     /// Whether Solidity has the type: an integer's width is a multiple of 8
     /// from 8 to 256.
-    pub const fn exists(self) -> bool {
+    pub fn exists(self) -> bool {
         match self {
-            AbiType::Address | AbiType::Bytes32 => true,
-            AbiType::Uint(bits) | AbiType::Int(bits) => {
-                bits >= 8 && bits <= 256 && bits.is_multiple_of(8)
+            AbiType::Address
+            | AbiType::Bytes32
+            | AbiType::Bytes4
+            | AbiType::Bool
+            | AbiType::Bytes => true,
+            AbiType::Array(item) => item.exists() && !item.dynamic(),
+            AbiType::FixedArray(item, n) => n > 0 && item.exists() && !item.dynamic(),
+            AbiType::Tuple(fields) => {
+                !fields.is_empty() && fields.iter().all(|(_, ty)| ty.exists() && !ty.dynamic())
             }
+            AbiType::Uint(bits) | AbiType::Int(bits) => {
+                (8..=256).contains(&bits) && bits.is_multiple_of(8)
+            }
+        }
+    }
+
+    /// Whether the head holds an offset to a length and payload.
+    pub fn dynamic(self) -> bool {
+        matches!(self, Self::Bytes | Self::Array(_))
+    }
+
+    /// Solidity hashes indexed arrays, tuples and dynamic bytes. Only a
+    /// scalar can be decoded from a topic.
+    pub fn scalar(self) -> bool {
+        !matches!(
+            self,
+            Self::Bytes | Self::Array(_) | Self::FixedArray(..) | Self::Tuple(_)
+        )
+    }
+
+    /// The number of bytes occupied inline, including the offset word of
+    /// a dynamic parameter. Dimensions here are registry constants.
+    pub fn head_bytes(self) -> usize {
+        match self {
+            Self::FixedArray(item, n) => n * item.head_bytes(),
+            Self::Tuple(fields) => fields.iter().map(|(_, ty)| ty.head_bytes()).sum(),
+            _ => WORD_BYTES,
         }
     }
 
     /// The type of the column a parameter of this type becomes.
     pub const fn column(self) -> ColumnType {
         match self {
+            AbiType::Bool => ColumnType::Boolean,
+            AbiType::Array(item) | AbiType::FixedArray(item, _) => ColumnType::Array(item),
+            AbiType::Tuple(fields) => ColumnType::Struct(fields),
             AbiType::Uint(bits) if bits <= LONG_UINT_BITS => ColumnType::Long,
             AbiType::Int(bits) if bits <= LONG_INT_BITS => ColumnType::Long,
             _ => ColumnType::String,
@@ -102,23 +164,40 @@ impl AbiType {
     /// for bytes, the Solidity type for a number.
     pub fn form(self) -> String {
         match self {
-            AbiType::Address | AbiType::Bytes32 => "hex".to_owned(),
+            AbiType::Address | AbiType::Bytes32 | AbiType::Bytes4 | AbiType::Bytes => {
+                "hex".to_owned()
+            }
+            AbiType::Bool | AbiType::Tuple(_) => String::new(),
+            AbiType::Array(item) | AbiType::FixedArray(item, _) => item.form(),
             AbiType::Uint(_) | AbiType::Int(_) => self.name(),
         }
     }
 
     /// The bytes of a word above the type's own, which its encoding fixes;
     /// none for a type that fills the word.
-    const fn padding(self) -> usize {
+    fn padding(self) -> usize {
         match self {
             AbiType::Address => WORD_BYTES - ADDRESS_BYTES,
-            AbiType::Bytes32 => 0,
+            AbiType::Bytes32 | AbiType::Bytes4 => 0,
+            AbiType::Bool => WORD_BYTES - 1,
+            AbiType::Bytes | AbiType::Array(_) | AbiType::FixedArray(..) | AbiType::Tuple(_) => {
+                unreachable!("only a scalar has word padding")
+            }
             AbiType::Uint(bits) | AbiType::Int(bits) => WORD_BYTES - (bits / 8) as usize,
         }
     }
 
     /// Whether `word` is the encoding of a value of the type.
     pub fn encodes(self, word: &[u8; WORD_BYTES]) -> bool {
+        if !self.scalar() {
+            return false;
+        }
+        if self == Self::Bytes4 {
+            return word[4..].iter().all(|&byte| byte == 0);
+        }
+        if self == Self::Bool && word[WORD_BYTES - 1] > 1 {
+            return false;
+        }
         let (padding, value) = word.split_at(self.padding());
         let fill = match self {
             // Sign-extended: the padding repeats the value's sign bit.
@@ -141,6 +220,11 @@ impl AbiType {
         let (_, low) = word.split_at(WORD_BYTES - 8);
         let low: [u8; 8] = low.try_into().expect("the last 8 bytes of a word");
         Some(match (self, self.column()) {
+            (Self::Bytes4, _) => Value::Text(hex(&word[..4], buf)),
+            (Self::Bool, _) => Value::Boolean(word[WORD_BYTES - 1] == 1),
+            (Self::Bytes | Self::Array(_) | Self::FixedArray(..) | Self::Tuple(_), _) => {
+                return None
+            }
             // The bytes above the last eight are zeros or the sign.
             (AbiType::Uint(_), ColumnType::Long) => {
                 Value::Long(i64::try_from(u64::from_be_bytes(low)).ok()?)

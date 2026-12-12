@@ -191,10 +191,11 @@ its own.
    where the reference should list it. The table is
    `<protocol>_<contract>_evt_<event>` and a parameter's column is its name,
    both in snake_case.
-2. A parameter is one ABI word of a type `AbiType` has (`address`,
-   `bytes32`, `uint<N>`, `int<N>`). An event with a parameter of another
-   type (a `bool`, an array, `bytes`, `string`) needs that type first: it is
-   not left out of its table.
+2. Indexed parameters must be scalars (`address`, `bytes4`, `bytes32`,
+   `bool`, `uint<N>`, `int<N>`). The data can also hold `bytes`, fixed or
+   dynamic arrays of static elements and tuples of static fields. A new
+   layout needs support in `tables/abi.rs` and `tables/event/parameters.rs`
+   before an event can use it.
 3. `tables::protocols::tests` asks for the event's declaration in
    `DECLARED`, spelled a second time from the contract's ABI, and compares
    `topic0` with the keccak256 of the signature the parameters spell: a

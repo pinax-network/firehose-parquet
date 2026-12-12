@@ -414,6 +414,9 @@ pub fn cell(batch: &RecordBatch, column: &str, row: usize) -> String {
             .to_string(),
         ArrowType::Utf8 => array.as_string::<i32>().value(row).to_owned(),
         ArrowType::Boolean => array.as_boolean().value(row).to_string(),
+        ArrowType::List(_) | ArrowType::Struct(_) => {
+            deltalake_core::arrow::util::display::array_value_to_string(array, row).unwrap()
+        }
         other => panic!("{column}: no text for {other}"),
     }
 }
@@ -523,7 +526,12 @@ pub fn split(batch: &RecordBatch, rows: usize) -> Vec<RecordBatch> {
 /// The bytes of a word that a value of `ty` takes: the rest is padding.
 fn value_bytes(ty: AbiType) -> usize {
     match ty {
+        AbiType::Bool => 1,
+        AbiType::Bytes4 => 4,
         AbiType::Address => 20,
+        AbiType::Bytes | AbiType::FixedArray(..) | AbiType::Array(_) | AbiType::Tuple(_) => {
+            unreachable!("not a word")
+        }
         AbiType::Bytes32 => 32,
         AbiType::Uint(bits) | AbiType::Int(bits) => usize::from(bits / 8),
     }
@@ -534,6 +542,11 @@ fn value_bytes(ty: AbiType) -> usize {
 /// above a signed one. So `0xff` is the largest unsigned integer and -1,
 /// `0x80` a negative integer, `0x7f` a positive one, and `0x00` zero.
 pub fn abi_word(ty: AbiType, seed: u8) -> String {
+    match ty {
+        AbiType::Bool => return word(u128::from(seed & 1)),
+        AbiType::Bytes4 => return format!("{}{}", bytes(seed, 4), "00".repeat(28)),
+        _ => {}
+    }
     let bytes = value_bytes(ty);
     let negative = matches!(ty, AbiType::Int(_)) && seed & 0x80 != 0;
     let fill = if negative { "ff" } else { "00" };
@@ -544,23 +557,69 @@ pub fn abi_word(ty: AbiType, seed: u8) -> String {
     )
 }
 
-/// A log of `event` with these words as its parameters, in the event's
+/// Test values in ABI form, without an outer offset. Vary the length of
+/// dynamic values, including empty arrays and bytes spanning several words.
+fn encoded(ty: AbiType, seed: u8) -> String {
+    let mut out = "0x".to_owned();
+    let mut add = |item, i: usize| out.push_str(&encoded(item, seed.wrapping_add(i as u8))[2..]);
+    match ty {
+        AbiType::Bytes => {
+            let n = usize::from(seed % 65);
+            format!(
+                "{}{}{}",
+                word(n as u128),
+                &bytes(seed, n)[2..],
+                "00".repeat((32 - n % 32) % 32)
+            )
+        }
+        AbiType::Tuple(fields) => {
+            for (i, (_, field)) in fields.iter().enumerate() {
+                add(*field, i);
+            }
+            out
+        }
+        AbiType::Array(item) | AbiType::FixedArray(item, _) => {
+            let n = if let AbiType::FixedArray(_, n) = ty {
+                n
+            } else {
+                usize::from(seed % 4)
+            };
+            for i in 0..n {
+                add(*item, i);
+            }
+            if ty.dynamic() {
+                format!("{}{}", word(n as u128), &out[2..])
+            } else {
+                out
+            }
+        }
+        _ => abi_word(ty, seed),
+    }
+}
+
+/// A log of `event` with these values as its parameters, in the event's
 /// order: the indexed ones as topics, the others as data (NULL when there
 /// are none, as the raw lake has empty data). Emitted by contract `0xcc..cc`
 /// as log `index` of transaction 0 of block 100.
 pub fn event_log_of(event: &Event, index: i64, words: &[String]) -> Log {
-    assert_eq!(words.len(), event.params.len(), "a word per parameter");
+    assert_eq!(words.len(), event.params.len(), "a value per parameter");
     let mut topics = [Some(event.topic0.to_owned()), None, None, None];
     let mut data = String::new();
+    let mut tail = String::new();
     let mut topic = 0;
     for (param, word) in event.params.iter().zip(words) {
         if param.indexed {
             topic += 1;
             topics[topic] = Some(word.clone());
+        } else if param.ty.dynamic() {
+            let offset = event.head_bytes() + tail.len() / 2;
+            data.push_str(&format!("{offset:064x}"));
+            tail.push_str(&word[2..]);
         } else {
             data.push_str(word.strip_prefix("0x").expect("a word is 0x hex"));
         }
     }
+    data.push_str(&tail);
     Log {
         block_num: 100,
         block_id: block_id(100),
@@ -576,15 +635,14 @@ pub fn event_log_of(event: &Event, index: i64, words: &[String]) -> Log {
     }
 }
 
-/// The words of a well-formed log of `event`: parameter `n` holds the value
-/// of [`abi_word`] for `seed + n * step`, so with a step no two parameters
-/// of one type hold the same value.
+/// The ABI-encoded values of a well-formed log of `event`, one per parameter.
+/// Parameter `n` uses `seed + n * step`. [`event_log_of`] adds the offsets.
 pub fn event_words(event: &Event, seed: u8, step: u8) -> Vec<String> {
     event
         .params
         .iter()
         .enumerate()
-        .map(|(at, param)| abi_word(param.ty, seed.wrapping_add((at as u8).wrapping_mul(step))))
+        .map(|(at, param)| encoded(param.ty, seed.wrapping_add((at as u8).wrapping_mul(step))))
         .collect()
 }
 
@@ -652,6 +710,9 @@ pub fn mixed_event_logs(event: &Event) -> Vec<Log> {
     // byte of the padding wrong, then the last. A signed integer is given a
     // negative value, whose padding is `0xff`.
     for (at, param) in event.params.iter().enumerate() {
+        if !param.ty.scalar() {
+            continue;
+        }
         let padding = 32 - value_bytes(param.ty);
         if padding == 0 {
             continue;
@@ -660,7 +721,8 @@ pub fn mixed_event_logs(event: &Event) -> Vec<Log> {
             AbiType::Int(_) => (0x80, 0x00),
             _ => (0x11, 0x01),
         };
-        for byte in [0, padding - 1] {
+        let first = if param.ty == AbiType::Bytes4 { 4 } else { 0 };
+        for byte in [first, first + padding - 1] {
             let mut words = event_words(event, 0x11, 0x11);
             words[at] = with_byte(&abi_word(param.ty, seed), byte, wrong);
             rows.push(event_log_of(event, 0, &words));

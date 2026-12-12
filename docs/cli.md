@@ -364,8 +364,8 @@ Derives tables from the Delta tables of a lake that `build` wrote, never from
 Firehose, into a root of their own, never the lake's. It has two jobs, each
 with a root of its own: `core` derives the EVM core tables `erc20_transfers`
 and `native_transfers` from an EVM lake, and `protocols` the EVM protocols
-tables, one per event of a DEX protocol (`uniswap_v3_pool_evt_swap`; the 25
-of Uniswap V1 to V4). Both work the newest blocks first, then history, newest
+tables, one per [DEX event signature](schemas/evm-protocols.md) across 13
+protocol packages. Both work the newest blocks first, then history, newest
 date first, a bounded amount per run. A job is run on a schedule beside
 `build`; a run takes no lock, and the next run goes on from the tables' own
 logs.

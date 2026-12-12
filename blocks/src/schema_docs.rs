@@ -2220,7 +2220,7 @@ fn check_derived_sources(reference: &DerivedReference) -> Result<()> {
                     spec.name,
                     source.name,
                     read.name,
-                    typed(read.ty.delta_name(), read.nullable),
+                    typed(&read.ty.delta_name(), read.nullable),
                     typed(&delta_type, nullable)
                 );
             }
@@ -2861,6 +2861,12 @@ fn render_derived(reference: &DerivedReference) -> String {
              no leading zeros, `-` before a negative number."
         );
     }
+    if reference.tier == Tier::Protocols {
+        out.push_str(
+            "- An array's type annotation applies to each element. Arrays and structs preserve ABI order and have no null elements or fields. In Balancer V3's structs, address fields use hex and `token_type` is a `uint8`.\n\
+             - Each signature has one table across all emitters. Aerodrome's `Mint` shares Uniswap V2's table. Kyber Elastic's `Swap`, `Mint`, `Burn`, `Flash`, `Initialize` and `PoolCreated` share Uniswap V3's tables.\n"
+        );
+    }
     // Which canonical columns the tables have, when they all have the same.
     let canonical = |spec: &TableSpec| -> Vec<&'static str> {
         CANONICAL_COLUMNS
@@ -3093,12 +3099,12 @@ mod tests {
         let mut derived_types = BTreeSet::new();
         for spec in derived.iter().flat_map(|reference| &reference.tables) {
             for column in spec.columns.iter().chain([&PARTITION]) {
-                derived_types.insert(column.ty.delta_name().to_string());
+                leaves(&file_type(column.ty), &mut derived_types);
             }
         }
         assert_eq!(
             derived_types.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["date", "long", "string", "timestamp"]
+            ["boolean", "date", "long", "string", "timestamp"]
         );
         types.extend(derived_types);
         for name in types {
@@ -3410,6 +3416,17 @@ mod tests {
             ColumnType::Boolean => DataType::Boolean,
             ColumnType::Timestamp => firehose_parquet::traits::timestamp_micros_utc_type(),
             ColumnType::Date => DataType::Date32,
+            ColumnType::Array(item) => DataType::List(std::sync::Arc::new(Field::new(
+                "element",
+                file_type(item.column()),
+                false,
+            ))),
+            ColumnType::Struct(fields) => DataType::Struct(
+                fields
+                    .iter()
+                    .map(|(name, ty)| Field::new(*name, file_type(ty.column()), false))
+                    .collect(),
+            ),
         }
     }
 
@@ -3808,7 +3825,7 @@ mod tests {
         assert!(derived < row && row < conventions);
         let protocols = at(
             "| EVM protocols | `fireparq derive protocols` | a lake of `--block-type evm` \
-             ([evm.md](evm.md)) | 25 | [evm-protocols.md](evm-protocols.md) |\n",
+             ([evm.md](evm.md)) | 80 | [evm-protocols.md](evm-protocols.md) |\n",
         );
         assert!(row < protocols && protocols < conventions);
         assert!(!index[chains..derived].contains("evm-protocols"));
@@ -3857,6 +3874,37 @@ mod tests {
     #[tokio::test]
     async fn a_table_created_by_derive_has_exactly_the_documented_columns() {
         use fireparq_derive::table::{Output, SourceIdentity};
+
+        // Read the actual Delta JSON, including nested types. All elements
+        // and fields in the event schema are required.
+        fn type_name(ty: &serde_json::Value) -> String {
+            if let Some(primitive) = ty.as_str() {
+                return primitive.to_owned();
+            }
+            match ty["type"].as_str().unwrap() {
+                "array" => {
+                    assert_eq!(ty["containsNull"], false);
+                    format!("array<{}>", type_name(&ty["elementType"]))
+                }
+                "struct" => {
+                    let fields = ty["fields"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|field| {
+                            assert_eq!(field["nullable"], false);
+                            format!(
+                                "{}: {}",
+                                field["name"].as_str().unwrap(),
+                                type_name(&field["type"])
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    format!("struct<{}>", fields.join(", "))
+                }
+                _ => panic!("unknown derived type {ty}"),
+            }
+        }
 
         let docs = render_all().expect("render the schema reference");
         let reference = |file: &str| -> &String {
@@ -3926,7 +3974,7 @@ mod tests {
                 .map(|field| {
                     (
                         field["name"].as_str().expect("a name").to_owned(),
-                        field["type"].as_str().expect("a primitive type").to_owned(),
+                        type_name(&field["type"]),
                         field["nullable"].as_bool().expect("nullability"),
                     )
                 })

@@ -48,14 +48,14 @@
 //! Tables that read the same blocks of the same source tables share one
 //! read ([`derive_all`]): the driver is read once with the conditions of
 //! all of them (a row is read when it is a candidate of at least one),
-//! the transactions once, and every batch goes through each table's rules,
-//! which apply the table's own conditions again and so take only their own
-//! candidates. What the read finds wrong (a file gone, a column, the order)
+//! the transactions once. Event tables share an index of matching row
+//! numbers in each batch. Each table's rules still check their conditions.
+//! What the read finds wrong (a file gone, a column, the order)
 //! is wrong for every table of it; what a table's rules or its sink refuse
 //! fails that table alone, and the others are read to the end.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 
@@ -82,8 +82,8 @@ use crate::source::{
     Pinned, Position, Problem, Source, SourceError, SourceFile, Unsupported, BLOCKS, BLOCK_NUM,
 };
 use crate::tables::{
-    ColumnType, Counters, DecodeError, Decoder, Predicate, RowRef, SourceTable, TableSpec,
-    Transactions, Tx,
+    ColumnType, Counters, DecodeError, Decoder, Derivation, Predicate, RowRef, SourceTable,
+    TableSpec, Transactions, Tx,
 };
 
 /// Rows per batch read, and the derived rows buffered before they are handed
@@ -1051,6 +1051,7 @@ async fn read<S: Sink>(
         .require_extended_in(step.date, step.after, step.through, batch_rows)
         .await?;
     let mut decoders: Vec<Decoder> = specs.iter().map(Decoder::new).collect();
+    let mut events = EventRows::new(specs);
     let mut blocks = Vec::new();
     while failed.iter().any(Option::is_none) {
         let Some(batch) = driver.next().await? else {
@@ -1058,13 +1059,18 @@ async fn read<S: Sink>(
         };
         distinct_blocks(&batch, &mut blocks);
         lookup.advance(&blocks).await?;
+        events.index(&batch);
         for ((decoder, sink), failed) in decoders.iter_mut().zip(sinks.iter_mut()).zip(&mut *failed)
         {
             if failed.is_some() {
                 continue;
             }
             let fed = async {
-                decoder.decode(&batch, &lookup.window)?;
+                match events.rows(decoder.spec()) {
+                    Some([]) => return Ok(()),
+                    Some(rows) => decoder.decode_event_rows(&batch, &lookup.window, rows)?,
+                    None => decoder.decode(&batch, &lookup.window)?,
+                }
                 if decoder.buffered() >= batch_rows {
                     flush(decoder, sink).await?;
                 }
@@ -1082,6 +1088,59 @@ async fn read<S: Sink>(
         .iter()
         .map(|decoder| decoder.counters().clone())
         .collect())
+}
+
+/// Partition the candidate row numbers once per batch. In a shared scan of
+/// 80 event tables a matching log should cost one lookup, not 80 passes
+/// over its signature. No Arrow columns are copied or reordered.
+struct EventRows {
+    by_topic: HashMap<&'static str, Vec<usize>>,
+    indexed: bool,
+}
+
+impl EventRows {
+    fn new(specs: &[TableSpec]) -> Self {
+        let by_topic = specs
+            .iter()
+            .filter_map(|spec| match spec.derivation {
+                Derivation::Event(event) => Some((event.topic0, Vec::new())),
+                _ => None,
+            })
+            .collect();
+        Self {
+            by_topic,
+            indexed: false,
+        }
+    }
+
+    fn index(&mut self, batch: &RecordBatch) {
+        self.indexed = false;
+        if self.by_topic.len() < 2 {
+            return;
+        }
+        // Let the decoder report a missing or mistyped column as usual.
+        let Ok(topics) = text_of(batch, "topic0") else {
+            return;
+        };
+        for rows in self.by_topic.values_mut() {
+            rows.clear();
+        }
+        for (row, topic) in topics.iter().enumerate() {
+            if let Some(rows) = topic.and_then(|topic| self.by_topic.get_mut(topic)) {
+                rows.push(row);
+            }
+        }
+        self.indexed = true;
+    }
+
+    fn rows(&self, spec: &TableSpec) -> Option<&[usize]> {
+        match spec.derivation {
+            Derivation::Event(event) if self.indexed => {
+                self.by_topic.get(event.topic0).map(Vec::as_slice)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Hands the decoder's buffered rows to the sink, if there are any.

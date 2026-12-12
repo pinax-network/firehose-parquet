@@ -52,7 +52,7 @@ pub enum DeriveJob {
     )]
     Core(JobArgs),
 
-    /// The EVM protocols tables, one per event of a DEX protocol (Uniswap V1 to V4), from an EVM lake
+    /// The EVM protocols tables, one per DEX event, from an EVM lake
     #[command(
         after_long_help = SETTINGS_HELP,
         mut_arg("aws_region", |arg| arg.help(AWS_REGION_HELP))

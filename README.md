@@ -45,7 +45,7 @@ tables.
 - **Finalized output by default**; non-final streams write an append-only event history with a documented live view ([non-final streams](docs/non-final-streams.md)).
 - **Failed transactions modeled explicitly** on every chain that has them ([failed transaction filtering](docs/chains/failed-transactions.md)).
 - **Adaptive flushing**: an interval at the chain head, full-size files while catching up ([flush interval and catch-up](docs/cli.md#flush-interval-and-catch-up)).
-- **Derived tables**: `erc20_transfers` and `native_transfers`, and one table per DEX event (Uniswap V1 to V4), derived from an EVM lake's Delta tables by a scheduled job, with their progress in their own logs ([derived tables](docs/derived-tables.md)).
+- **Derived tables**: `erc20_transfers` and `native_transfers`, and 80 DEX event tables across 13 EVM protocol packages, derived from an EVM lake's Delta tables by a scheduled job, with their progress in their own logs ([derived tables](docs/derived-tables.md)).
 - **Operations**: Prometheus metrics with `/health` and `/ready` ([metrics](docs/metrics.md)), and the maintenance job with example CronJobs ([Delta maintenance](docs/delta-maintenance.md)).
 
 The [full feature list](docs/features.md) links each feature to its page.

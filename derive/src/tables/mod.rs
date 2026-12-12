@@ -53,7 +53,7 @@ use deltalake_core::arrow::buffer::BooleanBuffer;
 use deltalake_core::arrow::compute::and;
 use deltalake_core::arrow::datatypes::{DataType as ArrowType, Field, Schema, SchemaRef, TimeUnit};
 use deltalake_core::arrow::error::ArrowError;
-use deltalake_core::kernel::{DataType, StructField};
+use deltalake_core::kernel::{ArrayType, DataType, StructField, StructType};
 
 pub use decode::{Counters, DecodeError, Decoder, RowRef, Transactions, Tx};
 
@@ -65,8 +65,11 @@ pub enum ColumnType {
     Long,
     /// `string`. Byte values are `0x` and lowercase hex ([`hex`]).
     String,
-    /// `boolean`. A source column's type only: no derived column has it.
+    /// `boolean`.
     Boolean,
+    /// ABI arrays have non-null elements, and structs have non-null fields.
+    Array(&'static abi::AbiType),
+    Struct(abi::Fields),
     /// `timestamp`: microseconds, UTC.
     Timestamp,
     /// `date`: the partition column's type.
@@ -75,14 +78,8 @@ pub enum ColumnType {
 
 impl ColumnType {
     /// The type's name in the Delta protocol, as a table's schema spells it.
-    pub const fn delta_name(self) -> &'static str {
-        match self {
-            ColumnType::Long => "long",
-            ColumnType::String => "string",
-            ColumnType::Boolean => "boolean",
-            ColumnType::Timestamp => "timestamp",
-            ColumnType::Date => "date",
-        }
+    pub fn delta_name(self) -> String {
+        self.delta().to_string()
     }
 
     /// The Delta type.
@@ -91,6 +88,18 @@ impl ColumnType {
             ColumnType::Long => DataType::LONG,
             ColumnType::String => DataType::STRING,
             ColumnType::Boolean => DataType::BOOLEAN,
+            ColumnType::Array(item) => {
+                DataType::Array(Box::new(ArrayType::new(item.column().delta(), false)))
+            }
+            ColumnType::Struct(fields) => DataType::Struct(Box::new(
+                StructType::try_new(
+                    fields
+                        .iter()
+                        .map(|(name, ty)| StructField::new(*name, ty.column().delta(), false))
+                        .collect::<Vec<_>>(),
+                )
+                .expect("unique ABI field names"),
+            )),
             ColumnType::Timestamp => DataType::TIMESTAMP,
             ColumnType::Date => DataType::DATE,
         }
@@ -103,6 +112,17 @@ impl ColumnType {
             ColumnType::Long => ArrowType::Int64,
             ColumnType::String => ArrowType::Utf8,
             ColumnType::Boolean => ArrowType::Boolean,
+            ColumnType::Array(item) => ArrowType::List(Arc::new(Field::new(
+                "element",
+                item.column().arrow(),
+                false,
+            ))),
+            ColumnType::Struct(fields) => ArrowType::Struct(
+                fields
+                    .iter()
+                    .map(|(name, ty)| Field::new(*name, ty.column().arrow(), false))
+                    .collect(),
+            ),
             ColumnType::Timestamp => {
                 ArrowType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
             }
@@ -504,7 +524,7 @@ impl TableSpec {
             .iter()
             .map(|column| ColumnShape {
                 name: column.name.to_owned(),
-                ty: column.ty.delta_name().to_owned(),
+                ty: shape_type(&column.ty.delta()),
                 nullable: column.nullable,
             })
             .collect()
@@ -542,6 +562,39 @@ impl fmt::Display for ColumnShape {
     }
 }
 
+/// Delta's display omits nested nullability. A nullable array element or
+/// struct field would otherwise pass the shape check on an existing root.
+fn shape_type(ty: &DataType) -> String {
+    let nested = |ty: &DataType, nullable| {
+        let name = shape_type(ty);
+        if nullable {
+            format!("{name}?")
+        } else {
+            name
+        }
+    };
+    match ty {
+        DataType::Array(array) => format!(
+            "array<{}>",
+            nested(array.element_type(), array.contains_null())
+        ),
+        DataType::Struct(record) => {
+            let fields = record
+                .fields()
+                .map(|field| {
+                    format!(
+                        "{}: {}",
+                        field.name(),
+                        nested(field.data_type(), field.is_nullable())
+                    )
+                })
+                .collect::<Vec<_>>();
+            format!("struct<{}>", fields.join(", "))
+        }
+        _ => ty.to_string(),
+    }
+}
+
 /// The shape of a Delta schema's fields, in order: an existing table's, to
 /// compare with [`TableSpec::shape`] (its data columns) and with
 /// [`partition_shape`] (its partition column).
@@ -550,7 +603,7 @@ pub fn shape_of<'a>(fields: impl IntoIterator<Item = &'a StructField>) -> Vec<Co
         .into_iter()
         .map(|field| ColumnShape {
             name: field.name().clone(),
-            ty: field.data_type().to_string(),
+            ty: shape_type(field.data_type()),
             nullable: field.is_nullable(),
         })
         .collect()
@@ -560,7 +613,7 @@ pub fn shape_of<'a>(fields: impl IntoIterator<Item = &'a StructField>) -> Vec<Co
 pub fn partition_shape() -> ColumnShape {
     ColumnShape {
         name: PARTITION.name.to_owned(),
-        ty: PARTITION.ty.delta_name().to_owned(),
+        ty: PARTITION.ty.delta_name(),
         nullable: PARTITION.nullable,
     }
 }
