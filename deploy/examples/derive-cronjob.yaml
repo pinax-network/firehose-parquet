@@ -47,7 +47,13 @@
 # memory and time on the target lake before raising it (docs/derived-tables.md,
 # "The protocols job").
 #
-# One derive run per output root at a time (`concurrencyPolicy: Forbid`). A
+# With the expanded core image, select erc20_balances,native_balances
+# in a separate derive core job, set DERIVE_BALANCES_ENDPOINT to the
+# corresponding Extended Firehose URL and DERIVE_CONCURRENCY=1. Allow the
+# two tables in the same core bucket's policies and maintenance jobs.
+# See docs/derived-tables.md, "Core balance observations".
+#
+# One derive run per set of tables at a time (`concurrencyPolicy: Forbid`). A
 # run takes no lock: a killed run leaves nothing to release, and a second run
 # beside it only wastes work (it loses each step's commit, deletes what it
 # wrote and exits 0). The first runs start at the source's newest date and

@@ -60,9 +60,8 @@ firehose-parquet/
 │                                           #   compaction, delta-rs VACUUM, checkpoints, log cleanup)
 ├── reference/                              # `fireparq hypercore-reference`: the HyperLiquid /info reference
 │                                           #   tables (hl_*), their jobs, Delta store, OPTIMIZE and VACUUM
-├── derive/                                 # `fireparq derive`: the derived tables (erc20_transfers,
-│                                           #   native_transfers) from a lake's Delta tables, into a root
-│                                           #   of their own
+├── derive/                                 # `fireparq derive`: core transfers and balances, and DEX
+│                                           #   events, in separate roots for core and protocols
 ├── deploy/examples/                        # example Kubernetes manifests (the maintenance, reference and
 │                                           #   derive CronJobs)
 ├── docs/                                   # user guides, chain notes, design, schema reference (generated),

@@ -1090,7 +1090,7 @@ async fn maintenance_beside_build(s3: bool) {
         interleaved += log
             .optimize_versions()
             .iter()
-            .filter(|version| {
+            .filter(|&version| {
                 fireparq.first().is_some_and(|first| first < version)
                     && fireparq.last().is_some_and(|last| last > version)
             })

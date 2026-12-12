@@ -53,7 +53,8 @@ pub fn resolve_credentials(
     })
 }
 
-pub(crate) fn resolve_with(
+/// Resolve provider-scoped credentials from an injected environment.
+pub fn resolve_with(
     endpoint: &str,
     api_key_envvar: Option<&str>,
     api_token_envvar: Option<&str>,

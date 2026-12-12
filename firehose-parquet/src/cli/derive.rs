@@ -43,7 +43,7 @@ pub struct DeriveArgs {
 /// The tier of tables to derive.
 #[derive(Subcommand, Clone, Debug)]
 pub enum DeriveJob {
-    /// The EVM core tables, erc20_transfers and native_transfers, from an EVM lake
+    /// EVM transfers from the lake and optional balances from Extended blocks
     #[command(
         after_long_help = SETTINGS_HELP,
         // The shared AWS arguments say nothing of a default; this job's
@@ -115,6 +115,18 @@ pub struct JobArgs {
         help_heading = "Derived tables"
     )]
     pub tables: Option<TableList>,
+
+    /// Core only. Replay final Extended EVM blocks for the balance tables
+    /// at this Firehose gRPC URL, checking each against the source lake.
+    /// Without it the default core job derives transfers only.
+    #[arg(
+        long,
+        env = "DERIVE_BALANCES_ENDPOINT",
+        value_name = "URL",
+        hide_env_values = true,
+        help_heading = "Derived tables"
+    )]
+    pub balances_endpoint: Option<String>,
 
     /// Start no date after this many seconds; the dates in flight finish and
     /// the next run continues (0: no time limit)
@@ -283,6 +295,8 @@ Settings (a flag, or its environment variable; an empty value is unset):
   DERIVE_TABLES                   --tables: comma-separated tables (default: every table the source can feed)
   DERIVE_MAX_SECONDS              Seconds after which no date is started: the dates in flight finish and
                                   the next run continues (default 600; 0: no limit)
+  DERIVE_BALANCES_ENDPOINT        Core balance tables only. Extended Firehose URL, using provider-scoped
+                                  Pinax credentials. Without a URL the core default is transfers only
   DERIVE_MAX_DATES                Dates a table backfills, rebuilds or refills per run (default: no cap;
                                   0: none, the run only follows the source's newest blocks)
   DERIVE_CONCURRENCY              Dates of a backfill batch derived at once (default 2); heads, refills and

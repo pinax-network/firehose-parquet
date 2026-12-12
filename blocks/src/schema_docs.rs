@@ -2232,7 +2232,16 @@ fn check_derived_sources(reference: &DerivedReference) -> Result<()> {
                     spec.name, column.name, column.source
                 )
             })?;
-            written(&format!("{}.{}", spec.name, column.name), table, name)?;
+            if spec.needs_extended_stream() && table == "Extended" {
+                ensure!(
+                    name == column.name
+                        && matches!(name, "contract_address" | "address" | "amount"),
+                    "unknown Extended projection field {}",
+                    column.source
+                );
+            } else {
+                written(&format!("{}.{}", spec.name, column.name), table, name)?;
+            }
         }
     }
     Ok(())
@@ -2525,9 +2534,14 @@ fn render_derived_index(derived: &[DerivedReference], out: &mut String) {
         let _ = writeln!(
             out,
             "| {} | `{command}` | a lake of `--block-type {label}` \
-             ([{label}.md]({label}.md)) | {} | [{file}]({file}) |",
+             ([{label}.md]({label}.md)){extra} | {} | [{file}]({file}) |",
             reference.title(),
             reference.tables.len(),
+            extra = if reference.tier == Tier::Core {
+                " plus Extended Firehose blocks for balances"
+            } else {
+                ""
+            },
             command = reference.command(),
             label = reference.kind.label(),
             file = reference.file_name(),
@@ -2867,6 +2881,9 @@ fn render_derived(reference: &DerivedReference) -> String {
              - Each signature has one table across all emitters. Aerodrome's `Mint` shares Uniswap V2's table. Kyber Elastic's `Swap`, `Mint`, `Burn`, `Flash`, `Initialize` and `PoolCreated` share Uniswap V3's tables.\n"
         );
     }
+    if reference.tier == Tier::Core {
+        out.push_str("- The balance tables require `--balances-endpoint`. `Extended.*` denotes the upstream projection of the original Extended block. Its number, hash and time must match the lake. A missing observation says nothing about the balance. An observed zero is a row.\n");
+    }
     // Which canonical columns the tables have, when they all have the same.
     let canonical = |spec: &TableSpec| -> Vec<&'static str> {
         CANONICAL_COLUMNS
@@ -2920,7 +2937,11 @@ fn render_derived(reference: &DerivedReference) -> String {
             spec.decoder_version,
             key_tuple(spec.key),
             spec.columns.len() + 1,
-            code_list(&spec.sources().map(|source| source.name)),
+            if spec.needs_extended_stream() {
+                "`blocks` and Extended Firehose blocks".to_owned()
+            } else {
+                code_list(&spec.sources().map(|source| source.name).collect::<Vec<_>>())
+            },
             name = spec.name,
         );
     }
@@ -2930,14 +2951,18 @@ fn render_derived(reference: &DerivedReference) -> String {
         let _ = writeln!(out, "{}\n", spec.description);
         let _ = writeln!(out, "- Decoder version: {}.", spec.decoder_version);
         let _ = writeln!(out, "- Key: {}.", key_tuple(spec.key));
-        let _ = writeln!(
-            out,
-            "- Derived from `{driver}`, at most one row from each of its rows, joined to \
+        if spec.needs_extended_stream() {
+            out.push_str("- Derived from final Extended EVM blocks using the pinned [substreams-evm-balances projections](https://github.com/pinax-network/substreams-evm-balances/tree/df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4). Each block can produce zero or more rows.\n");
+        } else {
+            let _ = writeln!(
+                out,
+                "- Derived from `{driver}`, at most one row from each of its rows, joined to \
              `{lookup}` on `block_num` and `{driver}.tx_index` = `{lookup}.{}`.",
-            spec.lookup.key.join(", "),
-            driver = spec.driver.name,
-            lookup = spec.lookup.name,
-        );
+                spec.lookup.key.join(", "),
+                driver = spec.driver.name,
+                lookup = spec.lookup.name,
+            );
+        }
         for source in spec.sources() {
             let columns: Vec<&str> = source.columns.iter().map(|column| column.name).collect();
             let _ = writeln!(
@@ -2952,12 +2977,14 @@ fn render_derived(reference: &DerivedReference) -> String {
             .iter()
             .map(|predicate| format!("`{predicate}`"))
             .collect();
-        let _ = writeln!(
-            out,
-            "- Pushed into the read of `{}`: {}.",
-            spec.driver.name,
-            pushdown.join(" AND ")
-        );
+        if !pushdown.is_empty() {
+            let _ = writeln!(
+                out,
+                "- Pushed into the read of `{}`: {}.",
+                spec.driver.name,
+                pushdown.join(" AND ")
+            );
+        }
         out.push_str(
             "\n| Column | Type | Nullable | From | Description |\n\
              |---|---|---|---|---|\n",
@@ -3496,7 +3523,9 @@ mod tests {
             // Every derived column comes from a column that is read.
             for column in spec.columns {
                 assert!(
-                    read.contains(&column.source.to_string()),
+                    read.contains(&column.source.to_string())
+                        || (spec.needs_extended_stream()
+                            && column.source == format!("Extended.{}", column.name)),
                     "{}.{} comes from {}, which is not read",
                     spec.name,
                     column.name,
@@ -3505,7 +3534,8 @@ mod tests {
             }
         }
         // 14 columns of `logs`, 15 of `calls`, 6 of `transactions` twice.
-        assert_eq!(read.len(), 14 + 6 + 15 + 6);
+        // The two balance tables each read four identity/detail columns.
+        assert_eq!(read.len(), 14 + 6 + 15 + 6 + 4 * 2);
         for (column, delta_type, nullable) in [
             ("logs.block_num", "long", false),
             ("logs.block_id", "string", false),
@@ -3820,7 +3850,7 @@ mod tests {
         assert!(chains < derived && derived < conventions);
         let row = at(
             "| EVM core | `fireparq derive core` | a lake of `--block-type evm` \
-             ([evm.md](evm.md)) | 2 | [evm-core.md](evm-core.md) |\n",
+             ([evm.md](evm.md)) plus Extended Firehose blocks for balances | 4 | [evm-core.md](evm-core.md) |\n",
         );
         assert!(derived < row && row < conventions);
         let protocols = at(

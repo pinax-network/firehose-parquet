@@ -6,8 +6,9 @@
 //! are filters and joins over those. This crate derives them from the raw
 //! lake's own Delta tables, in a separate process and into a separate root,
 //! so that ingestion never waits for a decoder and a decoder fix rewrites
-//! derived data only. Phase 1 is the EVM core tier, `erc20_transfers` and
-//! `native_transfers` (`fireparq derive core`). The EVM protocols tier, one
+//! derived data only. The EVM core tier combines transfers with optional
+//! balance observations projected from final Extended blocks checked against
+//! the lake (`fireparq derive core`). The EVM protocols tier, one
 //! table per event of a DEX protocol (#762), is a second job of the same
 //! kind, `fireparq derive protocols`: a job is a tier ([`tables::Tier`]),
 //! the tables it selects from, and nothing else of a run differs.
@@ -101,6 +102,8 @@ pub struct Settings {
     /// The tables to derive. None or an empty list: every table the source
     /// can feed.
     pub tables: Option<Vec<String>>,
+    /// Firehose gRPC URL for replaying the original Extended EVM blocks.
+    pub balances_endpoint: Option<String>,
     /// Seconds after which no date is started; 0: no time limit.
     pub max_seconds: u64,
     /// Dates a table backfills, rebuilds or refills per run; none: no cap.
@@ -125,6 +128,7 @@ impl Settings {
             source: None,
             output: None,
             tables: None,
+            balances_endpoint: None,
             max_seconds: MAX_SECONDS,
             max_dates: None,
             concurrency: CONCURRENCY as usize,
@@ -147,6 +151,7 @@ impl Settings {
         let nonempty = |value: Option<String>| value.filter(|value| !value.is_empty());
         self.source = nonempty(self.source);
         self.output = nonempty(self.output);
+        self.balances_endpoint = nonempty(self.balances_endpoint);
         self.tables = self.tables.filter(|tables| !tables.is_empty());
         let aws = &mut self.aws;
         aws.aws_access_key_id = nonempty(aws.aws_access_key_id.take());
@@ -211,7 +216,20 @@ impl Settings {
             guards.check(&settings.aws, env)?;
             verbatim(&settings.aws)?;
         }
-        let tables = select(settings.tier, settings.tables.as_deref())?;
+        let mut tables = select(settings.tier, settings.tables.as_deref())?;
+        if settings.tables.is_none() && settings.balances_endpoint.is_none() {
+            tables.retain(|spec| !spec.needs_extended_stream());
+        }
+        let stream = if tables.iter().any(|spec| spec.needs_extended_stream()) {
+            let endpoint = settings.balances_endpoint.as_deref().ok_or_else(|| {
+                ConfigError(
+                    "balance tables require --balances-endpoint or DERIVE_BALANCES_ENDPOINT".into(),
+                )
+            })?;
+            Some(scan::balances::configuration(endpoint, env)?)
+        } else {
+            None
+        };
         if settings.concurrency == 0 {
             return Err(ConfigError(
                 "--concurrency or DERIVE_CONCURRENCY must be at least 1".into(),
@@ -245,6 +263,7 @@ impl Settings {
             output,
             tables,
             tables_named: settings.tables.is_some(),
+            stream,
             max_seconds: (settings.max_seconds != 0).then_some(settings.max_seconds),
             max_dates: settings.max_dates,
             concurrency: settings.concurrency,
@@ -286,6 +305,7 @@ impl Settings {
             source: args.source.clone(),
             output: args.output.clone(),
             tables: args.tables.as_ref().map(|tables| tables.0.clone()),
+            balances_endpoint: args.balances_endpoint.clone(),
             max_seconds: args.max_seconds,
             max_dates: args.max_dates.and_then(|cap| cap.0),
             // One beyond `usize` is as unlimited as `usize::MAX`.
@@ -427,6 +447,7 @@ pub struct Config {
     /// missing fails; under the default selection it is skipped (design
     /// D12).
     pub tables_named: bool,
+    stream: Option<Arc<firehose_parquet::config::Config>>,
     /// Seconds after which no date is started; none: no time limit.
     pub max_seconds: Option<u64>,
     /// Dates a table backfills, rebuilds or refills per run; none: no cap.

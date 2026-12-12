@@ -2449,10 +2449,11 @@ fn explicit_env_file_argument_is_found_before_clap_parsing() {
 
 /// Every environment variable `fireparq derive core` reads, which are those
 /// of `fireparq derive protocols`.
-const DERIVE_CORE_ENV: [&str; 13] = [
+const DERIVE_CORE_ENV: [&str; 14] = [
     "DERIVE_SOURCE",
     "DERIVE_OUTPUT",
     "DERIVE_TABLES",
+    "DERIVE_BALANCES_ENDPOINT",
     "DERIVE_MAX_SECONDS",
     "DERIVE_MAX_DATES",
     "DERIVE_CONCURRENCY",

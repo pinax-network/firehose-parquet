@@ -2,7 +2,7 @@
 name = "fireparq-derive"
 version.workspace = true
 edition.workspace = true
-description = "Derived tables (EVM core: erc20_transfers, native_transfers) from the Delta tables of a fireparq lake (`fireparq derive`)"
+description = "EVM transfers, Extended balance observations and DEX events for a fireparq lake (`fireparq derive`)"
 
 [lib]
 name = "fireparq_derive"
@@ -14,6 +14,12 @@ path = "src/lib.rs"
 test-support = ["firehose-parquet/test-support"]
 
 [dependencies]
+# Both projections share the same Extended block type. Pin them together
+# so an upstream rule change cannot silently alter historical balances.
+erc20-balances = { git = "https://github.com/pinax-network/substreams-evm-balances", rev = "df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4" }
+native-balances = { git = "https://github.com/pinax-network/substreams-evm-balances", rev = "df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4" }
+hex = "0.4"
+anyhow.workspace = true
 # DeltaStore, the three S3 clients (s3_read_client for the source,
 # s3_log_client and s3_data_client for the output), AwsConfig, the CLI types
 # and the job module (JSON lines, roots, S3 guards, clock).
@@ -38,6 +44,9 @@ futures = "0.3"
 tokio.workspace = true
 
 [dev-dependencies]
+firehose-protos = { path = "../firehose-protos" }
+prost.workspace = true
+prost-types.workspace = true
 # The object store of the source tests, which records every request and can
 # deny a prefix (`object_store::ObjectStore` is an `async_trait`).
 async-trait = "0.1"

@@ -1067,7 +1067,7 @@ async fn derive_protocols_derives_the_event_tables_and_a_second_run_commits_noth
     assert_eq!(
         refused.lines[0]["message"],
         "--tables or DERIVE_TABLES names no table of `fireparq derive core`: \
-         uniswap_v3_pool_evt_swap (it derives erc20_transfers, native_transfers); `fireparq \
+         uniswap_v3_pool_evt_swap (it derives erc20_transfers, native_transfers, erc20_balances, native_balances); `fireparq \
          derive protocols` derives it, into a root of its own"
     );
     assert!(!roots.core().exists());
@@ -1089,7 +1089,7 @@ fn the_help_of_derive_lists_both_jobs_and_each_job_its_options() {
     };
     let derive = help(&["derive", "--help"]);
     for line in [
-        "  core       The EVM core tables, erc20_transfers and native_transfers, from an EVM lake",
+        "  core       EVM transfers from the lake and optional balances from Extended blocks",
         "  protocols  The EVM protocols tables, one per DEX event, \
          from an EVM lake",
     ] {
@@ -1103,7 +1103,7 @@ fn the_help_of_derive_lists_both_jobs_and_each_job_its_options() {
     assert_eq!(
         protocols.replace("fireparq derive protocols [OPTIONS]", ""),
         core.replace("fireparq derive core [OPTIONS]", "").replace(
-            "The EVM core tables, erc20_transfers and native_transfers, from an EVM lake",
+            "EVM transfers from the lake and optional balances from Extended blocks",
             "The EVM protocols tables, one per DEX event, \
                  from an EVM lake"
         )
@@ -1130,6 +1130,7 @@ fn the_help_of_derive_core_lists_its_options() {
         "--source",
         "--output",
         "--tables",
+        "--balances-endpoint",
         "--max-seconds",
         "--max-dates",
         "--concurrency",

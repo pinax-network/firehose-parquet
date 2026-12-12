@@ -694,7 +694,7 @@ async fn an_unknown_table_is_refused() {
     let unknown = |name: &str| {
         format!(
             "--tables or DERIVE_TABLES names no table of `fireparq derive core`: {name} (it \
-             derives erc20_transfers, native_transfers)"
+             derives erc20_transfers, native_transfers, erc20_balances, native_balances)"
         )
     };
     job.refuses(named(&["transfers"]), &[], &unknown("transfers"))
@@ -771,7 +771,7 @@ async fn a_job_selects_among_the_tables_of_its_own_tier() {
         named(Tier::Core, "uniswap_v3_pool_evt_swap"),
         &[],
         "--tables or DERIVE_TABLES names no table of `fireparq derive core`: \
-         uniswap_v3_pool_evt_swap (it derives erc20_transfers, native_transfers); `fireparq \
+         uniswap_v3_pool_evt_swap (it derives erc20_transfers, native_transfers, erc20_balances, native_balances); `fireparq \
          derive protocols` derives it, into a root of its own",
     )
     .await;
@@ -785,6 +785,42 @@ async fn a_job_selects_among_the_tables_of_its_own_tier() {
         ),
     )
     .await;
+}
+
+#[test]
+fn balances_require_an_endpoint_and_keep_pinax_credentials_scoped() {
+    let mut settings = roots("/lake/eth", "/lake/eth-core");
+    settings.tables = Some(vec!["native_balances".into()]);
+    assert!(refusal(&settings).contains("--balances-endpoint"));
+    for bad in [
+        "file:///tmp/test",
+        "https://user:secret@example.org",
+        "https://x/?secret",
+        "http://",
+    ] {
+        settings.balances_endpoint = Some(bad.into());
+        let error = refusal(&settings);
+        assert!(error.contains("--balances-endpoint"));
+        assert!(!error.contains("secret"));
+    }
+    let env = env_of(&[("SUBSTREAMS_API_KEY", "example-key")]);
+    settings.balances_endpoint = Some("http://127.0.0.1:1234".into());
+    let one = settings.check(&env).unwrap();
+    assert_eq!(one.tables, [&tables::balances::NATIVE]);
+    assert!(one.stream.unwrap().api_key.is_none());
+    settings.tables = None;
+    for network in ["eth", "base", "bsc", "unichain"] {
+        settings.balances_endpoint = Some(format!("https://{network}.firehose.pinax.network:443"));
+        let all = settings.check(&env).unwrap();
+        assert_eq!(all.tables, tables::core().iter().collect::<Vec<_>>());
+        assert_eq!(
+            all.stream.unwrap().api_key.as_deref(),
+            Some("example-key"),
+            "{network}"
+        );
+    }
+    settings.tier = Tier::Protocols;
+    assert!(settings.check(&env).unwrap().stream.is_none());
 }
 
 #[test]

@@ -11,8 +11,8 @@ protected transaction, and a restart finishes an interrupted one exactly once
 before it streams again. DuckDB (`delta_scan`) and Polars (`scan_delta`) read
 the tables directly, and `fireparq maintenance`, the same binary, compacts,
 vacuums and checkpoints them beside the writer. `fireparq derive` derives
-ERC-20 and native transfers, and the events of DEX protocols, from an EVM
-lake into roots of their own.
+ERC-20 and native transfers and DEX events from an EVM lake. Core balance
+observations also use the original Extended Firehose blocks.
 
 ## Supported chains
 
@@ -45,7 +45,7 @@ tables.
 - **Finalized output by default**; non-final streams write an append-only event history with a documented live view ([non-final streams](docs/non-final-streams.md)).
 - **Failed transactions modeled explicitly** on every chain that has them ([failed transaction filtering](docs/chains/failed-transactions.md)).
 - **Adaptive flushing**: an interval at the chain head, full-size files while catching up ([flush interval and catch-up](docs/cli.md#flush-interval-and-catch-up)).
-- **Derived tables**: `erc20_transfers` and `native_transfers`, and 80 DEX event tables across 13 EVM protocol packages, derived from an EVM lake's Delta tables by a scheduled job, with their progress in their own logs ([derived tables](docs/derived-tables.md)).
+- **Derived tables** include ERC-20 and native transfers, optional end-of-block balance observations and 80 DEX event tables across 13 EVM protocol packages. Each tier tracks its progress in its own Delta logs ([derived tables](docs/derived-tables.md)).
 - **Operations**: Prometheus metrics with `/health` and `/ready` ([metrics](docs/metrics.md)), and the maintenance job with example CronJobs ([Delta maintenance](docs/delta-maintenance.md)).
 
 The [full feature list](docs/features.md) links each feature to its page.
@@ -157,7 +157,7 @@ the derived tables' CronJobs.
 | Output and schemas | [Output layout](docs/output-layout.md) | Dataset root and `{chain}`, directory tree, single-network buckets, identity columns, encodings, file metadata |
 | | [Reading the tables](docs/reading-tables.md) | DuckDB and Polars reads, the frontier rule, engine compatibility |
 | | [Schema reference](docs/schemas/README.md) | Every table, column, Delta type and nullability (generated), the derived tables' included |
-| | [Derived tables](docs/derived-tables.md) | `fireparq derive core`: `erc20_transfers` and `native_transfers` from an EVM lake; `fireparq derive protocols`: a table per DEX event; coverage, progress and decoder versions, the source contract, maintenance, CronJobs, example queries |
+| | [Derived tables](docs/derived-tables.md) | `fireparq derive core`: ERC-20 and native transfers and balances; `fireparq derive protocols`: a table per DEX event; coverage, progress and decoder versions, the source contract, maintenance, CronJobs, example queries |
 | | [Partition vocabulary](docs/partition-vocabulary.md) | The `date=YYYY-MM-DD` key, and the layouts and commands it replaced |
 | Chain-specific notes | [Chain notes](docs/chains/README.md) | Index of the chain pages |
 | | [Failed transaction filtering](docs/chains/failed-transactions.md) | Flags, failure conditions and outcome columns per chain |

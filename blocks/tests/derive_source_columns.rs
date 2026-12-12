@@ -62,7 +62,7 @@ fn a_part_of_build_holds_the_columns_derive_reads_in_the_types_it_requires() {
     // contract reads it.
     let mut read = vec![BLOCKS, BLOCK_TIMES];
     for spec in tables::core() {
-        read.extend(spec.sources().into_iter().copied());
+        read.extend(spec.sources().copied());
     }
     let mut checked = 0;
     for table in read {
@@ -92,6 +92,6 @@ fn a_part_of_build_holds_the_columns_derive_reads_in_the_types_it_requires() {
         }
     }
     // blocks 2 + 2, logs 14 + 1 and transactions 6 + 1, calls 15 + 2 and
-    // transactions again.
-    assert_eq!(checked, 50);
+    // transactions again, plus four blocks columns per balance table.
+    assert_eq!(checked, 50 + 4 * 2);
 }

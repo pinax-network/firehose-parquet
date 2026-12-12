@@ -32,6 +32,7 @@
 //! that the pushdown drops nothing.
 
 pub mod abi;
+pub mod balances;
 mod decode;
 pub mod erc20_transfers;
 pub mod event;
@@ -182,8 +183,8 @@ pub struct Column {
     /// whose descriptions say it. For the schema reference only: no part of
     /// the table's shape.
     pub form: &'static str,
-    /// The source column its values come from, as `<table>.<column>`: a
-    /// column of the table's driver or of its lookup.
+    /// The source field, as `<table>.<column>` or `Extended.<field>` for a
+    /// field of an upstream balance projection.
     pub source: &'static str,
     /// What the column holds, for the schema reference.
     pub description: &'static str,
@@ -414,6 +415,9 @@ pub enum Derivation {
     Erc20Transfers,
     /// [`native_transfers`].
     NativeTransfers,
+    /// End-of-block observations from the original Extended block.
+    Erc20Balances,
+    NativeBalances,
     /// [`event`]: the logs of one event, whose table this is.
     Event(&'static event::Event),
 }
@@ -439,16 +443,16 @@ pub struct TableSpec {
     /// and of its data files. The [`PARTITION`] column follows them in the
     /// schema and is in no file.
     pub columns: &'static [Column],
-    /// The source table a row is derived from, one row from at most one of
-    /// its rows, in its row order.
+    /// The lake table that drives the scan. A block can produce multiple
+    /// balance observations. A log or call produces at most one row.
     pub driver: SourceTable,
     /// What a read of the driver applies before the rules: a row that fails
     /// one of these is not a candidate. The rules apply the same conditions
     /// themselves, so the pushdown changes what is read, never what is
     /// derived.
     pub pushdown: &'static [Predicate],
-    /// The transactions joined to the driver's rows, by `(block_num,
-    /// tx_index)`.
+    /// The transactions joined by `(block_num, tx_index)`. For balance
+    /// projections the driver alone supplies the lake inputs.
     pub lookup: SourceTable,
     /// The rules in words, for the schema reference. A rule that rejects a
     /// candidate starts with its reason in backticks.
@@ -461,6 +465,14 @@ pub struct TableSpec {
 }
 
 impl TableSpec {
+    /// These projections require the original protobuf alongside the lake.
+    pub fn needs_extended_stream(&self) -> bool {
+        matches!(
+            self.derivation,
+            Derivation::Erc20Balances | Derivation::NativeBalances
+        )
+    }
+
     /// The data column named `name`.
     pub fn column(&self, name: &str) -> Option<&'static Column> {
         self.columns.iter().find(|column| column.name == name)
@@ -481,6 +493,7 @@ impl TableSpec {
                     && matches!(param.ty, abi::AbiType::Address | abi::AbiType::Bytes32)
             }),
             Derivation::Erc20Transfers | Derivation::NativeTransfers => false,
+            Derivation::Erc20Balances | Derivation::NativeBalances => column.name == "address",
         };
         self.columns
             .iter()
@@ -492,8 +505,8 @@ impl TableSpec {
 
     /// The source tables a run needs to derive the table: the driver, then
     /// the lookup.
-    pub fn sources(&self) -> [&SourceTable; 2] {
-        [&self.driver, &self.lookup]
+    pub fn sources(&self) -> impl Iterator<Item = &SourceTable> {
+        std::iter::once(&self.driver).chain((!self.needs_extended_stream()).then_some(&self.lookup))
     }
 
     /// The fields of the Delta table: the data columns, then the partition
@@ -618,7 +631,12 @@ pub fn partition_shape() -> ColumnShape {
     }
 }
 
-static CORE: [TableSpec; 2] = [erc20_transfers::SPEC, native_transfers::SPEC];
+static CORE: [TableSpec; 4] = [
+    erc20_transfers::SPEC,
+    native_transfers::SPEC,
+    balances::ERC20,
+    balances::NATIVE,
+];
 
 /// The EVM core tier (`fireparq derive core`), in the order a run handles
 /// its tables.

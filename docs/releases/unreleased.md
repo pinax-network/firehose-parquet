@@ -14,6 +14,11 @@ empty when the release is cut.
 
 ## New features
 
+- `fireparq derive core` adds [ERC-20 and native balance observations](../derived-tables.md#core-balance-observations)
+  from final Extended blocks (#745). Enable them with `--balances-endpoint`.
+  Existing transfer jobs keep their defaults. The two new tables reuse the
+  core root and require expanded access policies.
+
 - `fireparq derive protocols` adds 55 [event tables](../schemas/evm-protocols.md)
   for Aerodrome, Balancer V3, Bancor, CoW Protocol, Curve, DODO V2, Kyber
   Elastic, Trader Joe and WOOFi (#762). Booleans, arrays and structs keep
