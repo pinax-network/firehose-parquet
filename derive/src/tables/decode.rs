@@ -407,8 +407,21 @@ impl Decoder {
         match &mut self.rules {
             Rules::Erc20Transfers(rules) => rules.decode(driver, transactions),
             Rules::NativeTransfers(rules) => rules.decode(driver, transactions),
-            Rules::Event(rules) => rules.decode(driver, transactions),
+            Rules::Event(rules) => rules.decode(driver, transactions, 0..driver.num_rows()),
         }
+    }
+
+    /// Rows selected by topic in a shared scan, in source order.
+    pub(crate) fn decode_event_rows(
+        &mut self,
+        driver: &RecordBatch,
+        transactions: &dyn Transactions,
+        rows: &[usize],
+    ) -> Result<(), DecodeError> {
+        let Rules::Event(rules) = &mut self.rules else {
+            unreachable!("only events select by topic")
+        };
+        rules.decode(driver, transactions, rows.iter().copied())
     }
 
     /// The derived rows buffered since the last [`Decoder::finish`].

@@ -3156,7 +3156,7 @@ async fn two_runs_on_two_lakes_at_once_bind_the_table_to_the_lake_whose_rows_it_
 }
 
 /// The events the chain of [`with_events`] emits: five of the protocols
-/// tier's twenty-five, so that most of its tables never get a row.
+/// tier's eighty, so that most of its tables never get a row.
 const EMITTED: [&Event; 5] = [
     &uniswap_v2::SWAP,
     &uniswap_v3::SWAP,
@@ -3194,7 +3194,7 @@ async fn the_protocols_job_derives_each_event_into_its_table_and_leaves_the_othe
     ran.assert_ok();
 
     let registered: Vec<&str> = tables::protocols().iter().map(|spec| spec.name).collect();
-    assert_eq!(registered.len(), 25);
+    assert_eq!(registered.len(), 80);
     let start = &ran.events[0];
     assert_eq!(start["event"], "start", "{start}");
     assert_eq!(start["mode"], "protocols", "{start}");
@@ -3490,10 +3490,15 @@ async fn the_tables_of_the_protocols_job_share_one_read_of_each_date() {
     let bucket = Bucket::new(&all.root);
     let (ran, shared) = run_through(&bucket, protocols(&all)).await;
     ran.assert_ok();
-    assert_eq!(ran.of("date").len(), 25 * 3, "{}", ran.text);
+    assert_eq!(
+        ran.of("date").len(),
+        tables::protocols().len() * 3,
+        "{}",
+        ran.text
+    );
 
     // Three steps, each one read of its date: the same files, each asked
-    // for as often as one table asks for it, where 25 reads would ask 25
+    // for as often as one table asks for it, where 80 reads would ask 80
     // times.
     let files = |asked: &[String]| -> BTreeSet<String> { asked.iter().cloned().collect() };
     let name = |request: &String| request.rsplit('/').next().unwrap().to_owned();

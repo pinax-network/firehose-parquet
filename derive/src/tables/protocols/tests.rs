@@ -14,11 +14,11 @@ use crate::tables::{find, protocols, ColumnType, Derivation, Family, Tier};
 
 /// Every table of the tier with its event as the contract declares it,
 /// spelled a second time and compared, declaration by declaration, with the
-/// ABI files `substreams-evm-dex` decodes by (`abi/dex/uniswap/` of
+/// ABI files `substreams-evm-dex` decodes by (`abi/dex/` of
 /// `substreams-abis` v2.0.0). They agree in every type, order, `indexed` and
-/// name but one: that copy names the last parameter of `PairCreated`
-/// `extra_data`, which the factory's source leaves unnamed.
-const DECLARED: [(&str, &str); 25] = [
+/// name except for the unnamed factory counts in Uniswap V2 and Aerodrome.
+/// Tuple types use canonical signature syntax, without field names.
+const DECLARED: [(&str, &str); 80] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         "TokenPurchase(address indexed buyer, uint256 indexed eth_sold, uint256 indexed \
@@ -136,6 +136,265 @@ const DECLARED: [(&str, &str); 25] = [
         "uniswap_v4_pool_manager_evt_protocol_fee_updated",
         "ProtocolFeeUpdated(bytes32 indexed id, uint24 protocolFee)",
     ),
+    (
+        "aerodrome_pool_evt_swap",
+        "Swap(address indexed sender, address indexed to, uint256 amount0In, uint256 amount1In, \
+         uint256 amount0Out, uint256 amount1Out)",
+    ),
+    (
+        "aerodrome_pool_evt_sync",
+        "Sync(uint256 reserve0, uint256 reserve1)",
+    ),
+    (
+        "aerodrome_pool_evt_burn",
+        "Burn(address indexed sender, address indexed to, uint256 amount0, uint256 amount1)",
+    ),
+    (
+        "aerodrome_pool_evt_fees",
+        "Fees(address indexed sender, uint256 amount0, uint256 amount1)",
+    ),
+    (
+        "aerodrome_pool_evt_claim",
+        "Claim(address indexed sender, address indexed recipient, uint256 amount0, uint256 \
+         amount1)",
+    ),
+    (
+        "aerodrome_pool_factory_evt_pool_created",
+        "PoolCreated(address indexed token0, address indexed token1, bool indexed stable, \
+         address pool, uint256)",
+    ),
+    (
+        "balancer_v3_vault_evt_swap",
+        "Swap(address indexed pool, address indexed tokenIn, address indexed tokenOut, uint256 \
+         amountIn, uint256 amountOut, uint256 swapFeePercentage, uint256 swapFeeAmount)",
+    ),
+    (
+        "balancer_v3_vault_evt_liquidity_added",
+        "LiquidityAdded(address indexed pool, address indexed liquidityProvider, uint8 indexed \
+         kind, uint256 totalSupply, uint256[] amountsAddedRaw, uint256[] swapFeeAmountsRaw)",
+    ),
+    (
+        "balancer_v3_vault_evt_liquidity_removed",
+        "LiquidityRemoved(address indexed pool, address indexed liquidityProvider, uint8 \
+         indexed kind, uint256 totalSupply, uint256[] amountsRemovedRaw, uint256[] \
+         swapFeeAmountsRaw)",
+    ),
+    (
+        "balancer_v3_vault_evt_pool_initialized",
+        "PoolInitialized(address indexed pool)",
+    ),
+    (
+        "balancer_v3_vault_evt_pool_registered",
+        "PoolRegistered(address indexed pool, address indexed factory, \
+         (address,uint8,address,bool)[] tokenConfig, uint256 swapFeePercentage, uint32 \
+         pauseWindowEndTime, (address,address,address) roleAccounts, \
+         (bool,bool,bool,bool,bool,bool,bool,bool,bool,bool,address) hooksConfig, \
+         (bool,bool,bool,bool) liquidityManagement)",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_activation",
+        "Activation(uint16 indexed converterType, address indexed anchor, bool indexed \
+         activated)",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_conversion",
+        "Conversion(address indexed sourceToken, address indexed targetToken, address indexed \
+         trader, uint256 sourceAmount, uint256 targetAmount, int256 conversionFee)",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_liquidity_added",
+        "LiquidityAdded(address indexed provider, address indexed reserveToken, uint256 amount, \
+         uint256 newBalance, uint256 newSupply)",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_liquidity_removed",
+        "LiquidityRemoved(address indexed provider, address indexed reserveToken, uint256 \
+         amount, uint256 newBalance, uint256 newSupply)",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_token_rate_update",
+        "TokenRateUpdate(address indexed token1, address indexed token2, uint256 rateN, uint256 \
+         rateD)",
+    ),
+    (
+        "bancor_converter_registry_evt_converter_anchor_added",
+        "ConverterAnchorAdded(address indexed anchor)",
+    ),
+    (
+        "bancor_converter_registry_evt_converter_anchor_removed",
+        "ConverterAnchorRemoved(address indexed anchor)",
+    ),
+    (
+        "bancor_converter_registry_evt_convertible_token_added",
+        "ConvertibleTokenAdded(address indexed convertibleToken, address indexed smartToken)",
+    ),
+    (
+        "bancor_converter_registry_evt_convertible_token_removed",
+        "ConvertibleTokenRemoved(address indexed convertibleToken, address indexed smartToken)",
+    ),
+    (
+        "bancor_converter_registry_evt_liquidity_pool_added",
+        "LiquidityPoolAdded(address indexed liquidityPool)",
+    ),
+    (
+        "bancor_converter_registry_evt_liquidity_pool_removed",
+        "LiquidityPoolRemoved(address indexed liquidityPool)",
+    ),
+    (
+        "bancor_converter_registry_evt_smart_token_added",
+        "SmartTokenAdded(address indexed smartToken)",
+    ),
+    (
+        "bancor_converter_registry_evt_smart_token_removed",
+        "SmartTokenRemoved(address indexed smartToken)",
+    ),
+    (
+        "bancor_converter_factory_evt_new_converter",
+        "NewConverter(uint16 indexed converterType, address indexed converter, address indexed \
+         owner)",
+    ),
+    (
+        "bancor_bancor_converter_factory_evt_new_converter",
+        "NewConverter(address indexed converter, address indexed owner)",
+    ),
+    (
+        "cow_gpv2_settlement_evt_interaction",
+        "Interaction(address indexed target, uint256 value, bytes4 selector)",
+    ),
+    (
+        "cow_gpv2_settlement_evt_order_invalidated",
+        "OrderInvalidated(address indexed owner, bytes orderUid)",
+    ),
+    (
+        "cow_gpv2_settlement_evt_pre_signature",
+        "PreSignature(address indexed owner, bytes orderUid, bool signed)",
+    ),
+    (
+        "cow_gpv2_settlement_evt_settlement",
+        "Settlement(address indexed solver)",
+    ),
+    (
+        "cow_gpv2_settlement_evt_trade",
+        "Trade(address indexed owner, address sellToken, address buyToken, uint256 sellAmount, \
+         uint256 buyAmount, uint256 feeAmount, bytes orderUid)",
+    ),
+    (
+        "curve_pool_evt_token_exchange",
+        "TokenExchange(address indexed buyer, int128 sold_id, uint256 tokens_sold, int128 \
+         bought_id, uint256 tokens_bought)",
+    ),
+    (
+        "curve_pool_evt_add_liquidity",
+        "AddLiquidity(address indexed provider, uint256[3] token_amounts, uint256[3] fees, \
+         uint256 invariant, uint256 token_supply)",
+    ),
+    (
+        "curve_pool_evt_remove_liquidity",
+        "RemoveLiquidity(address indexed provider, uint256[3] token_amounts, uint256[3] fees, \
+         uint256 token_supply)",
+    ),
+    (
+        "curve_pool_evt_remove_liquidity_one",
+        "RemoveLiquidityOne(address indexed provider, uint256 token_amount, uint256 \
+         coin_amount)",
+    ),
+    (
+        "curve_pool_evt_remove_liquidity_imbalance",
+        "RemoveLiquidityImbalance(address indexed provider, uint256[3] token_amounts, \
+         uint256[3] fees, uint256 invariant, uint256 token_supply)",
+    ),
+    (
+        "curve_factory_evt_plain_pool_deployed",
+        "PlainPoolDeployed(address[] coins, uint256 A, uint256 fee, address deployer)",
+    ),
+    (
+        "curve_factory_evt_meta_pool_deployed",
+        "MetaPoolDeployed(address coin, address base_pool, uint256 A, uint256 fee, address \
+         deployer)",
+    ),
+    (
+        "curve_factory_evt_base_pool_added",
+        "BasePoolAdded(address base_pool)",
+    ),
+    (
+        "curve_factory_evt_liquidity_gauge_deployed",
+        "LiquidityGaugeDeployed(address pool, address gauge)",
+    ),
+    (
+        "curve_cryptoswap_evt_token_exchange",
+        "TokenExchange(address indexed buyer, uint256 sold_id, uint256 tokens_sold, uint256 \
+         bought_id, uint256 tokens_bought)",
+    ),
+    (
+        "curve_cryptoswap_evt_add_liquidity",
+        "AddLiquidity(address indexed provider, uint256[3] token_amounts, uint256 fee, uint256 \
+         token_supply)",
+    ),
+    (
+        "curve_cryptoswap_evt_remove_liquidity",
+        "RemoveLiquidity(address indexed provider, uint256[3] token_amounts, uint256 \
+         token_supply)",
+    ),
+    (
+        "curve_cryptoswap_evt_remove_liquidity_one",
+        "RemoveLiquidityOne(address indexed provider, uint256 token_amount, uint256 coin_index, \
+         uint256 coin_amount)",
+    ),
+    (
+        "curve_cryptoswap_evt_claim_admin_fee",
+        "ClaimAdminFee(address indexed admin, uint256 tokens)",
+    ),
+    (
+        "curve_cryptoswap_factory_evt_crypto_pool_deployed",
+        "CryptoPoolDeployed(address token, address[2] coins, uint256 A, uint256 gamma, uint256 \
+         mid_fee, uint256 out_fee, uint256 allowed_extra_profit, uint256 fee_gamma, uint256 \
+         adjustment_step, uint256 admin_fee, uint256 ma_half_time, uint256 initial_price, \
+         address deployer)",
+    ),
+    (
+        "curve_cryptoswap_factory_evt_liquidity_gauge_deployed",
+        "LiquidityGaugeDeployed(address pool, address token, address gauge)",
+    ),
+    (
+        "dodo_v2_route_proxy_evt_order_history",
+        "OrderHistory(address fromToken, address toToken, address sender, uint256 fromAmount, \
+         uint256 returnAmount)",
+    ),
+    (
+        "kyber_elastic_pool_evt_burn_r_tokens",
+        "BurnRTokens(address indexed owner, uint256 qty, uint256 qty0, uint256 qty1)",
+    ),
+    (
+        "traderjoe_lb_pair_evt_swap",
+        "Swap(address indexed sender, address indexed to, uint24 id, bytes32 amountsIn, bytes32 \
+         amountsOut, uint24 volatilityAccumulator, bytes32 totalFees, bytes32 protocolFees)",
+    ),
+    (
+        "traderjoe_lb_pair_evt_deposited_to_bins",
+        "DepositedToBins(address indexed sender, address indexed to, uint256[] ids, bytes32[] \
+         amounts)",
+    ),
+    (
+        "traderjoe_lb_pair_evt_withdrawn_from_bins",
+        "WithdrawnFromBins(address indexed sender, address indexed to, uint256[] ids, bytes32[] \
+         amounts)",
+    ),
+    (
+        "traderjoe_lb_pair_evt_composition_fees",
+        "CompositionFees(address indexed sender, uint24 id, bytes32 totalFees, bytes32 \
+         protocolFees)",
+    ),
+    (
+        "traderjoe_lb_factory_evt_lb_pair_created",
+        "LBPairCreated(address indexed tokenX, address indexed tokenY, uint256 indexed binStep, \
+         address LBPair, uint256 pid)",
+    ),
+    (
+        "woofi_woo_pp_v2_evt_woo_swap",
+        "WooSwap(address indexed fromToken, address indexed toToken, uint256 fromAmount, \
+         uint256 toAmount, address from, address indexed to, address rebateTo, uint256 swapVol, \
+         uint256 swapFee)",
+    ),
 ];
 
 /// `0x` and the lowercase hex of `keccak256(text)`.
@@ -152,6 +411,20 @@ fn keccak256(text: &str) -> String {
 /// before each capital that follows a lowercase letter or a digit and in
 /// place of each space, then lowercase.
 fn snake_case(name: &str) -> String {
+    // Protocol brands, ABI acronyms and the spelling from #762.
+    match name {
+        "CoW" => return "cow".into(),
+        "CryptoSwap" => return "cryptoswap".into(),
+        "CryptoSwapFactory" => return "cryptoswap_factory".into(),
+        "Trader Joe" => return "traderjoe".into(),
+        "BurnRTokens" => return "burn_r_tokens".into(),
+        "LBPair" => return "lb_pair".into(),
+        "LBPairCreated" => return "lb_pair_created".into(),
+        "LBFactory" => return "lb_factory".into(),
+        "WooPPV2" => return "woo_pp_v2".into(),
+        "WOOFi" => return "woofi".into(),
+        _ => {}
+    }
     let mut snake = String::new();
     let mut previous = ' ';
     for c in name.chars() {
@@ -188,7 +461,7 @@ fn the_hash_of_the_tests_is_keccak256() {
 }
 
 #[test]
-fn the_tier_is_the_uniswap_family_one_table_per_event_as_its_abi_declares_it() {
+fn the_tier_has_one_table_per_event_as_its_abi_declares_it() {
     let listed: Vec<(&str, String)> = events()
         .iter()
         .map(|event| (event.table, event.declaration()))
@@ -297,10 +570,13 @@ fn a_parameter_s_column_is_its_name_in_snake_case() {
             );
         }
     }
-    // The one parameter an ABI leaves unnamed has a name of its own.
+    // Both unnamed factory counts have names of their own.
     assert_eq!(
         unnamed,
-        [("uniswap_v2_factory_evt_pair_created", "pair_count")]
+        [
+            ("uniswap_v2_factory_evt_pair_created", "pair_count"),
+            ("aerodrome_pool_factory_evt_pool_created", "pool_count")
+        ]
     );
 }
 
@@ -347,7 +623,11 @@ fn every_event_is_one_the_rules_can_read() {
                 assert_eq!(column.source, "logs.data");
             }
             let form = match param.ty {
-                AbiType::Address | AbiType::Bytes32 => "hex".to_owned(),
+                AbiType::Address | AbiType::Bytes32 | AbiType::Bytes4 | AbiType::Bytes => {
+                    "hex".to_owned()
+                }
+                AbiType::Array(item) | AbiType::FixedArray(item, _) => item.form(),
+                AbiType::Tuple(_) | AbiType::Bool => String::new(),
                 other => other.name(),
             };
             assert_eq!(column.form, form, "{table}.{}", param.column);
@@ -381,10 +661,11 @@ fn the_fixed_input_of_every_table_has_a_candidate_for_each_rule() {
             .params
             .iter()
             .filter(|param| {
-                !matches!(
-                    param.ty,
-                    AbiType::Bytes32 | AbiType::Uint(256) | AbiType::Int(256)
-                )
+                param.ty.scalar()
+                    && !matches!(
+                        param.ty,
+                        AbiType::Bytes32 | AbiType::Uint(256) | AbiType::Int(256)
+                    )
             })
             .count() as u64;
         assert_eq!(derived.num_rows(), 8, "{table}");
@@ -411,7 +692,7 @@ fn the_fixed_input_of_every_table_has_a_candidate_for_each_rule() {
 /// A table's decoder version, with the digests of its shape and of the rows
 /// its rules derive from its fixed input (`testing::mixed_event_logs`,
 /// `mixed_transactions`) when the version was set.
-const PINS: [(&str, i64, &str, &str); 25] = [
+const PINS: [(&str, i64, &str, &str); 80] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         1,
@@ -561,6 +842,336 @@ const PINS: [(&str, i64, &str, &str); 25] = [
         1,
         "09ab7cc4eef1da44da59c0209032fd52c2a9e8c911a636e24cee6e5674357437",
         "5919d01f683bf783278ba45bf66edda2397c1b7e3188b3f0e2823bd2226c805e",
+    ),
+    (
+        "aerodrome_pool_evt_swap",
+        1,
+        "e676ad5ffe9f5f9a779cbc37465a1ef7c2e665f8b007fefe208197e8f694c22d",
+        "3946f9c409eaec6fd6133fdaa5f09649484f4789344833f4baf8bdd39829291e",
+    ),
+    (
+        "aerodrome_pool_evt_sync",
+        1,
+        "86fc5ebd61326c56aaa6440ba4d323b17ffc0729c48fc02b9352e22db243b85e",
+        "1765a044541e63af101c77b30890683461d912ce1372647a00178d385bdc5310",
+    ),
+    (
+        "aerodrome_pool_evt_burn",
+        1,
+        "a7b6d7eb6d76377f3ec858314507e76a7c78764b85ad24792940d977a3cebee5",
+        "96cee678d8de2f698e3b0099b74a816f2c95241b74d517fb943540ccb92a2133",
+    ),
+    (
+        "aerodrome_pool_evt_fees",
+        1,
+        "46a3e43ffeb743a3a67f11db666fe6e73728f76bf4b802c11bf3332bd621a924",
+        "afb020a4ff3e58abfd9a418bb253a5c92982683a678408eff0e663e3c409ea61",
+    ),
+    (
+        "aerodrome_pool_evt_claim",
+        1,
+        "558422c8a7bfbc583b2e5a3e0817f6b1f7ab8aa719c526fdaac5333998c58018",
+        "0be1157b940dd11bf3b45f8bf875fc75f0c99f1e3990d0fd046dd6db1a5fd0ac",
+    ),
+    (
+        "aerodrome_pool_factory_evt_pool_created",
+        1,
+        "975f07672f264e39a04a045326391501229e5b22944b63e209ec7220eae308b2",
+        "13a659901f6da282dc064fb0d445cc44205c4d1f8595c190b6565b839550aab3",
+    ),
+    (
+        "balancer_v3_vault_evt_swap",
+        1,
+        "c9909e4af2e1438e4d7b697229f2732165a2dd9d7f5f1a027351f1f162daaeab",
+        "bb12a84b67acba45d63ab1eeee76c7de36b2e81c5e747d0558e90ec2217ae077",
+    ),
+    (
+        "balancer_v3_vault_evt_liquidity_added",
+        1,
+        "96e5dab9ebc0e89dc134b42db24941700638301cbfb6ebbcf88a590f7c8ecff2",
+        "0fc2942a4f069b67d3039c8bf03f2d1c377d03723e5e73236bf42df87b5ff3df",
+    ),
+    (
+        "balancer_v3_vault_evt_liquidity_removed",
+        1,
+        "5b42da07d7c8b3df294cff024f4bcb94a9a8943d6a325236bc57d2698ac75f75",
+        "f546f67e4c1fab08827bff3d675ce69fe88936b2cdbcb27ac9284c49a59243a5",
+    ),
+    (
+        "balancer_v3_vault_evt_pool_initialized",
+        1,
+        "bb7a5ae3e7bff0ec19d68ee570765319ba03efc6640dda7c615a9019f893165c",
+        "cb221fc9bad2521e2cf1344e1d5b4408b4c49856bbb58179f80e99de7011e4a5",
+    ),
+    (
+        "balancer_v3_vault_evt_pool_registered",
+        1,
+        "86bf76e15d1cd0c7eb689f8f85f880f28cd60c49ecc058f239a896f96503e300",
+        "047f3a1cdc480de5e1f2a5c6b023ca27d1d48a0aa6d577d2aebe3561efca9a0f",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_activation",
+        1,
+        "272827a4108d4452e759fd65ea2e01d2702c11b0c43a9fb60ddd7f9c790f4f52",
+        "3eedea757628529b1f7c3aab7494f9ac98e3608ba5e54ce3a4ecaf251315f303",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_conversion",
+        1,
+        "44deaf20c7b54fa1588b30382271edaed501645a3b2bc0518eb089d92af2c5f2",
+        "00f48a34cb4dd0347d535dea7737952282935d233580447b53dfc24100864097",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_liquidity_added",
+        1,
+        "bc2660b4f10baf0a822c3710962abedaa5d9d22fc8d3da5f168ec807508491be",
+        "7daa0dd1244a280fcf1ec52eae7b8a6446cc1a5ab1047a14a2bd14a4b27c5701",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_liquidity_removed",
+        1,
+        "bc2660b4f10baf0a822c3710962abedaa5d9d22fc8d3da5f168ec807508491be",
+        "7daa0dd1244a280fcf1ec52eae7b8a6446cc1a5ab1047a14a2bd14a4b27c5701",
+    ),
+    (
+        "bancor_standard_pool_converter_evt_token_rate_update",
+        1,
+        "9631d32a0fe642ffe23f1eb7a31f407a904fcac009fac028938e446d47e14e34",
+        "3e832fdedcdac5708324c5236930c6ca44f803c62733f6141f1e416e04d5b9a2",
+    ),
+    (
+        "bancor_converter_registry_evt_converter_anchor_added",
+        1,
+        "add7a73cc7de2b99f3cf9dd8ecd887c900ef4042944eb3f96351eeb4459d4161",
+        "dca6953f37104d12117921a9e5768dc9afba4e8aaeb8b300d416a1b26e0caab8",
+    ),
+    (
+        "bancor_converter_registry_evt_converter_anchor_removed",
+        1,
+        "add7a73cc7de2b99f3cf9dd8ecd887c900ef4042944eb3f96351eeb4459d4161",
+        "dca6953f37104d12117921a9e5768dc9afba4e8aaeb8b300d416a1b26e0caab8",
+    ),
+    (
+        "bancor_converter_registry_evt_convertible_token_added",
+        1,
+        "4716ac331012cb82146a656e35b4bb1ed52b1690c97803c4761fcdb1dda2812d",
+        "913f8871d1f11660d4b1355f719dc8f72dc75ae0439ed48c42cfdfae9321a0a0",
+    ),
+    (
+        "bancor_converter_registry_evt_convertible_token_removed",
+        1,
+        "4716ac331012cb82146a656e35b4bb1ed52b1690c97803c4761fcdb1dda2812d",
+        "913f8871d1f11660d4b1355f719dc8f72dc75ae0439ed48c42cfdfae9321a0a0",
+    ),
+    (
+        "bancor_converter_registry_evt_liquidity_pool_added",
+        1,
+        "6e0b219ede1a4070342162c9e352f0a01f87d6bc6cfd5c7c253897e37bcbfd38",
+        "5c77782b839d480e0b160e629f2d8ea8d8da23f672b92a3ee3c41e37df907add",
+    ),
+    (
+        "bancor_converter_registry_evt_liquidity_pool_removed",
+        1,
+        "6e0b219ede1a4070342162c9e352f0a01f87d6bc6cfd5c7c253897e37bcbfd38",
+        "5c77782b839d480e0b160e629f2d8ea8d8da23f672b92a3ee3c41e37df907add",
+    ),
+    (
+        "bancor_converter_registry_evt_smart_token_added",
+        1,
+        "e567650718ca0ffc38e492ac396152b63094a844337e630e4c7e04869cd7c4e3",
+        "ef3999c79149a58b025c8b204344e35f6ffc4876a1c79652cc36f6ae4df75116",
+    ),
+    (
+        "bancor_converter_registry_evt_smart_token_removed",
+        1,
+        "e567650718ca0ffc38e492ac396152b63094a844337e630e4c7e04869cd7c4e3",
+        "ef3999c79149a58b025c8b204344e35f6ffc4876a1c79652cc36f6ae4df75116",
+    ),
+    (
+        "bancor_converter_factory_evt_new_converter",
+        1,
+        "3d46125ffa33e19f3ae8df4ef0d185e4d8e73d0744b09bb60889975824218dab",
+        "decfba6794cb686dc748894a3b86d788957b18f78cd2c6281c1f60b6f776d6b6",
+    ),
+    (
+        "bancor_bancor_converter_factory_evt_new_converter",
+        1,
+        "67db2e5c0162824ad35812cd4c76d171ad3bfc465668b82b972d61e3353c090a",
+        "ec9df530732ce46e2a62152dece8ad7c5dcf60161d8268d39b0b9b9edc737f14",
+    ),
+    (
+        "cow_gpv2_settlement_evt_interaction",
+        1,
+        "1d39f0f011bc9e8379d9b902c7cc0b50df49ba36cc4529acff9112f32089d698",
+        "6677bf4542323d536b3610ddd30693bb26f520dbe30f5238b4506db55bbcf87e",
+    ),
+    (
+        "cow_gpv2_settlement_evt_order_invalidated",
+        1,
+        "73d71d423840e79a275fd8955009f585691feea7e09a7cc0fb80f351a8b751d2",
+        "f6663be8a6ff41c73dc5cb7992e3cf465bc32bede437ad5c7dea319f4aeff7d6",
+    ),
+    (
+        "cow_gpv2_settlement_evt_pre_signature",
+        1,
+        "47f82e044b0fe9af3c39671e26c70cb5e785998df3e2430effc3b0b1bedaa17c",
+        "4aff2ab6b13703d58eac06c139948082e9bf9995a8b3958d86cb5d91af04707d",
+    ),
+    (
+        "cow_gpv2_settlement_evt_settlement",
+        1,
+        "9e8ac6c704f757e5e2241ad5a3ba8e568e85cad6bce6516453ed2f434160933c",
+        "6095de7519846b8a2b9428483239b9b25ecb17ac06af59d94cf02a3bed075372",
+    ),
+    (
+        "cow_gpv2_settlement_evt_trade",
+        1,
+        "f2564a19d3a73887e0f3c5b7172dfb7b9f6c4ce3face43b7f0ea2c671e4bbf53",
+        "7b54240052a7a1c931caaa35d00bd4184c1febeed39e1d7b021cfba70c635267",
+    ),
+    (
+        "curve_pool_evt_token_exchange",
+        1,
+        "fc4c4a312e375c2faca3e4f629fc7db1cbbac3233e2d95c9c2ddf6bdb02e7952",
+        "eda4f3dd4b9d979bb7403e10f7fc1afe9c54ee88dde2b6fa3ba1d5ceb37ba9ed",
+    ),
+    (
+        "curve_pool_evt_add_liquidity",
+        1,
+        "d3754367faa9d8462cf50284dca11330d5ea1a68e89c4ff2e11c980b7002f3d1",
+        "1ef16c078137cef5f7feab2c29e2a646be6d7790531671d560290f168db01ee9",
+    ),
+    (
+        "curve_pool_evt_remove_liquidity",
+        1,
+        "cb5ba20983e3b82f7ef48cf2ae5d25aee2f367e7b8131b9cefbf2501170acadb",
+        "5ca2c2240646db98e786a7e9a29ce2ec7c1b49149e841b585da3f1d3d765d2aa",
+    ),
+    (
+        "curve_pool_evt_remove_liquidity_one",
+        1,
+        "c9bfb175ddd16512cad3ff250814ba8fcac141512aeba03c5ea7a111cca4abcb",
+        "8bd95524ed83afd0843a6e6b9aae16a9ad60d5874e6818b259b7bd9e316f5d87",
+    ),
+    (
+        "curve_pool_evt_remove_liquidity_imbalance",
+        1,
+        "d3754367faa9d8462cf50284dca11330d5ea1a68e89c4ff2e11c980b7002f3d1",
+        "1ef16c078137cef5f7feab2c29e2a646be6d7790531671d560290f168db01ee9",
+    ),
+    (
+        "curve_factory_evt_plain_pool_deployed",
+        1,
+        "f28afabdcd5d6d3d42c64a87cdee6b87a301fb4d75d51aee1fea31a9f490821f",
+        "ec318346acf71bf56130ce0fae86ef00fbf037fb1c159713db5cd85cc3f4a018",
+    ),
+    (
+        "curve_factory_evt_meta_pool_deployed",
+        1,
+        "6551c93f6cd28f110b435fb57d4038e3789a88e5b429955427de89c203924724",
+        "3af0ed08702fe9060e1f8b8ec0ad0e8f34eb7007b5cc35499a52600365b9b03f",
+    ),
+    (
+        "curve_factory_evt_base_pool_added",
+        1,
+        "606a5afd2edb52a51b0ca94062404db63a93014fead11106e8dfafd9b94843de",
+        "50ac6a10df96836edb2be60c590ad6ba417cee55696f4c6cff19226a1ca7e14e",
+    ),
+    (
+        "curve_factory_evt_liquidity_gauge_deployed",
+        1,
+        "5c3c77c0f2b8ddca48ba82135ac7c9eb4ad2f4282383dd06cd5285ecec0d5e80",
+        "ff41a3d4b255122e20747bd695256d57620b1e23391f8217379b2f109bf2a267",
+    ),
+    (
+        "curve_cryptoswap_evt_token_exchange",
+        1,
+        "fc4c4a312e375c2faca3e4f629fc7db1cbbac3233e2d95c9c2ddf6bdb02e7952",
+        "312d5a68eab4ae79ca7325a6c9185a248994185e3684cc7111621a7a728707e2",
+    ),
+    (
+        "curve_cryptoswap_evt_add_liquidity",
+        1,
+        "b2ee9e46f7c1861076e15dc7220448d229ef3281d6275ea90eec00cff3bed647",
+        "a2e6c7dec1ce4f0ac03d2e7f862e00aa64f621c0d01368cf07d83909c9bd687b",
+    ),
+    (
+        "curve_cryptoswap_evt_remove_liquidity",
+        1,
+        "5b1317ba48de6d4a20b25c4b96423540b6835fd50a27fcd425f5b64dfd7ce2c9",
+        "87b4adfa44deb731ece3c0ccf5a3ce7546fa89684571ab13d2753386bb980f5a",
+    ),
+    (
+        "curve_cryptoswap_evt_remove_liquidity_one",
+        1,
+        "795368f3430bfdf59136acfa7d9c9dabaaa061563b8ed21c03a1e7f91f6acfa6",
+        "a4a5afd56067a9c4585a00f599e9ab68827695158245d3dc0b766ee03497979d",
+    ),
+    (
+        "curve_cryptoswap_evt_claim_admin_fee",
+        1,
+        "b4ea01990e5bc52893e29846b084eea64d41c2da3d47240613d517bf4b4685de",
+        "4794ff9ea8e22b21bf82f0d2873d79c69fd4e7e9c1e181f2fd3410e57b5170c7",
+    ),
+    (
+        "curve_cryptoswap_factory_evt_crypto_pool_deployed",
+        1,
+        "15b0805330d60c4296e9e6dd27dc0f7ea667ed9b1582d68406e62740ee6d4bea",
+        "02bdba590e0c21402d038372d85890957c546c13a865cf19697723ff5638ce4e",
+    ),
+    (
+        "curve_cryptoswap_factory_evt_liquidity_gauge_deployed",
+        1,
+        "b09f6f1aeacde5b2d2172ff3f6996c2e041776f9f24dcf7ec2ba100eb4e71093",
+        "4b761f0ce9075cf0fce55462ac3d9ebdce62e404061423d6aad48a156c22a646",
+    ),
+    (
+        "dodo_v2_route_proxy_evt_order_history",
+        1,
+        "49120e341bf850cb5586469463b6686c3f62e18d0c0ebbf5fc8a714df4f689e1",
+        "f646ac99cc9763f9a5cbe952ab44801914d1f00b636afb45c801315453bb6352",
+    ),
+    (
+        "kyber_elastic_pool_evt_burn_r_tokens",
+        1,
+        "279f3dc28c580de711c76fa66f693ae74cef1bbadccdd2a66042cc5ac2abd880",
+        "85a5942986ee4aa33212f947b58cdd602cd1a4ca0e1a8f946029c9fd47d6a3bd",
+    ),
+    (
+        "traderjoe_lb_pair_evt_swap",
+        1,
+        "1f9c9565a3bd0b76ac9882250931276dac79b8ed6ac143b7ebcbb0e44e56e4b2",
+        "c9bfa8fb97d2ca5c951c04e26b4849980b813a48c8f5475e39de06210784ac72",
+    ),
+    (
+        "traderjoe_lb_pair_evt_deposited_to_bins",
+        1,
+        "09664427d665df93f864d3820602cdddd8e61c8ce514a365f474d04cd36b897f",
+        "cc5c5ba2e04ffd20af75c71ddc53bab83e316f753eca959c290b76312f754085",
+    ),
+    (
+        "traderjoe_lb_pair_evt_withdrawn_from_bins",
+        1,
+        "09664427d665df93f864d3820602cdddd8e61c8ce514a365f474d04cd36b897f",
+        "cc5c5ba2e04ffd20af75c71ddc53bab83e316f753eca959c290b76312f754085",
+    ),
+    (
+        "traderjoe_lb_pair_evt_composition_fees",
+        1,
+        "343272441ddc463f145dad2dc7118ea600a7623d476be366d7a9468baedbc63f",
+        "cfdd87480418942135df788442cd3d055bddb383f0af35f456bd359bfb39e9cc",
+    ),
+    (
+        "traderjoe_lb_factory_evt_lb_pair_created",
+        1,
+        "39bcb75429bc653d32037b702e50c2cf9521724b347d0fb3f8a8905e4ca38f34",
+        "700e73f343c75333f8444ba1ac72cd23dcd3b61b7b639ea641f93cc5222fea23",
+    ),
+    (
+        "woofi_woo_pp_v2_evt_woo_swap",
+        1,
+        "b7f4fa10e228db0d3d0005527b476abfa688a3137f0984741642a0e1b5746ec2",
+        "4273cc6b1d5d59fb53b2c14987c71baa2ded4ca97e7e0651973be7ee35ab5e8d",
     ),
 ];
 

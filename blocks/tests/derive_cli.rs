@@ -22,16 +22,13 @@
 
 mod common;
 
-#[cfg(debug_assertions)]
 use std::collections::BTreeSet;
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 
 use chrono::NaiveDate;
 use common::derive::small::{small_day, SmallLake, SMALL_FIRST};
-#[cfg(debug_assertions)]
-use common::derive::DerivedTable;
-use common::derive::{derive_job, Root, Run};
+use common::derive::{derive_job, DerivedTable, Root, Run};
 use deltalake_core::arrow::array::RecordBatch;
 use deltalake_core::arrow::compute::concat_batches;
 use deltalake_core::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -793,6 +790,116 @@ async fn assert_protocols(roots: &SmallLake, head: i64) -> Vec<&'static str> {
     filled
 }
 
+/// Start with the v1.10 inventory, then add the rest in the same root.
+/// Every event occurs once on both the open day and the backfill day.
+#[tokio::test]
+async fn adding_protocols_backfills_only_new_tables_and_preserves_typed_values() {
+    use fireparq_derive::tables::testing::{bytes, event_log};
+    use fireparq_derive::testing::Chain;
+    let roots = SmallLake::with_chain(Chain::new(d(1), FIRST, 100));
+    roots
+        .flush_with(FIRST, FIRST + 199, |rows| {
+            let succeeded: BTreeSet<_> = rows
+                .transactions
+                .iter()
+                .filter(|tx| tx.status == "SUCCEEDED")
+                .map(|tx| (tx.block_num, tx.index))
+                .collect();
+            let other = bytes(0xee, 32);
+            let mut logs = rows.logs.iter_mut().filter(|log| {
+                log.topics[0].as_ref() == Some(&other)
+                    && succeeded.contains(&(log.block_num, log.tx_index))
+            });
+            for event in tables::protocols::events() {
+                let log = logs.next().unwrap();
+                let emitted = event_log(event, 0, 1, 0);
+                log.topics = emitted.topics;
+                log.data = emitted.data;
+            }
+        })
+        .await;
+    let root = roots.root.join("protocols");
+    let output = Root::local(&root);
+    let tables: Vec<_> = tables::protocols()
+        .iter()
+        .map(|spec| spec.name.to_owned())
+        .collect();
+    let original = &tables[..25];
+    assert!(original.iter().all(|name| name.starts_with("uniswap_")));
+    let first = derive_job(
+        "protocols",
+        &roots.root,
+        &roots.source(),
+        &output,
+        &["--tables", &original.join(",")],
+        &[],
+    )
+    .await;
+    first.assert_ok();
+    let logs = || {
+        original
+            .iter()
+            .map(|name| common::delta_log(&root.join(name)))
+            .collect::<Vec<_>>()
+    };
+    let before = logs();
+    let upgraded = derive_job("protocols", &roots.root, &roots.source(), &output, &[], &[]).await;
+    upgraded.assert_ok();
+    assert_eq!(logs(), before, "no commits to existing tables");
+    assert_eq!(common::delta_tables(&root).len(), 80);
+    for spec in tables::protocols() {
+        // Read the active Parquet files through delta-rs even on machines
+        // without the optional DuckDB CLI.
+        let snapshot = DerivedTable::open(&output, spec.name).await;
+        let rows = snapshot.rows().await;
+        assert_eq!(
+            rows.column("date"),
+            [d(1).to_string(), d(2).to_string()],
+            "{}",
+            spec.name
+        );
+        if original.iter().any(|name| name == spec.name) {
+            assert!(upgraded.steps(spec).is_empty());
+        } else {
+            assert_eq!(
+                upgraded.steps(spec),
+                [
+                    ("start".to_owned(), d(2).to_string()),
+                    ("backfill".to_owned(), d(1).to_string()),
+                ],
+                "{}",
+                spec.name
+            );
+        }
+    }
+    let idle = derive_job("protocols", &roots.root, &roots.source(), &output, &[], &[]).await;
+    idle.assert_ok();
+    assert!(idle.of("date").is_empty());
+
+    if let Some(duckdb) = common::DuckDb::open(&roots.root) {
+        for (name, count) in common::duckdb_counts(&duckdb, &root, &tables) {
+            assert_eq!(count, 2, "{name}");
+        }
+        let rows = duckdb.query(
+            "SELECT 'pool' AS q, token_config[1].token AS token, token_config[1].pays_yield_fees AS pays,
+                    liquidity_management.enable_donation AS donation
+             FROM delta_scan('protocols/balancer_v3_vault_evt_pool_registered');
+             SELECT 'curve' AS q, len(token_amounts) AS n, token_amounts[1] AS amount
+             FROM delta_scan('protocols/curve_pool_evt_add_liquidity');
+             SELECT 'cow' AS q, order_uid FROM delta_scan('protocols/cow_gpv2_settlement_evt_trade');"
+        );
+        assert_eq!(rows["pool"][0]["token"], bytes(1, 20));
+        assert_eq!(rows["pool"][0]["pays"], false);
+        assert_eq!(rows["pool"][0]["donation"], false);
+        assert_eq!(common::number(&rows["curve"][0]["n"]), 3);
+        assert_eq!(
+            rows["curve"][0]["amount"],
+            "454086624460063511464984254936031011189294057512315937409637584344757371137"
+        );
+        assert_eq!(rows["cow"][0]["order_uid"], "0x01");
+    }
+}
+
 /// The protocols job killed inside a step its tables share: the tables
 /// before the one the fault names have committed the step, the others have
 /// only files no commit names. The next run, with no fault and no operator
@@ -983,7 +1090,7 @@ fn the_help_of_derive_lists_both_jobs_and_each_job_its_options() {
     let derive = help(&["derive", "--help"]);
     for line in [
         "  core       The EVM core tables, erc20_transfers and native_transfers, from an EVM lake",
-        "  protocols  The EVM protocols tables, one per event of a DEX protocol (Uniswap V1 to V4), \
+        "  protocols  The EVM protocols tables, one per DEX event, \
          from an EVM lake",
     ] {
         assert!(derive.contains(line), "{line}\n{derive}");
@@ -997,7 +1104,7 @@ fn the_help_of_derive_lists_both_jobs_and_each_job_its_options() {
         protocols.replace("fireparq derive protocols [OPTIONS]", ""),
         core.replace("fireparq derive core [OPTIONS]", "").replace(
             "The EVM core tables, erc20_transfers and native_transfers, from an EVM lake",
-            "The EVM protocols tables, one per event of a DEX protocol (Uniswap V1 to V4), \
+            "The EVM protocols tables, one per DEX event, \
                  from an EVM lake"
         )
     );

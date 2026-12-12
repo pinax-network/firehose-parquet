@@ -2316,3 +2316,24 @@ async fn a_read_with_several_tables_conditions_takes_the_rows_any_of_them_takes(
             .count()
     );
 }
+
+#[test]
+fn event_rows_index_is_per_batch_and_preserves_source_order() {
+    let specs = sharing();
+    let mut index = EventRows::new(&specs);
+    let emit = |event| rows::event_log(event, 0, 1, 0);
+    let other = Log::transfer(0, 1, 2, rows::word(3));
+    index.index(&logs(&[
+        emit(EMITTED[0]),
+        other.clone(),
+        emit(EMITTED[1]),
+        other.topic(0, None),
+        emit(EMITTED[0]),
+    ]));
+    assert_eq!(index.rows(&specs[0]), None);
+    assert_eq!(index.rows(&specs[1]), Some(&[0, 4][..]));
+    assert_eq!(index.rows(&specs[2]), Some(&[2][..]));
+    index.index(&logs(&[emit(EMITTED[1])]));
+    assert_eq!(index.rows(&specs[1]), Some(&[][..]));
+    assert_eq!(index.rows(&specs[2]), Some(&[0][..]));
+}

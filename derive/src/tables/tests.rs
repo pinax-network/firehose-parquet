@@ -113,7 +113,7 @@ fn table_names_are_unique_lowercase_identifiers_found_by_name() {
 /// NULL.
 #[test]
 fn the_tables_have_exactly_the_designed_columns_in_order() {
-    let columns = |spec: &TableSpec| -> Vec<(&str, &str, &str)> {
+    let columns = |spec: &TableSpec| -> Vec<(&str, String, &str)> {
         spec.columns
             .iter()
             .map(|column| {
@@ -140,6 +140,7 @@ fn the_tables_have_exactly_the_designed_columns_in_order() {
             ("tx_from", "string", "transactions.from"),
             ("tx_to", "string", "transactions.to"),
         ]
+        .map(|(name, ty, source)| (name, ty.to_owned(), source))
     );
     assert_eq!(erc20_transfers::SPEC.key, ["block_num", "block_index"]);
     assert_eq!(
@@ -160,6 +161,7 @@ fn the_tables_have_exactly_the_designed_columns_in_order() {
             ("tx_from", "string", "transactions.from"),
             ("tx_to", "string", "transactions.to"),
         ]
+        .map(|(name, ty, source)| (name, ty.to_owned(), source))
     );
     assert_eq!(
         native_transfers::SPEC.key,
@@ -475,6 +477,20 @@ fn a_shape_is_name_type_and_nullability_in_order() {
     ]);
     assert_eq!(foreign[0].to_string(), "value decimal(38,10)");
     assert_eq!(foreign[1].to_string(), "when timestamp_ntz NOT NULL");
+}
+
+#[test]
+fn nested_nullability_is_part_of_a_derived_table_shape() {
+    let shape = |element_nullable, field_nullable| {
+        let fields = [StructField::new("token", DataType::STRING, field_nullable)];
+        let item = DataType::Struct(Box::new(StructType::try_new(fields).unwrap()));
+        let ty = DataType::Array(Box::new(ArrayType::new(item, element_nullable)));
+        shape_of(&[StructField::new("tokens", ty, false)])
+    };
+    let required = shape(false, false);
+    assert_eq!(required[0].ty, "array<struct<token: string>>");
+    assert_ne!(required, shape(true, false));
+    assert_ne!(required, shape(false, true));
 }
 
 #[test]

@@ -40,11 +40,12 @@
 #
 # `fireparq derive protocols` (new in v1.10.0, #762) is the same three
 # CronJobs for the protocols tier: `args: ["derive", "protocols"]`, a root of
-# its own (`eth-protocols-v1-datasets`), its 25 tables in the maintenance
-# jobs' LAKE_TABLES, and a policy that allows all 25 before the first run,
-# which creates every one of them. Its sizing is not measured on a
-# production lake yet: run it by hand first (docs/derived-tables.md, "The
-# protocols job").
+# its own (`eth-protocols-v1-datasets`), its tables in the maintenance
+# jobs' LAKE_TABLES, and a policy that allows every table before the first run
+# (25 on the pinned 1.10.0 image, 80 with the expanded DEX inventory).
+# The job creates every table. Start with DERIVE_CONCURRENCY=1 and measure
+# memory and time on the target lake before raising it (docs/derived-tables.md,
+# "The protocols job").
 #
 # One derive run per output root at a time (`concurrencyPolicy: Forbid`). A
 # run takes no lock: a killed run leaves nothing to release, and a second run

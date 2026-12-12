@@ -14,6 +14,13 @@ empty when the release is cut.
 
 ## New features
 
+- `fireparq derive protocols` adds 55 [event tables](../schemas/evm-protocols.md)
+  for Aerodrome, Balancer V3, Bancor, CoW Protocol, Curve, DODO V2, Kyber
+  Elastic, Trader Joe and WOOFi (#762). Booleans, arrays and structs keep
+  their types. The 25 Uniswap tables keep their schemas and decoder versions.
+  Use the existing protocols root. [Expand its policies and table
+  lists](../derived-tables.md#the-protocols-job) before the first run.
+
 ## Fixes
 
 ## Performance

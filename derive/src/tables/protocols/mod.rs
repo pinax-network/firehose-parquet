@@ -1,42 +1,42 @@
 //! The protocols tier (#762): the events of DEX protocols, one table each.
 //!
-//! The events are those `pinax-network/substreams-evm-dex` decodes, with the
-//! parameters of the ABIs it decodes them by (`substreams-abis`). The first
-//! are the Uniswap family, V1 to V4. An event is data ([`Event`]): this
-//! module only lists them, and [`super::event`] makes each one's table and
-//! derives its rows.
+//! The EVM events follow `pinax-network/substreams-evm-dex` at `d8c3634`
+//! and its pinned `substreams-abis` v2.0.0 at `6d4dd57`.
+//! This module lists each [`Event`]. [`super::event`] builds its table
+//! specification and derives the rows.
 //!
-//! What is deliberately not here:
+//! The tier leaves out three groups.
 //!
-//! - an event with a parameter that is not one ABI word (an array, a string,
-//!   a struct): [`super::abi`] reads words only;
-//! - a protocol's administration: ownership, controllers, implementation
-//!   changes, pauses, the fee tiers a factory allows. Many of those
-//!   signatures are not particular to a protocol
-//!   (`OwnerChanged(address,address)`), and a table exists wherever its
-//!   signature was emitted once. The exception is a setting that changes
-//!   what a trade pays and that no trade's event carries: Uniswap V3's
-//!   `SetFeeProtocol` and V4's `ProtocolFeeUpdated` are tables;
-//! - anything a row cannot say alone: pools with their tokens, prices,
-//!   swaps normalized across protocols. Those need state, and are other
-//!   tables.
+//! - Tron-only events (SunPump and JustSwap's `TrxPurchase`).
+//! - The admin events listed in #762, such as ownership changes, pauses
+//!   and parameter setters. Many contracts emit the same signatures.
+//!   Uniswap V3's `SetFeeProtocol` and V4's `ProtocolFeeUpdated` stay in
+//!   the tier because the swap event omits the protocol's share.
+//! - Pool registries, prices and swaps normalized across protocols. These
+//!   need state beyond a single event.
 //!
-//! A table belongs to the protocol whose ABI declares its event, and holds
-//! that event from every contract that emits it: a fork's pools are rows of
-//! the protocol's tables. So no two tables may share a signature
-//! (`topic0`); a signature two protocols declare is one table, under the
-//! name of the first.
+//! A table holds the event from every contract that emits it, including
+//! forks. Each signature (`topic0`) belongs to one table, named for the
+//! first protocol to declare it.
 //!
-//! Adding an event is adding it to [`EVENTS`]: a new table, and nothing
-//! that changes a table that exists. Changing an event's parameters, their
-//! types or their columns is a new table too (#762, "One root for every
-//! protocol"); a fix of the rules that leaves the columns alone raises the
-//! table's decoder version.
+//! Adding an event to [`EVENTS`] adds a table and leaves existing tables
+//! alone. Changing an event's parameters, types or columns also needs a
+//! new table (#762, "One root for every protocol"). A fix to the rules
+//! that preserves the columns raises the table's decoder version.
 
+pub mod aerodrome;
+pub mod balancer;
+pub mod bancor;
+pub mod cow;
+pub mod curve;
+pub mod dodo;
+pub mod kyber_elastic;
+pub mod traderjoe;
 pub mod uniswap_v1;
 pub mod uniswap_v2;
 pub mod uniswap_v3;
 pub mod uniswap_v4;
+pub mod woofi;
 
 #[cfg(test)]
 mod tests;
@@ -46,9 +46,8 @@ use std::sync::LazyLock;
 use super::event::{self, Event};
 use super::TableSpec;
 
-/// Every event of the tier, in the order a run handles their tables: by
-/// protocol, a pool's events before its factory's.
-static EVENTS: [&Event; 25] = [
+/// Every event of the tier in run order, grouped by protocol and contract.
+static EVENTS: [&Event; 80] = [
     &uniswap_v1::TOKEN_PURCHASE,
     &uniswap_v1::ETH_PURCHASE,
     &uniswap_v1::ADD_LIQUIDITY,
@@ -74,6 +73,61 @@ static EVENTS: [&Event; 25] = [
     &uniswap_v4::MODIFY_LIQUIDITY,
     &uniswap_v4::DONATE,
     &uniswap_v4::PROTOCOL_FEE_UPDATED,
+    &aerodrome::SWAP,
+    &aerodrome::SYNC,
+    &aerodrome::BURN,
+    &aerodrome::FEES,
+    &aerodrome::CLAIM,
+    &aerodrome::POOL_CREATED,
+    &balancer::SWAP,
+    &balancer::LIQUIDITY_ADDED,
+    &balancer::LIQUIDITY_REMOVED,
+    &balancer::POOL_INITIALIZED,
+    &balancer::POOL_REGISTERED,
+    &bancor::ACTIVATION,
+    &bancor::CONVERSION,
+    &bancor::LIQUIDITY_ADDED,
+    &bancor::LIQUIDITY_REMOVED,
+    &bancor::TOKEN_RATE_UPDATE,
+    &bancor::CONVERTER_ANCHOR_ADDED,
+    &bancor::CONVERTER_ANCHOR_REMOVED,
+    &bancor::CONVERTIBLE_TOKEN_ADDED,
+    &bancor::CONVERTIBLE_TOKEN_REMOVED,
+    &bancor::LIQUIDITY_POOL_ADDED,
+    &bancor::LIQUIDITY_POOL_REMOVED,
+    &bancor::SMART_TOKEN_ADDED,
+    &bancor::SMART_TOKEN_REMOVED,
+    &bancor::NEW_CONVERTER,
+    &bancor::LEGACY_NEW_CONVERTER,
+    &cow::INTERACTION,
+    &cow::ORDER_INVALIDATED,
+    &cow::PRE_SIGNATURE,
+    &cow::SETTLEMENT,
+    &cow::TRADE,
+    &curve::POOL_TOKEN_EXCHANGE,
+    &curve::POOL_ADD_LIQUIDITY,
+    &curve::POOL_REMOVE_LIQUIDITY,
+    &curve::POOL_REMOVE_LIQUIDITY_ONE,
+    &curve::POOL_REMOVE_LIQUIDITY_IMBALANCE,
+    &curve::FACTORY_PLAIN_POOL_DEPLOYED,
+    &curve::FACTORY_META_POOL_DEPLOYED,
+    &curve::FACTORY_BASE_POOL_ADDED,
+    &curve::FACTORY_LIQUIDITY_GAUGE_DEPLOYED,
+    &curve::CRYPTOSWAP_TOKEN_EXCHANGE,
+    &curve::CRYPTOSWAP_ADD_LIQUIDITY,
+    &curve::CRYPTOSWAP_REMOVE_LIQUIDITY,
+    &curve::CRYPTOSWAP_REMOVE_LIQUIDITY_ONE,
+    &curve::CRYPTOSWAP_CLAIM_ADMIN_FEE,
+    &curve::CRYPTOSWAP_FACTORY_CRYPTO_POOL_DEPLOYED,
+    &curve::CRYPTOSWAP_FACTORY_LIQUIDITY_GAUGE_DEPLOYED,
+    &dodo::ORDER_HISTORY,
+    &kyber_elastic::BURN_R_TOKENS,
+    &traderjoe::SWAP,
+    &traderjoe::DEPOSITED_TO_BINS,
+    &traderjoe::WITHDRAWN_FROM_BINS,
+    &traderjoe::COMPOSITION_FEES,
+    &traderjoe::LB_PAIR_CREATED,
+    &woofi::WOO_SWAP,
 ];
 
 /// One specification per event, made once.
