@@ -371,7 +371,7 @@ impl Decoder {
         let rules = match spec.derivation {
             Derivation::Erc20Transfers => Rules::Erc20Transfers(erc20_transfers::Rules::new()),
             Derivation::NativeTransfers => Rules::NativeTransfers(native_transfers::Rules::new()),
-            Derivation::Erc20Balances | Derivation::NativeBalances => {
+            Derivation::Erc20Balances | Derivation::NativeBalances | Derivation::BalanceInputs => {
                 panic!("balance projections need the original Extended block")
             }
             Derivation::Event(event) => {

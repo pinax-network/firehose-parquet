@@ -7,6 +7,7 @@
 //! follows it, as in `fireparq derive core --source s3://eth-v1-datasets
 //! --output s3://eth-core-v1-datasets`. The daily job reads balance
 //! observations in the Core root and pins UTC boundaries in the raw lake.
+//! The inputs job saves the Extended data that Core can reuse for balances.
 //!
 //! What the job reports as a `config_error` line (a missing or overlapping
 //! root, a root with a control character, an unknown table, a zero
@@ -63,6 +64,13 @@ pub enum DeriveJob {
         mut_arg("aws_region", |arg| arg.help(AWS_REGION_HELP))
     )]
     Protocols(JobArgs),
+
+    /// Save Extended EVM balance inputs under a private root for Core to reuse
+    #[command(
+        after_long_help = SETTINGS_HELP,
+        mut_arg("aws_region", |arg| arg.help(AWS_REGION_HELP))
+    )]
+    Inputs(JobArgs),
 }
 
 impl DeriveJob {
@@ -72,19 +80,23 @@ impl DeriveJob {
             DeriveJob::Core(_) => "core",
             DeriveJob::Daily(_) => "daily",
             DeriveJob::Protocols(_) => "protocols",
+            DeriveJob::Inputs(_) => "inputs",
         }
     }
 
     /// The job's options, which every job takes alike.
     pub const fn args(&self) -> &JobArgs {
         match self {
-            DeriveJob::Core(args) | DeriveJob::Daily(args) | DeriveJob::Protocols(args) => args,
+            DeriveJob::Core(args)
+            | DeriveJob::Daily(args)
+            | DeriveJob::Protocols(args)
+            | DeriveJob::Inputs(args) => args,
         }
     }
 }
 
 /// `fireparq derive <job> --help` on `--aws-region`.
-pub const AWS_REGION_HELP: &str = "AWS region of both roots (default: us-east-1)";
+pub const AWS_REGION_HELP: &str = "AWS region of all roots (default: us-east-1)";
 
 /// Options shared across derive jobs.
 #[derive(Args, Clone)]
@@ -122,9 +134,9 @@ pub struct JobArgs {
     )]
     pub tables: Option<TableList>,
 
-    /// Core only. Replay final Extended EVM blocks for the balance tables
-    /// at this Firehose gRPC URL, checking each against the source lake.
-    /// Without it the default core job derives transfers only.
+    /// Replay final Extended EVM blocks from this Firehose gRPC URL,
+    /// checking each against the source lake. Required for inputs.
+    /// Optional for Core balances, mutually exclusive with --balance-inputs.
     #[arg(
         long,
         env = "DERIVE_BALANCES_ENDPOINT",
@@ -133,6 +145,18 @@ pub struct JobArgs {
         help_heading = "Derived tables"
     )]
     pub balances_endpoint: Option<String>,
+
+    /// Core only. Read saved balance inputs from the private output of
+    /// `derive inputs`. Use a separate s3://<bucket>[/<prefix>] or absolute
+    /// local directory. Specify native_balances, erc20_balances or both in --tables.
+    #[arg(
+        long,
+        env = "DERIVE_BALANCE_INPUTS",
+        value_name = "ROOT",
+        hide_env_values = true,
+        help_heading = "Derived tables"
+    )]
+    pub balance_inputs: Option<String>,
 
     /// Start no date after this many seconds; the dates in flight finish and
     /// the next run continues (0: no time limit)
@@ -175,7 +199,7 @@ pub struct JobArgs {
     pub concurrency: u32,
 
     /// Start another file at a block boundary (daily: an account boundary)
-    /// once one holds this many rows
+    /// once one holds this many rows (inputs caps this at 256 blocks)
     #[arg(
         long,
         env = "DERIVE_FILE_ROWS",
@@ -303,19 +327,24 @@ Settings (a flag, or its environment variable; an empty value is unset):
   DERIVE_TABLES                   --tables: comma-separated tables (default: every table the source can feed)
   DERIVE_MAX_SECONDS              Seconds after which no date is started: the dates in flight finish and
                                   the next run continues (default 600; 0: no limit)
-  DERIVE_BALANCES_ENDPOINT        Core balance tables only. Extended Firehose URL, using provider-scoped
-                                  Pinax credentials. Without a URL the core default is transfers only
+  DERIVE_BALANCES_ENDPOINT        Extended Firehose URL using provider-scoped Pinax credentials.
+                                  Required for inputs. Core can use this or DERIVE_BALANCE_INPUTS
+  DERIVE_BALANCE_INPUTS           --balance-inputs: private output of derive inputs, read only by Core.
+                                  Select only native_balances, erc20_balances or both with --tables.
+                                  Without either balance source, Core defaults to transfers
   DERIVE_MAX_DATES                Dates a table backfills, rebuilds or refills per run (default: no cap;
                                   0: none, the run only follows the source's newest blocks)
   DERIVE_CONCURRENCY              Dates of a backfill batch derived at once (default 2); heads, refills and
                                   seals run one date at a time. A run with one 2026 Ethereum date in flight
                                   peaked at 850 MB
   DERIVE_FILE_ROWS                Rows after which an output file ends at a block boundary (default 4000000)
+                                  Inputs limits each file to 256 blocks
   DERIVE_ADOPT_SOURCE             --adopt-source: accept a source whose `blocks` table was recreated
-  AWS_ENDPOINT_URL_S3, AWS_REGION S3 endpoint (https; default AWS) and region (default us-east-1), of both roots
+                                  Unavailable with inputs or --balance-inputs
+  AWS_ENDPOINT_URL_S3, AWS_REGION S3 endpoint (https; default AWS) and region (default us-east-1) for all roots
   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
-                                  Credentials (both keys required for an s3:// output; without keys, an
-                                  s3:// source beside a local output is read unsigned; never printed)
+                                  Both keys required for an s3:// output or s3:// balance inputs.
+                                  The raw lake alone can be read unsigned. Credentials are never printed
 S3_ENDPOINT and AWS_ENDPOINT_URL are not read: a value that differs from AWS_ENDPOINT_URL_S3 is
 refused. AWS_S3_ALLOW_UNSAFE_RENAME=true is refused: every commit is a conditional put. A root with
 a control character, a bucket with a character a URL's host cannot hold or named `.` or `..`, an
@@ -326,12 +355,19 @@ control character (the line break that ends a Secret made from a file) are refus
 Exit status:
   0  Every table reached the source's newest block as the run first saw it, or was skipped because
      the source lacks its tables, or was left to another run that is ahead. An exhausted time
-     budget with history still to backfill is 0 too
+     budget with history still to backfill is 0 too. With --balance-inputs, the target is the
+     shared frontier. Reported lag still includes blocks waiting for capture
   1  A table failed, was refused or is inconsistent, or did not reach the source's newest block
   2  Configuration error: one config_error line, before any request. A value that is not a number,
      a list or a switch at all is a usage error instead: clap's message on stderr and no line
 
 Examples:
+  # Save Extended data once under a private root, then read it from Core
+  fireparq derive inputs --source /lake/mainnet --output /private/mainnet-inputs \\
+    --balances-endpoint https://eth.firehose.pinax.network:443
+  fireparq derive core --source /lake/mainnet --output /lake/mainnet-core \\
+    --balance-inputs /private/mainnet-inputs --tables native_balances,erc20_balances
+
   # Completed UTC days. Daily runs serially from existing Core observations.
   # --max-dates counts both catch-up and backfill dates per table.
   fireparq derive daily --source /lake/mainnet --output /lake/mainnet-core
@@ -427,6 +463,8 @@ mod tests {
             "DERIVE_SOURCE",
             "DERIVE_OUTPUT",
             "DERIVE_TABLES",
+            "DERIVE_BALANCES_ENDPOINT",
+            "DERIVE_BALANCE_INPUTS",
             "DERIVE_MAX_SECONDS",
             "DERIVE_MAX_DATES",
             "DERIVE_CONCURRENCY",
@@ -461,6 +499,8 @@ mod tests {
         assert!(SETTINGS_HELP.contains(&format!("(default {CONCURRENCY})")));
         assert!(SETTINGS_HELP.contains(&format!("(default {FILE_ROWS})")));
         // An example of each job, each into a root of its own.
+        assert!(SETTINGS_HELP.contains("fireparq derive inputs --source"));
+        assert!(SETTINGS_HELP.contains("--balance-inputs /private/mainnet-inputs"));
         assert!(
             SETTINGS_HELP.contains("DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core")
         );

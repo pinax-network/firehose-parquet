@@ -21,7 +21,7 @@ fn fixed_input(spec: &TableSpec) -> RecordBatch {
         Derivation::Erc20Transfers => logs(&mixed_logs()),
         Derivation::NativeTransfers => calls(&mixed_calls()),
         Derivation::Event(event) => logs(&mixed_event_logs(event)),
-        Derivation::Erc20Balances | Derivation::NativeBalances => {
+        Derivation::Erc20Balances | Derivation::NativeBalances | Derivation::BalanceInputs => {
             unreachable!("read from protobuf")
         }
     }

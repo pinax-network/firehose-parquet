@@ -788,7 +788,7 @@ async fn a_job_selects_among_the_tables_of_its_own_tier() {
 }
 
 #[test]
-fn balances_require_an_endpoint_and_keep_pinax_credentials_scoped() {
+fn direct_balance_replay_requires_an_endpoint_and_keeps_pinax_credentials_scoped() {
     let mut settings = roots("/lake/eth", "/lake/eth-core");
     settings.tables = Some(vec!["native_balances".into()]);
     assert!(refusal(&settings).contains("--balances-endpoint"));
@@ -821,6 +821,136 @@ fn balances_require_an_endpoint_and_keep_pinax_credentials_scoped() {
     }
     settings.tier = Tier::Protocols;
     assert!(settings.check(&env).unwrap().stream.is_none());
+}
+
+#[test]
+fn inputs_writer_requires_replay_and_limits_blocks_per_file() {
+    let mut settings = Settings {
+        tier: Tier::Inputs,
+        ..roots("/lake/eth", "/private/inputs")
+    };
+    assert!(refusal(&settings).contains("--balances-endpoint"));
+    settings.balances_endpoint = Some("http://127.0.0.1:1234".into());
+    let config = check(&settings).unwrap();
+    assert_eq!(config.tables, [&tables::tier(Tier::Inputs)[0]]);
+    assert!(config.stream.is_some());
+    assert!(config.balance_inputs.is_none());
+    assert_eq!(config.file_rows, 256);
+    settings.adopt_source = true;
+    assert!(refusal(&settings).contains("--adopt-source"));
+    settings.adopt_source = false;
+    settings.file_rows = 32;
+    assert_eq!(check(&settings).unwrap().file_rows, 32);
+    settings.file_rows = 0;
+    assert!(refusal(&settings).contains("--file-rows"));
+}
+
+#[test]
+fn saved_inputs_feed_only_explicit_core_balance_tables_without_replay() {
+    let mut settings = Settings {
+        balance_inputs: Some("/private/inputs".into()),
+        ..roots("/lake/eth", "/lake/eth-core")
+    };
+    for tables in [
+        None,
+        Some(vec!["native_transfers".into()]),
+        Some(vec!["native_balances".into(), "erc20_transfers".into()]),
+    ] {
+        settings.tables = tables;
+        assert!(refusal(&settings).contains("--tables"));
+    }
+    settings.tables = Some(vec!["native_balances".into(), "erc20_balances".into()]);
+    let config = check(&settings).unwrap();
+    assert_eq!(
+        config.tables,
+        [&tables::balances::ERC20, &tables::balances::NATIVE]
+    );
+    assert!(config.stream.is_none());
+    assert_eq!(config.file_rows, FILE_ROWS);
+    assert!(matches!(
+        config.balance_inputs,
+        Some(DeltaStore::Local { root }) if root == std::path::Path::new("/private/inputs")
+    ));
+    settings.balances_endpoint = Some("https://extended.example".into());
+    assert!(refusal(&settings).contains("--balances-endpoint"));
+    settings.balances_endpoint = None;
+    for (tier, daily) in [
+        (Tier::Core, true),
+        (Tier::Protocols, false),
+        (Tier::Inputs, false),
+    ] {
+        settings.tier = tier;
+        settings.daily = daily;
+        assert!(refusal(&settings).contains("--balance-inputs"));
+    }
+}
+
+#[test]
+fn private_inputs_must_be_separate_from_the_lake_and_core() {
+    for (source, output, invalid) in [
+        (
+            "/lake/eth",
+            "/core/eth",
+            [
+                "/lake/eth",
+                "/lake/eth/inputs",
+                "/lake",
+                "/core/eth",
+                "/core/eth/in",
+                "/core",
+            ],
+        ),
+        (
+            "s3://raw/eth",
+            "s3://core/eth",
+            [
+                "s3://raw/eth",
+                "s3://raw/eth/in",
+                "s3://raw",
+                "s3://core/eth",
+                "s3://core/eth/in",
+                "s3://core",
+            ],
+        ),
+    ] {
+        for inputs in invalid {
+            let settings = Settings {
+                tables: Some(vec!["native_balances".into()]),
+                balance_inputs: Some(inputs.into()),
+                ..roots(source, output)
+            };
+            assert!(refusal(&settings).contains("overlap"), "{inputs}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn private_inputs_on_s3_require_credentials_even_for_local_output() {
+    let job = Job::new();
+    let mut settings = Settings {
+        balance_inputs: Some("s3://private/eth/inputs".into()),
+        tables: Some(vec!["native_balances".into()]),
+        ..job.local()
+    };
+    for (key, secret) in [(None, None), (Some("key"), None), (None, Some("secret"))] {
+        settings.aws = job.aws(key, secret);
+        job.refuses(
+            settings.clone(),
+            &[],
+            "--balance-inputs or DERIVE_BALANCE_INPUTS is a private s3:// root: set \
+             AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY",
+        )
+        .await;
+    }
+    settings.aws = job.s3().aws;
+    let config = check(&settings).unwrap();
+    let store = config.balance_inputs.unwrap();
+    assert!(!client(&store).contains("skip_signature: true"));
+    assert_eq!(
+        store.table_url("test").unwrap().as_str(),
+        "s3://private/eth/inputs/test/"
+    );
+    job.assert_nothing_requested();
 }
 
 #[test]

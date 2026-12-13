@@ -24,7 +24,7 @@ FIREPARQ_DUCKDB=/path/to/duckdb-2.0.1 cargo test -p blocks --locked \
 cargo test -p fireparq-derive --lib --locked
 cargo test -p blocks --lib schema_docs --locked
 cargo test -p blocks --locked --test derive_cli --test derive_source_columns --test derive_equivalence \
-  --test derive_progress
+  --test derive_progress --test derive_balance_inputs
 
 # Build release (`fireparq`, the maintenance, reference and derive jobs included)
 cargo build --release -p blocks

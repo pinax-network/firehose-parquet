@@ -25,7 +25,7 @@ pub(crate) const BLOCKS: SourceTable = SourceTable {
     key: &[],
 };
 
-const fn column(
+pub(super) const fn column(
     name: &'static str,
     ty: ColumnType,
     source: &'static str,
@@ -41,19 +41,19 @@ const fn column(
     }
 }
 
-const NUMBER: Column = column(
+pub(super) const NUMBER: Column = column(
     "block_num",
     ColumnType::Long,
     "blocks.block_num",
     "Block number.",
 );
-const ID: Column = column(
+pub(super) const ID: Column = column(
     "block_id",
     ColumnType::String,
     "blocks.block_id",
     "Hash of the block, as `0x` and 64 lowercase hex digits.",
 );
-const TIME: Column = column(
+pub(super) const TIME: Column = column(
     "timestamp",
     ColumnType::Timestamp,
     "blocks.timestamp",
@@ -183,6 +183,18 @@ pub(crate) fn project(
     micros: i64,
     specs: &[TableSpec],
 ) -> Result<Vec<Result<RecordBatch, String>>, String> {
+    project_sized(bytes, bytes.len(), chain, number, id, micros, specs)
+}
+
+pub(super) fn project_sized(
+    bytes: &[u8],
+    encoded_len: usize,
+    chain: &str,
+    number: i64,
+    id: &str,
+    micros: i64,
+    specs: &[TableSpec],
+) -> Result<Vec<Result<RecordBatch, String>>, String> {
     let block = erc20_balances::decode_block(bytes)
         .map_err(|_| format!("cannot decode Extended block {number}"))?;
     // sf.ethereum.type.v2.Block.DetailLevel.DETAILLEVEL_EXTENDED = 0.
@@ -241,7 +253,7 @@ pub(crate) fn project(
                 Derivation::Erc20Balances => {
                     // The delivered length bounds upstream's detection of truncated call data.
                     let events =
-                        erc20_balances::run_sized(&block, bytes.len()).map_err(|_| refused())?;
+                        erc20_balances::run_sized(&block, encoded_len).map_err(|_| refused())?;
                     let rows = events
                         .balances
                         .into_iter()

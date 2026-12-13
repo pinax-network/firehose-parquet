@@ -1047,7 +1047,7 @@ fn derive_settings(args: &[&str]) -> Result<fireparq_derive::Settings, clap::Err
     }
 }
 
-/// `derive` is in the root help with a one-line summary, and both of its
+/// `derive` is in the root help with a one-line summary, and all its
 /// help pages end with the settings and the exit statuses.
 #[test]
 fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
@@ -1064,6 +1064,7 @@ fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
         "core",
         "daily",
         "protocols",
+        "inputs",
         "docs/derived-tables.md",
     ] {
         assert!(derive.contains(snippet), "{snippet}\n{derive}");
@@ -1082,6 +1083,12 @@ fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
     };
     assert_eq!(job("core"), fireparq_derive::tables::Tier::Core);
     assert_eq!(job("daily"), fireparq_derive::tables::Tier::Core);
+    assert_eq!(job("inputs"), fireparq_derive::tables::Tier::Inputs);
+    let inputs = command_help(&["fireparq", "derive", "inputs", "--help"]);
+    assert!(
+        inputs.contains("fireparq derive inputs [OPTIONS]"),
+        "{inputs}"
+    );
     let daily = command_help(&["fireparq", "derive", "daily", "--help"]);
     assert!(daily.contains("fireparq derive daily [OPTIONS]"), "{daily}");
     assert_eq!(job("protocols"), fireparq_derive::tables::Tier::Protocols);
@@ -1097,6 +1104,8 @@ fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
         "Runtime / Logging:",
         "--source <ROOT>",
         "--output <ROOT>",
+        "--balance-inputs <ROOT>",
+        "--balances-endpoint <URL>",
         "--tables",
         "--max-seconds",
         "--max-dates",
@@ -1106,17 +1115,19 @@ fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
         "--aws-endpoint-url",
         "--log-level",
         // The job's own region default, which the shared option lacks.
-        "AWS region of both roots (default: us-east-1)",
+        "AWS region of all roots (default: us-east-1)",
         "Dates of a backfill batch derived at once; heads, refills and seals run one date at",
         "Backfill, rebuild or refill at most this many dates per table in one run",
     ] {
         assert!(core.contains(snippet), "{snippet}\n{core}");
     }
-    for help in [&derive, &core, &protocols, &daily] {
+    for help in [&derive, &core, &protocols, &daily, &inputs] {
         for snippet in [
             "DERIVE_SOURCE",
             "DERIVE_OUTPUT",
             "DERIVE_TABLES",
+            "DERIVE_BALANCES_ENDPOINT",
+            "DERIVE_BALANCE_INPUTS",
             "DERIVE_MAX_SECONDS",
             "DERIVE_MAX_DATES",
             "DERIVE_CONCURRENCY",
@@ -1195,6 +1206,17 @@ fn derive_options_follow_the_job_and_reach_its_settings() {
     ])
     .unwrap();
     let defaults = fireparq_derive::Settings::new();
+    let with_inputs = derive_settings(&[
+        "--balance-inputs",
+        "/private/inputs",
+        "--tables",
+        "native_balances",
+    ])
+    .unwrap();
+    assert_eq!(
+        with_inputs.balance_inputs.as_deref(),
+        Some("/private/inputs")
+    );
     assert_eq!(given.source.as_deref(), Some("/lake/mainnet"));
     assert_eq!(given.output.as_deref(), Some("/lake/mainnet-core"));
     assert_eq!(given.tables, defaults.tables);
@@ -1219,6 +1241,8 @@ fn derive_options_follow_the_job_and_reach_its_settings() {
         "",
         "--tables",
         "",
+        "--balance-inputs",
+        "",
         "--max-dates",
         "",
         "--max-seconds",
@@ -1230,6 +1254,7 @@ fn derive_options_follow_the_job_and_reach_its_settings() {
     ])
     .unwrap();
     assert_eq!((settings.source, settings.output), (None, None));
+    assert_eq!(settings.balance_inputs, None);
     assert_eq!(settings.tables, None);
     assert_eq!(
         (settings.max_seconds, settings.max_dates),

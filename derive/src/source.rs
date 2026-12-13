@@ -79,7 +79,8 @@ use object_store::path::Path as ObjectPath;
 use serde_json::Value;
 
 use crate::scan::{Pushdown, Rows, BATCH_ROWS};
-use crate::tables::{ColumnType, Family, SourceColumn, SourceTable, TableSpec};
+use crate::table::{Output, Table, TableFile};
+use crate::tables::{inputs, ColumnType, Family, SourceColumn, SourceTable, TableSpec};
 
 /// The name of the column every raw table orders its rows by first.
 pub const BLOCK_NUM: &str = "block_num";
@@ -179,6 +180,35 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
+    pub(crate) fn input(file: TableFile) -> Result<Self, SourceError> {
+        let invalid = || {
+            SourceError::failed(
+                inputs::SPEC.name,
+                "opening input file",
+                "invalid input file metadata",
+            )
+        };
+        let (first_block, last_block) = file.blocks().ok_or_else(invalid)?;
+        if file.decoder_version != Some(inputs::SPEC.decoder_version)
+            || file.kind.is_none()
+            || first_block < 0
+            || first_block > last_block
+            || file.records != Some((last_block - first_block) as u64 + 1)
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            location: ObjectPath::parse(&file.path).map_err(|_| invalid())?,
+            path: file.path,
+            date: file.date,
+            first_block,
+            last_block,
+            rows: file.records,
+            size: file.size,
+            order: FileOrder::Part,
+        })
+    }
+
     /// Where the file is in the table's object store.
     pub fn location(&self) -> &ObjectPath {
         &self.location
@@ -840,8 +870,18 @@ pub struct Source {
     pub(crate) stream: Option<Arc<firehose_parquet::config::Config>>,
 }
 
+struct InputSnapshot {
+    table: Arc<Table>,
+    // Keep the real frontier for lag reporting even when the input job
+    // has only captured an earlier prefix of the newest day.
+    lake: Arc<Pinned>,
+}
+
 struct Inner {
     store: DeltaStore,
+    // One immutable snapshot shared by the entire round, including workers.
+    inputs_store: Option<DeltaStore>,
+    inputs: RwLock<Option<InputSnapshot>>,
     /// The families of the selected tables, each once.
     families: Vec<Family>,
     /// The source tables the selected tables read, each once; never
@@ -858,6 +898,14 @@ struct Inner {
 impl Source {
     /// The lake in `store`, as the source of `tables`. Nothing is requested.
     pub fn new(store: DeltaStore, tables: &[&TableSpec]) -> Self {
+        Self::with_inputs(store, tables, None)
+    }
+
+    pub(crate) fn with_inputs(
+        store: DeltaStore,
+        tables: &[&TableSpec],
+        inputs_store: Option<DeltaStore>,
+    ) -> Self {
         let mut families = Vec::new();
         let mut needed = Vec::new();
         for spec in tables {
@@ -870,10 +918,18 @@ impl Source {
                 }
             }
         }
+        if tables
+            .iter()
+            .any(|spec| spec.reads_native_changes(inputs_store.is_some()))
+        {
+            needed.extend(crate::scan::native::TABLES.map(|table| table.name));
+        }
         Self {
             stream: None,
             inner: Arc::new(Inner {
                 store,
+                inputs_store,
+                inputs: RwLock::new(None),
                 families,
                 needed,
                 tables: RwLock::new(BTreeMap::new()),
@@ -897,12 +953,87 @@ impl Source {
         let _one = self.inner.refreshing.lock().await;
         let blocks = self.reload(BLOCKS.name).await;
         self.set(BLOCKS.name, blocks.clone());
-        let pinned = pin(blocks?.as_ref(), &self.inner.families)?;
+        let mut pinned = pin(blocks?.as_ref(), &self.inner.families)?;
+        if let Some(store) = &self.inner.inputs_store {
+            let inputs = Self::pin_inputs(store.clone(), &mut pinned)
+                .await
+                .map_err(|error| {
+                    SourceError::failed(inputs::SPEC.name, "pinning private inputs", error)
+                })?;
+            *self
+                .inner
+                .inputs
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = Some(inputs);
+        }
         for table in &self.inner.needed {
             let slot = self.reload(table).await;
             self.set(table, slot);
         }
         Ok(pinned)
+    }
+
+    pub(crate) fn inputs(&self) -> Option<Arc<Table>> {
+        self.inner
+            .inputs
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|snapshot| Arc::clone(&snapshot.table))
+    }
+
+    pub(crate) fn input_lake(&self) -> Option<Arc<Pinned>> {
+        self.inner
+            .inputs
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|snapshot| Arc::clone(&snapshot.lake))
+    }
+
+    // A capture can lag the lake at either end. Plan only dates covered
+    // by both snapshots. Never declare a partially captured low day sealed.
+    async fn pin_inputs(store: DeltaStore, pinned: &mut Pinned) -> anyhow::Result<InputSnapshot> {
+        let table = Output::new(store, None)
+            .open(&inputs::SPEC)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("missing balance_inputs table"))?;
+        anyhow::ensure!(
+            table.source_mismatch(pinned)?.is_none(),
+            "balance_inputs belongs to another source"
+        );
+        let progress = table
+            .progress()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("balance_inputs has no committed blocks"))?;
+        anyhow::ensure!(
+            progress.version == inputs::SPEC.decoder_version,
+            "incompatible balance_inputs version"
+        );
+        anyhow::ensure!(
+            pinned
+                .dates
+                .get(progress.low)
+                .is_some_and(|date| date.first == progress.first),
+            "balance_inputs low date does not match the lake"
+        );
+        let dates = pinned
+            .dates
+            .iter()
+            .filter(|range| range.date >= progress.low && range.first <= progress.head)
+            .cloned()
+            .map(|mut range| {
+                range.last = range.last.min(progress.head);
+                range
+            })
+            .collect();
+        let lake = Arc::new(pinned.clone());
+        pinned.dates =
+            DateMap::new(dates).ok_or_else(|| anyhow::anyhow!("no shared balance input range"))?;
+        Ok(InputSnapshot {
+            table: Arc::new(table),
+            lake,
+        })
     }
 
     /// Rule 4: whether the source can feed `spec`. The first of its source
@@ -913,6 +1044,11 @@ impl Source {
     pub fn require(&self, spec: &TableSpec) -> Result<(), SourceError> {
         for table in spec.sources() {
             self.table(table.name)?;
+        }
+        if spec.reads_native_changes(self.inner.inputs_store.is_some()) {
+            for table in crate::scan::native::TABLES {
+                self.table(table.name)?;
+            }
         }
         Ok(())
     }

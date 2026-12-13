@@ -1,5 +1,5 @@
-//! Align a single final-only Firehose stream with the pinned lake range.
-//! The original bytes carry per-frame data absent from the flattened lake.
+//! Align a single final-only Firehose stream or private Parquet snapshot
+//! with the pinned lake range. Both supply the missing call-frame data.
 //! Both projections share this read, but either can refuse a block without
 //! committing a partial date or preventing the other projection's commit.
 
@@ -13,9 +13,10 @@ use firehose_parquet::traits::BlockIdentity;
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
 
+use super::{inputs::Inputs, native::Native};
 use super::{Counters, Rows, ScanError, Sink, Source, Step, TableSpec};
 use crate::source::{Problem, SourceError, EXTENDED};
-use crate::tables::balances::project;
+use crate::tables::{balances::project, inputs::Block, Derivation};
 use crate::{ConfigError, Env};
 
 pub(crate) fn configuration(endpoint: &str, env: Env<'_>) -> Result<Arc<Config>, ConfigError> {
@@ -82,20 +83,34 @@ pub(super) async fn read<S: Sink>(
     sinks: &mut [S],
     failed: &mut [Option<ScanError>],
 ) -> Result<Vec<Counters>, ScanError> {
-    let config = source
-        .stream
-        .as_deref()
-        .ok_or_else(|| ScanError::Extended("no Firehose endpoint".into()))?;
-    let client = FirehoseClient::new(Config {
-        start_block: Some((step.after + 1) as u64),
-        stop_block: Some(step.through as u64 + 1),
-        ..config.clone()
-    })
-    .map_err(|_| ScanError::Extended("invalid Firehose configuration".into()))?;
+    let capture = specs[0].derivation == Derivation::BalanceInputs;
+    let mut inputs = source
+        .inputs()
+        .map(|table| Inputs::new(&table, specs, step))
+        .transpose()?;
+    let replay = inputs.is_some();
+    let mut native = specs
+        .iter()
+        .any(|spec| spec.reads_native_changes(replay))
+        .then(|| Native::new(source, step, lake.batch_rows))
+        .transpose()?;
     let (tx, mut rx) = mpsc::channel(0);
     // Joining in the same task drops the RPC on any lake or writer failure.
     // Do not pass upstream status messages, cursors or URLs into job logs.
     let stream = async move {
+        if replay {
+            return Ok(());
+        }
+        let config = source
+            .stream
+            .as_deref()
+            .ok_or_else(|| ScanError::Extended("no Firehose endpoint".into()))?;
+        let client = FirehoseClient::new(Config {
+            start_block: Some((step.after + 1) as u64),
+            stop_block: Some(step.through as u64 + 1),
+            ..config.clone()
+        })
+        .map_err(|_| ScanError::Extended("invalid Firehose configuration".into()))?;
         let mut sender = Sender(tx);
         client
             .stream_blocks_with_quiet(None, &CancellationToken::new(), None, &mut sender)
@@ -148,29 +163,24 @@ pub(super) async fn read<S: Sink>(
                     })
                     .into());
                 }
-                let (id, bytes) = rx.next().await.ok_or_else(|| {
-                    ScanError::Extended(format!("stream ended before block {number}"))
-                })?;
                 let hash = hashes.value(row);
                 let micros = times.value(row);
-                if hashes.is_null(row)
-                    || times.is_null(row)
-                    || id.block_num != number as u64
-                    || hash.strip_prefix("0x").is_none_or(|s| {
-                        !s.eq_ignore_ascii_case(
-                            id.block_id.strip_prefix("0x").unwrap_or(&id.block_id),
-                        )
-                    })
-                    || id
-                        .timestamp_millis()
-                        .ok()
-                        .and_then(|ms| ms.checked_mul(1000))
-                        != Some(micros)
-                {
-                    return Err(ScanError::Extended(format!(
-                        "metadata disagrees with lake at block {number}"
-                    )));
+                let mismatch = || {
+                    ScanError::Extended(format!("metadata disagrees with lake at block {number}"))
+                };
+                if hashes.is_null(row) || times.is_null(row) {
+                    return Err(mismatch());
                 }
+                let block = Block {
+                    chain,
+                    number,
+                    id: hash,
+                    micros,
+                };
+                let raw = match native.as_mut() {
+                    Some(reader) => Some(reader.block(number, hash, micros).await?),
+                    None => None,
+                };
                 // A projection that refused an earlier block is out for
                 // this date. Keep reading only for the remaining writers.
                 active.clear();
@@ -180,9 +190,34 @@ pub(super) async fn read<S: Sink>(
                         .zip(failed.iter())
                         .filter_map(|(spec, error)| error.is_none().then_some(*spec)),
                 );
-                let mut outputs = project(&bytes, chain, number, hash, micros, &active)
-                    .map_err(ScanError::Extended)?
-                    .into_iter();
+                let mut outputs = if let Some(input) = inputs.as_mut() {
+                    input.project(block, raw, &active).await?
+                } else {
+                    let (id, bytes) = rx.next().await.ok_or_else(|| {
+                        ScanError::Extended(format!("stream ended before block {number}"))
+                    })?;
+                    if id.block_num != number as u64
+                        || hash.strip_prefix("0x").is_none_or(|s| {
+                            !s.eq_ignore_ascii_case(
+                                id.block_id.strip_prefix("0x").unwrap_or(&id.block_id),
+                            )
+                        })
+                        || id
+                            .timestamp_millis()
+                            .ok()
+                            .and_then(|ms| ms.checked_mul(1000))
+                            != Some(micros)
+                    {
+                        return Err(mismatch());
+                    }
+                    if capture {
+                        vec![block.capture(&bytes, raw.expect("native inputs"))]
+                    } else {
+                        project(&bytes, chain, number, hash, micros, &active)
+                            .map_err(ScanError::Extended)?
+                    }
+                }
+                .into_iter();
                 for index in 0..specs.len() {
                     if failed[index].is_some() {
                         continue;
@@ -214,7 +249,12 @@ pub(super) async fn read<S: Sink>(
             })
             .into());
         }
-        if rx.next().await.is_some() {
+        if let Some(reader) = native.as_mut() {
+            reader.finish().await?;
+        }
+        if let Some(input) = inputs.as_mut() {
+            input.finish().await?;
+        } else if rx.next().await.is_some() {
             return Err(ScanError::Extended(
                 "stream continued beyond lake range".into(),
             ));

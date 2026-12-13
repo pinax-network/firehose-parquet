@@ -55,6 +55,8 @@
 //! fails that table alone, and the others are read to the end.
 
 pub(crate) mod balances;
+mod inputs;
+pub(crate) mod native;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -510,7 +512,7 @@ impl Order {
                         .map(|(column, last)| column[row].cmp(last))
                         .find(|order| order.is_ne())
                         == Some(Ordering::Greater));
-            if self.started && !after {
+            if self.started && !after && !(block == self.block && native::unordered(self.table)) {
                 let position = |block: i64, values: Vec<i64>| Position {
                     block,
                     key: self.key.iter().copied().zip(values).collect(),
@@ -935,6 +937,14 @@ pub async fn derive_all<S: Sink>(
     // after it deletes the old files of all of them.
     for table in [BLOCKS.name, driver.name, lookup.name] {
         source.refresh_table(table).await?;
+    }
+    if specs
+        .iter()
+        .any(|s| s.reads_native_changes(source.inputs().is_some()))
+    {
+        for table in native::TABLES {
+            source.refresh_table(table.name).await?;
+        }
     }
     // Every table again, also one whose rows failed before the file was
     // missed: the files it is read from now are other files.

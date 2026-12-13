@@ -35,8 +35,10 @@ pub mod abi;
 pub mod balances;
 mod decode;
 pub mod erc20_transfers;
+pub(crate) mod erc_inputs;
 pub mod event;
 pub mod hex;
+pub(crate) mod inputs;
 pub mod native_transfers;
 pub mod protocols;
 pub mod uint256;
@@ -64,6 +66,8 @@ pub use decode::{Counters, DecodeError, Decoder, RowRef, Transactions, Tx};
 pub enum ColumnType {
     /// `long`: a 64-bit signed integer.
     Long,
+    /// Opaque private balance input data.
+    Binary,
     /// `string`. Byte values are `0x` and lowercase hex ([`hex`]).
     String,
     /// `boolean`.
@@ -87,6 +91,7 @@ impl ColumnType {
     pub fn delta(self) -> DataType {
         match self {
             ColumnType::Long => DataType::LONG,
+            ColumnType::Binary => DataType::BINARY,
             ColumnType::String => DataType::STRING,
             ColumnType::Boolean => DataType::BOOLEAN,
             ColumnType::Array(item) => {
@@ -111,6 +116,7 @@ impl ColumnType {
     pub fn arrow(self) -> ArrowType {
         match self {
             ColumnType::Long => ArrowType::Int64,
+            ColumnType::Binary => ArrowType::Binary,
             ColumnType::String => ArrowType::Utf8,
             ColumnType::Boolean => ArrowType::Boolean,
             ColumnType::Array(item) => ArrowType::List(Arc::new(Field::new(
@@ -141,6 +147,8 @@ pub enum Tier {
     /// One table per event of a protocol's contracts, each parameter a
     /// column (#762): fixed rules too, and no state.
     Protocols,
+    /// Private balance inputs for replay from Parquet.
+    Inputs,
 }
 
 impl Tier {
@@ -149,6 +157,7 @@ impl Tier {
         match self {
             Tier::Core => "core",
             Tier::Protocols => "protocols",
+            Tier::Inputs => "inputs",
         }
     }
 }
@@ -418,6 +427,7 @@ pub enum Derivation {
     /// End-of-block observations from the original Extended block.
     Erc20Balances,
     NativeBalances,
+    BalanceInputs,
     /// [`event`]: the logs of one event, whose table this is.
     Event(&'static event::Event),
 }
@@ -465,12 +475,18 @@ pub struct TableSpec {
 }
 
 impl TableSpec {
-    /// These projections require the original protobuf alongside the lake.
+    /// The balance path needs Extended data, streamed or captured alongside the lake.
     pub fn needs_extended_stream(&self) -> bool {
         matches!(
             self.derivation,
-            Derivation::Erc20Balances | Derivation::NativeBalances
+            Derivation::Erc20Balances | Derivation::NativeBalances | Derivation::BalanceInputs
         )
+    }
+
+    /// Capture and native replay need the raw change and system tables.
+    pub(crate) fn reads_native_changes(&self, replay: bool) -> bool {
+        self.derivation == Derivation::BalanceInputs
+            || (replay && self.derivation == Derivation::NativeBalances)
     }
 
     /// The data column named `name`.
@@ -492,7 +508,9 @@ impl TableSpec {
                 param.column == column.name
                     && matches!(param.ty, abi::AbiType::Address | abi::AbiType::Bytes32)
             }),
-            Derivation::Erc20Transfers | Derivation::NativeTransfers => false,
+            Derivation::Erc20Transfers
+            | Derivation::NativeTransfers
+            | Derivation::BalanceInputs => false,
             Derivation::Erc20Balances | Derivation::NativeBalances => column.name == "address",
         };
         self.columns
@@ -655,15 +673,18 @@ pub fn tier(tier: Tier) -> &'static [TableSpec] {
     match tier {
         Tier::Core => core(),
         Tier::Protocols => protocols(),
+        Tier::Inputs => std::slice::from_ref(&inputs::SPEC),
     }
 }
 
-/// Every derived table: the core tier, then the protocols tier.
+/// Every public derived table: the core tier, then the protocols tier.
 pub fn all() -> impl Iterator<Item = &'static TableSpec> {
     core().iter().chain(protocols())
 }
 
 /// The derived table named `name`, of whatever tier.
 pub fn find(name: &str) -> Option<&'static TableSpec> {
-    all().find(|table| table.name == name)
+    all()
+        .chain(tier(Tier::Inputs))
+        .find(|table| table.name == name)
 }

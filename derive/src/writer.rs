@@ -174,6 +174,22 @@ pub fn properties(spec: &TableSpec) -> Result<WriterProperties, WriteError> {
                 spec.decoder_version.to_string(),
             ),
         ]));
+    if spec.tier == crate::tables::Tier::Inputs {
+        // A row can carry thousands of storage writes. Bound the buffered
+        // group and never copy private payloads into page or footer stats.
+        use deltalake_core::parquet::file::properties::EnabledStatistics;
+        properties = properties.set_max_row_group_row_count(Some(16));
+        for column in spec
+            .columns
+            .iter()
+            .filter(|c| c.ty == crate::tables::ColumnType::Binary)
+        {
+            let path = ColumnPath::new(vec![column.name.to_owned()]);
+            properties = properties
+                .set_column_dictionary_enabled(path.clone(), false)
+                .set_column_statistics_enabled(path, EnabledStatistics::None);
+        }
+    }
     for column in spec.bloom_columns() {
         let path = ColumnPath::new(vec![column.to_owned()]);
         properties = properties

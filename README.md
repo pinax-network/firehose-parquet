@@ -12,8 +12,9 @@ before it streams again. DuckDB (`delta_scan`) and Polars (`scan_delta`) read
 the tables directly, and `fireparq maintenance`, the same binary, compacts,
 vacuums and checkpoints them beside the writer. `fireparq derive` derives
 ERC-20 and native transfers and DEX events from an EVM lake. It also uses
-Extended Firehose blocks to observe balances, then turns those observations
-into [daily balance history](#evm-core-tables) for account lookups.
+Extended Firehose blocks to observe balances, directly or through a
+[private Parquet capture](docs/derived-tables.md#parquet-balance-replay),
+then turns those observations into [daily balance history](#evm-core-tables) for account lookups.
 
 ## Supported chains
 
@@ -51,6 +52,11 @@ flowchart LR
     calls["Calls + transactions"] --> natTx["native_transfers"]
     blocks["Final Extended blocks<br/>checked against the lake"] --> erc["erc20_balances"]
     blocks --> nat["native_balances"]
+    blocks -. "capture once" .-> inputs["Private balance_inputs"]
+    inputs -. "call frames + Keccak" .-> erc
+    changes["Raw balance changes + system calls"] --> reduce["Native replay"]
+    inputs -. "sparse corrections" .-> reduce
+    reduce --> nat
     erc --> ercD["erc20_balances_daily"]
     nat --> natD["native_balances_daily"]
     subgraph Core["Core root"]
@@ -81,7 +87,10 @@ All other fields are `string`. Addresses and hashes use lowercase `0x` hex.
 ### Reading a closing balance
 
 `fireparq derive core` writes the transfers and, with `--balances-endpoint`,
-the per-block observations. `fireparq derive daily` reads each balance table
+the per-block observations. For Parquet-only balance runs, first capture
+`balance_inputs` with `fireparq derive inputs`. Then use `--balance-inputs`
+and name either or both balance tables. The existing lake and all six public
+schemas stay unchanged. `fireparq derive daily` reads each balance table
 independently, keeping the last observation for each completed UTC day.
 Equal closes share one row. For example, if an account closes at 200 units
 on November 1 and again on November 3, with no activity on November 2,

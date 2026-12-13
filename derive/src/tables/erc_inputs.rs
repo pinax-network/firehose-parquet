@@ -1,0 +1,363 @@
+//! Private replay material for the ERC20 projection pinned at df854c56.
+//!
+//! This is a projection, never a replacement Extended block. The caller must
+//! pass the ORIGINAL delivered length to run_sized and certify the output at
+//! capture. Re-audit the fields, selectors and cut bounds with each pin change.
+
+use std::collections::BTreeSet;
+
+use firehose_protos::sf::ethereum::r#type::v2 as eth;
+use prost::Message;
+use tiny_keccak::{Hasher, Keccak};
+
+pub(crate) struct Packed {
+    pub(crate) producer_version: i64,
+    pub(crate) frames: Vec<u8>,
+    pub(crate) preimages: Vec<u8>,
+}
+
+const SUCCEEDED: i32 = eth::TransactionTraceStatus::Succeeded as i32;
+const MAX_BYTES: usize = erc20_balances::BLOCK_ELEMENT_MEMORY_LIMIT;
+const BALANCE_OF: [u8; 4] = [0x70, 0xa0, 0x82, 0x31];
+const SCALED_BALANCE_OF: [u8; 4] = [0x1d, 0xa2, 0x4f, 0x3e];
+
+fn decode(bytes: &[u8]) -> Result<eth::Block, String> {
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return Err("invalid ERC20 input size".into());
+    }
+    let block = eth::Block::decode(bytes).map_err(|_| "invalid ERC20 block encoding")?;
+    if block.detail_level != 0 || !(3..=5).contains(&block.ver) {
+        return Err("unsupported Extended producer for ERC20".into());
+    }
+    if block.hash.len() != 32
+        || !block.header.as_ref().is_some_and(|h| {
+            h.number == block.number
+                && h.parent_hash.len() == 32
+                && h.state_root.len() == 32
+                && h.timestamp.is_some()
+        })
+        || block
+            .transaction_traces
+            .iter()
+            .any(|t| !(1..=3).contains(&t.status) || t.calls.is_empty())
+    {
+        return Err("incomplete ERC20 block".into());
+    }
+    Ok(block)
+}
+
+pub(crate) fn pack(bytes: &[u8]) -> Result<Packed, String> {
+    let mut block = decode(bytes)?;
+    let mut preimages = Vec::new();
+    let mut frame = 0_u32;
+    for tx in &mut block.transaction_traces {
+        let reads = read_holders(tx);
+        let failed_auth = tx.status != SUCCEEDED
+            && tx.r#type == eth::transaction_trace::Type::TrxTypeSetCode as i32;
+        // infer::cut_possible tests the total lengths *within* a transaction.
+        // Above a threshold keep that dimension intact for internal calls.
+        let internal = || tx.calls.iter().filter(|c| c.depth > 0);
+        let long_in =
+            block.ver >= 5 && internal().map(|c| c.input.len()).sum::<usize>() > (25 << 20);
+        let long_out =
+            block.ver >= 5 && internal().map(|c| c.return_data.len()).sum::<usize>() > (25 << 19);
+        for c in &mut tx.calls {
+            if tx.status == SUCCEEDED {
+                extract(frame, c, &reads, &mut preimages)?;
+            }
+            c.keccak_preimages.clear();
+            frame = frame.checked_add(1).ok_or("too many ERC20 calls")?;
+            compact_call(c, failed_auth, long_in, long_out);
+        }
+        // BaseTime uses the second Optimism deposit. No other transaction
+        // input, receipt copy of logs, signature or access list is needed.
+        let base_time = tx.index == 1
+            && tx.r#type == eth::transaction_trace::Type::TrxTypeOptimismDeposit as i32;
+        *tx = eth::TransactionTrace {
+            index: tx.index,
+            r#type: tx.r#type,
+            status: tx.status,
+            from: std::mem::take(&mut tx.from),
+            to: std::mem::take(&mut tx.to),
+            gas_used: tx.gas_used,
+            nonce: tx.nonce,
+            begin_ordinal: tx.begin_ordinal,
+            end_ordinal: tx.end_ordinal,
+            input: if base_time {
+                std::mem::take(&mut tx.input)
+            } else {
+                Default::default()
+            },
+            calls: std::mem::take(&mut tx.calls),
+            set_code_authorizations: if failed_auth {
+                std::mem::take(&mut tx.set_code_authorizations)
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        };
+    }
+    // System calls contribute persisted writes, never votes or keyed reads.
+    for c in &mut block.system_calls {
+        c.keccak_preimages.clear();
+        compact_call(c, false, false, false);
+    }
+    ordinals(&mut block.balance_changes);
+    removals(&mut block.code_changes);
+    let h = block.header.ok_or("missing ERC20 header")?;
+    block.header = Some(eth::BlockHeader {
+        parent_hash: h.parent_hash,
+        state_root: h.state_root,
+        number: h.number,
+        timestamp: h.timestamp,
+        gas_used: h.gas_used,
+        mix_hash: h.mix_hash,
+        ..Default::default()
+    });
+    block.size = 0;
+    block.uncles.clear();
+    block.withdrawals.clear();
+    Ok(Packed {
+        producer_version: i64::from(block.ver),
+        frames: block.encode_to_vec(),
+        preimages,
+    })
+}
+
+// Bor ordering compares storage and balance ordinals, including no-ops.
+fn ordinals(changes: &mut [eth::BalanceChange]) {
+    for c in changes {
+        *c = eth::BalanceChange {
+            ordinal: c.ordinal,
+            ..Default::default()
+        };
+    }
+}
+
+// The only code effect inference uses outside failed authorizations is
+// removal. Neither the old bytecode nor the body of new deployments is read.
+fn removals(changes: &mut Vec<eth::CodeChange>) {
+    changes.retain(|c| c.old_hash != c.new_hash && c.new_code.is_empty());
+    for c in changes {
+        c.old_code.clear();
+    }
+}
+
+fn compact_call(c: &mut eth::Call, failed_auth: bool, long_in: bool, long_out: bool) {
+    c.gas_consumed = 0;
+    c.executed_code = false;
+    c.address_delegates_to = None;
+    c.status_reverted = false;
+    c.failure_reason.clear();
+    ordinals(&mut c.balance_changes);
+    // Failed SetCode persistence and its self-authorization retry inspect
+    // every kind of record for a boundary ordinal, plus the delegation bytes.
+    if !failed_auth {
+        c.gas_changes.clear();
+        c.nonce_changes.clear();
+        #[allow(deprecated)]
+        c.account_creations.clear();
+        removals(&mut c.code_changes);
+    }
+    for log in &mut c.logs {
+        log.index = 0;
+        log.block_index = 0;
+    }
+    if c.depth == 0 || !long_in {
+        // mint/burn, destruction, withdraw, and both reads are the only
+        // argument consumers. For balanceOf, 36 and >36 differ on dirty ABI.
+        let cap = match c.input.get(..4) {
+            Some([0x40, 0xc1, 0x0f, 0x19] | [0x9d, 0xc2, 0x9f, 0xac]) => 68,
+            Some(
+                [0xf3, 0xbd, 0xc2, 0x28]
+                | [0x2e, 0x1a, 0x7d, 0x4d]
+                | [0xa0, 0x71, 0x2d, 0x68]
+                | [0x42, 0x96, 0x6c, 0x68],
+            ) => 36,
+            Some(s) if s == BALANCE_OF || s == SCALED_BALANCE_OF => 37,
+            _ => 4,
+        };
+        c.input.truncate(cap);
+    }
+    if (c.depth == 0 || !long_out) && c.return_data.len() != 32 {
+        // Preserve empty vs malformed nonempty vs a complete word (including
+        // a beacon lookup before a delegatecall).
+        c.return_data.truncate(1);
+    }
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    let mut keccak = Keccak::v256();
+    keccak.update(bytes);
+    let mut key = [0; 32];
+    keccak.finalize(&mut key);
+    key
+}
+
+// A clean read can inspect its delegatecalls' maps, including read-only
+// calls. Use a transaction-wide superset of its possible holders.
+fn read_holders(tx: &eth::TransactionTrace) -> BTreeSet<[u8; 20]> {
+    tx.calls
+        .iter()
+        .filter(|c| {
+            !c.status_failed
+                && c.return_data.len() == 32
+                && c.input.len() >= 36
+                && (c.input[..4] == BALANCE_OF || c.input[..4] == SCALED_BALANCE_OF)
+                && c.input[4..16] == [0; 12]
+        })
+        .filter_map(|c| c.input[16..36].try_into().ok())
+        .collect()
+}
+
+// One fixed-width frame position (transaction order, then call vector
+// order), one length byte and the raw 32/64 bytes. No hash is stored. The
+// high bit denotes a non-lowercase key: upstream scans such keys for reads
+// but its direct storage lookup only matches lowercase. Sorting removes
+// protobuf map iteration order. An empty column value means no evidence.
+fn extract(
+    frame: u32,
+    c: &eth::Call,
+    reads: &BTreeSet<[u8; 20]>,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    if c.keccak_preimages.is_empty() {
+        return Ok(());
+    }
+    let mut wanted = BTreeSet::new();
+    for change in &c.storage_changes {
+        let mut word = [0u8; 32];
+        if let Some(start) = 32usize.checked_sub(change.key.len()) {
+            word[start..].copy_from_slice(&change.key);
+            wanted.insert(word);
+        }
+    }
+    if wanted.is_empty() && reads.is_empty() {
+        return Ok(());
+    }
+    // Any verified 64-byte preimage of a written key or of a mapping's
+    // *base* can veto a vote, even without a padded address. Follow one
+    // inner level for nested mappings and DS-token allowances.
+    let mut nested = BTreeSet::new();
+    let mut verified = Vec::new();
+    for (key, value) in &c.keccak_preimages {
+        if key.len() != 64 || !matches!(value.len(), 64 | 128) {
+            continue;
+        }
+        let mut hash = [0; 32];
+        let Ok(data) = ::hex::decode(value) else {
+            continue;
+        };
+        if ::hex::decode_to_slice(key, &mut hash).is_err() || digest(&data) != hash {
+            continue;
+        }
+        let scan_only = key.bytes().any(|b| b.is_ascii_uppercase());
+        let write = !scan_only && wanted.contains(&hash);
+        let read = if data.len() == 32 {
+            // Solady: holder || eight zeros || nonzero seed.
+            if data[..20] == [0; 20] || data[20..28] != [0; 8] || data[28..] == [0; 4] {
+                continue;
+            }
+            if write {
+                let mut slot = [0; 32];
+                slot[28..].copy_from_slice(&data[28..]);
+                nested.insert(slot);
+            }
+            reads.contains(&data[..20])
+        } else {
+            let solidity = data[..12] == [0; 12];
+            let vyper = data[..24] == [0; 24] && data[32..44] == [0; 12];
+            if write && solidity {
+                nested.insert(data[32..].try_into().map_err(|_| "invalid mapping slot")?);
+            }
+            if write && vyper {
+                nested.insert(data[..32].try_into().map_err(|_| "invalid mapping slot")?);
+            }
+            (solidity && reads.contains(&data[12..32])) || (vyper && reads.contains(&data[44..]))
+        };
+        verified.push((scan_only, data, hash, write || read));
+    }
+    let mut records = BTreeSet::new();
+    for (scan_only, data, hash, direct) in verified {
+        if direct || (!scan_only && data.len() == 64 && nested.contains(&hash)) {
+            let tag = data.len() as u8 | if scan_only { 0x80 } else { 0 };
+            records.insert((tag, data));
+        }
+    }
+    for (tag, data) in records {
+        out.extend_from_slice(&frame.to_be_bytes());
+        out.push(tag);
+        out.extend_from_slice(&data);
+    }
+    Ok(())
+}
+
+pub(crate) fn unpack(version: i64, frames: &[u8], preimages: &[u8]) -> Result<Vec<u8>, String> {
+    let mut block = decode(frames)?;
+    if version != i64::from(block.ver) || preimages.len() > MAX_BYTES {
+        return Err("invalid ERC20 input version or size".into());
+    }
+    if block
+        .transaction_traces
+        .iter()
+        .flat_map(|t| &t.calls)
+        .chain(&block.system_calls)
+        .any(|c| !c.keccak_preimages.is_empty())
+    {
+        return Err("embedded ERC20 preimage map".into());
+    }
+    // Walk both sorted streams once. A repeated call index in a later
+    // transaction must never recover the earlier call's preimages.
+    let mut calls = block
+        .transaction_traces
+        .iter_mut()
+        .flat_map(|t| &mut t.calls)
+        .enumerate()
+        .peekable();
+    let mut remaining = preimages;
+    let mut last = None;
+    while !remaining.is_empty() {
+        let (prefix, rest) = remaining
+            .split_at_checked(5)
+            .ok_or("truncated ERC20 preimage header")?;
+        let frame =
+            u32::from_be_bytes(prefix[..4].try_into().map_err(|_| "invalid ERC20 frame")?) as usize;
+        let tag = prefix[4];
+        let size = usize::from(tag & 0x7f);
+        if !matches!(size, 32 | 64) {
+            return Err("invalid ERC20 preimage length".into());
+        }
+        let (data, next) = rest
+            .split_at_checked(size)
+            .ok_or("truncated ERC20 preimage")?;
+        let order = (frame, tag, data);
+        if last.is_some_and(|prior| prior >= order) {
+            return Err("duplicate or unordered ERC20 preimages".into());
+        }
+        last = Some(order);
+        remaining = next;
+        while calls.peek().is_some_and(|(i, _)| *i < frame) {
+            calls.next();
+        }
+        let (_, c) = calls.peek_mut().ok_or("missing ERC20 preimage frame")?;
+        let hash = digest(data);
+        let key = if tag & 0x80 == 0 {
+            ::hex::encode(hash)
+        } else {
+            ::hex::encode_upper(hash)
+        };
+        if c.keccak_preimages
+            .insert(key, ::hex::encode(data))
+            .is_some()
+        {
+            return Err("duplicate ERC20 preimage key".into());
+        }
+    }
+    if block.encoded_len() > MAX_BYTES {
+        return Err("oversized ERC20 replay block".into());
+    }
+    Ok(block.encode_to_vec())
+}
+
+#[cfg(test)]
+mod tests;

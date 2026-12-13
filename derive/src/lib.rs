@@ -8,7 +8,8 @@
 //! so that ingestion never waits for a decoder and a decoder fix rewrites
 //! derived data only. The EVM core tier combines transfers with optional
 //! balance observations projected from final Extended blocks checked against
-//! the lake (`fireparq derive core`). The EVM protocols tier, one
+//! the lake (`fireparq derive core`). Core can also read those inputs from
+//! a private root populated by `fireparq derive inputs`. The EVM protocols tier, one
 //! table per event of a DEX protocol (#762), is a second job of the same
 //! kind, `fireparq derive protocols`: a job is a tier ([`tables::Tier`]),
 //! the tables it selects from, and nothing else of a run differs.
@@ -87,6 +88,12 @@ const SOURCE: &str = "--source or DERIVE_SOURCE";
 /// How the messages name the output root's setting.
 const OUTPUT: &str = "--output or DERIVE_OUTPUT";
 
+/// The private, read-only root produced by `derive inputs`.
+const BALANCE_INPUTS: &str = "--balance-inputs or DERIVE_BALANCE_INPUTS";
+
+/// The inputs job stores one potentially large payload per block.
+const INPUT_FILE_ROWS: u64 = 256;
+
 /// A run's settings, as given. An empty value is unset: clap passes an empty
 /// environment value through, and [`Settings::check`] drops it. No `Debug`:
 /// it holds the AWS credentials.
@@ -107,6 +114,8 @@ pub struct Settings {
     pub tables: Option<Vec<String>>,
     /// Firehose gRPC URL for replaying the original Extended EVM blocks.
     pub balances_endpoint: Option<String>,
+    /// Core's alternative to replay, the private output of `derive inputs`.
+    pub balance_inputs: Option<String>,
     /// Seconds after which no date is started; 0: no time limit.
     pub max_seconds: u64,
     /// Dates a table backfills, rebuilds or refills per run; none: no cap.
@@ -117,7 +126,7 @@ pub struct Settings {
     pub file_rows: u64,
     /// Accept a source whose `blocks` table was recreated (design §3.9).
     pub adopt_source: bool,
-    /// One set of S3 settings for both roots.
+    /// One set of S3 settings for all roots.
     pub aws: AwsConfig,
 }
 
@@ -133,6 +142,7 @@ impl Settings {
             output: None,
             tables: None,
             balances_endpoint: None,
+            balance_inputs: None,
             max_seconds: MAX_SECONDS,
             max_dates: None,
             concurrency: CONCURRENCY as usize,
@@ -156,6 +166,7 @@ impl Settings {
         self.source = nonempty(self.source);
         self.output = nonempty(self.output);
         self.balances_endpoint = nonempty(self.balances_endpoint);
+        self.balance_inputs = nonempty(self.balance_inputs);
         self.tables = self.tables.filter(|tables| !tables.is_empty());
         let aws = &mut self.aws;
         aws.aws_access_key_id = nonempty(aws.aws_access_key_id.take());
@@ -185,11 +196,10 @@ impl Settings {
     /// unsafe or impossible. Nothing is requested: the roots are compared
     /// lexically and the S3 clients are only built.
     ///
-    /// In this order: both roots, each `s3://<bucket>[/<prefix>]` or an
+    /// In this order: all roots, each `s3://<bucket>[/<prefix>]` or an
     /// absolute local directory, without a control character, and a bucket
-    /// only of what a URL's host holds; the output root is not the source
-    /// root, inside it or above it; for an `s3://` root the S3 guards (`env`
-    /// is read only for them), with both keys when the output is in a bucket
+    /// only of what a URL's host holds; no roots overlap; for an `s3://`
+    /// root the S3 guards, with both keys for output or private balance inputs
     /// and both or neither when only the source is, then the keys, the token
     /// and the region, none of which may hold whitespace or a control
     /// character; the table names; the concurrency and the file size; then
@@ -199,18 +209,34 @@ impl Settings {
         let source = Root::parse(settings.source.as_deref().unwrap_or_default(), SOURCE)?;
         let output = Root::parse(settings.output.as_deref().unwrap_or_default(), OUTPUT)?;
         apart(&output, &source)?;
+        let inputs = settings.inputs_root(&source, &output)?;
+        if settings.adopt_source && (settings.tier == Tier::Inputs || inputs.is_some()) {
+            return Err(ConfigError(
+                "balance inputs are bound to the original lake and cannot use --adopt-source"
+                    .into(),
+            ));
+        }
+        let private_s3 = inputs.as_ref().is_some_and(Root::is_s3);
+        if private_s3
+            && (settings.aws.aws_access_key_id.is_none()
+                || settings.aws.aws_secret_access_key.is_none())
+        {
+            return Err(ConfigError(format!(
+                "{BALANCE_INPUTS} is a private s3:// root: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
+            )));
+        }
         let guards = if output.is_s3() {
             Some(S3Guards {
                 command: COMMAND,
                 root: OUTPUT,
                 credentials: Credentials::Required,
             })
-        } else if source.is_s3() {
-            // Without keys a public lake is read with unsigned requests,
-            // which only a run that writes to disk may do.
+        } else if private_s3 || source.is_s3() {
+            // The shared guard requires complete pairs for read-only roots.
+            // Only a public raw lake can be read without a pair.
             Some(S3Guards {
                 command: COMMAND,
-                root: SOURCE,
+                root: if private_s3 { BALANCE_INPUTS } else { SOURCE },
                 credentials: Credentials::Optional,
             })
         } else {
@@ -230,14 +256,32 @@ impl Settings {
         } else {
             select(settings.tier, settings.tables.as_deref())?
         };
-        if !settings.daily && settings.tables.is_none() && settings.balances_endpoint.is_none() {
+        if inputs.is_some() {
+            if settings.tables.is_none() || tables.iter().any(|spec| !spec.needs_extended_stream())
+            {
+                return Err(ConfigError(
+                    "--balance-inputs requires --tables to name only native_balances, erc20_balances or both".into()
+                ));
+            }
+        } else if !settings.daily
+            && settings.tier == Tier::Core
+            && settings.tables.is_none()
+            && settings.balances_endpoint.is_none()
+        {
             tables.retain(|spec| !spec.needs_extended_stream());
         }
-        let stream = if !settings.daily && tables.iter().any(|spec| spec.needs_extended_stream()) {
+        let needs_stream = !settings.daily
+            && inputs.is_none()
+            && tables.iter().any(|spec| spec.needs_extended_stream());
+        let stream = if needs_stream {
             let endpoint = settings.balances_endpoint.as_deref().ok_or_else(|| {
-                ConfigError(
-                    "balance tables require --balances-endpoint or DERIVE_BALANCES_ENDPOINT".into(),
-                )
+                let message = if settings.tier == Tier::Inputs {
+                    "derive inputs requires --balances-endpoint or DERIVE_BALANCES_ENDPOINT"
+                } else {
+                    "balance tables require --balances-endpoint (DERIVE_BALANCES_ENDPOINT) \
+                     or --balance-inputs (DERIVE_BALANCE_INPUTS)"
+                };
+                ConfigError(message.into())
             })?;
             Some(scan::balances::configuration(endpoint, env)?)
         } else {
@@ -253,14 +297,11 @@ impl Settings {
                 "--file-rows or DERIVE_FILE_ROWS must be at least 1".into(),
             ));
         }
-        let source_store = match &source {
-            Root::Local(path) => local_store(path, SOURCE)?,
-            Root::S3 { bucket, prefix } => {
-                let client =
-                    s3_read_client(&settings.aws, bucket).map_err(|e| client_error(SOURCE, &e))?;
-                s3_store(bucket, prefix, client, SOURCE)?
-            }
-        };
+        let source_store = read_store(&source, SOURCE, &settings.aws)?;
+        let balance_inputs = inputs
+            .as_ref()
+            .map(|root| read_store(root, BALANCE_INPUTS, &settings.aws))
+            .transpose()?;
         let (output_store, output_data) = match &output {
             Root::Local(path) => (local_store(path, OUTPUT)?, None),
             Root::S3 { bucket, prefix } => {
@@ -278,15 +319,47 @@ impl Settings {
             tables,
             tables_named: settings.tables.is_some(),
             stream,
+            balance_inputs,
             max_seconds: (settings.max_seconds != 0).then_some(settings.max_seconds),
             max_dates: settings.max_dates,
             concurrency: settings.concurrency,
-            file_rows: settings.file_rows,
+            file_rows: if settings.tier == Tier::Inputs {
+                settings.file_rows.min(INPUT_FILE_ROWS)
+            } else {
+                settings.file_rows
+            },
             adopt_source: settings.adopt_source,
             source_store,
             output_store,
             output_data,
         })
+    }
+
+    /// A saved input belongs to a separate private root and can be read
+    /// only by Core. The writer always needs an Extended stream.
+    fn inputs_root(&self, source: &Root, output: &Root) -> Result<Option<Root>, ConfigError> {
+        let Some(value) = &self.balance_inputs else {
+            return Ok(None);
+        };
+        if self.daily || self.tier != Tier::Core {
+            return Err(ConfigError(format!(
+                "{BALANCE_INPUTS} is only supported by `{COMMAND} core`"
+            )));
+        }
+        if self.balances_endpoint.is_some() {
+            return Err(ConfigError(
+                "set only one of --balance-inputs and --balances-endpoint".into(),
+            ));
+        }
+        let inputs = Root::parse(value, BALANCE_INPUTS)?;
+        for (other, setting) in [(source, SOURCE), (output, OUTPUT)] {
+            if inputs.overlap(other).is_some() {
+                return Err(ConfigError(format!(
+                    "the private balance inputs ({BALANCE_INPUTS}) overlap {setting}"
+                )));
+            }
+        }
+        Ok(Some(inputs))
     }
 }
 
@@ -303,6 +376,7 @@ impl From<&DeriveArgs> for Settings {
         let tier = match &args.job {
             DeriveJob::Core(_) | DeriveJob::Daily(_) => Tier::Core,
             DeriveJob::Protocols(_) => Tier::Protocols,
+            DeriveJob::Inputs(_) => Tier::Inputs,
         };
         let mut settings = Self::of(tier, args.job.args());
         settings.daily = matches!(args.job, DeriveJob::Daily(_));
@@ -320,6 +394,7 @@ impl Settings {
             output: args.output.clone(),
             tables: args.tables.as_ref().map(|tables| tables.0.clone()),
             balances_endpoint: args.balances_endpoint.clone(),
+            balance_inputs: args.balance_inputs.clone(),
             max_seconds: args.max_seconds,
             max_dates: args.max_dates.and_then(|cap| cap.0),
             // One beyond `usize` is as unlimited as `usize::MAX`.
@@ -411,6 +486,17 @@ fn select(tier: Tier, names: Option<&[String]>) -> Result<Vec<&'static TableSpec
         .collect())
 }
 
+/// A read-only Delta root, with the same S3 client policy for lake and inputs.
+fn read_store(root: &Root, setting: &str, aws: &AwsConfig) -> Result<DeltaStore, ConfigError> {
+    match root {
+        Root::Local(path) => local_store(path, setting),
+        Root::S3 { bucket, prefix } => {
+            let client = s3_read_client(aws, bucket).map_err(|e| client_error(setting, &e))?;
+            s3_store(bucket, prefix, client, setting)
+        }
+    }
+}
+
 /// The store of a local root, which [`Root::parse`] made absolute.
 fn local_store(path: &std::path::Path, setting: &str) -> Result<DeltaStore, ConfigError> {
     DeltaStore::local(path).map_err(|_| ConfigError(format!("{setting} is not an absolute path")))
@@ -447,7 +533,7 @@ fn client_error(setting: &str, error: &dyn std::fmt::Display) -> ConfigError {
 }
 
 /// A run's configuration once every check has passed, with the stores of
-/// its two roots. Building it requested nothing.
+/// its roots. Building it requested nothing.
 pub struct Config {
     /// For a daily run `tables` contains the input balance specifications.
     pub daily: bool,
@@ -464,6 +550,8 @@ pub struct Config {
     /// D12).
     pub tables_named: bool,
     stream: Option<Arc<firehose_parquet::config::Config>>,
+    /// Saved Extended data, read only by Core and mutually exclusive with replay.
+    pub(crate) balance_inputs: Option<DeltaStore>,
     /// Seconds after which no date is started; none: no time limit.
     pub max_seconds: Option<u64>,
     /// Dates a table backfills, rebuilds or refills per run; none: no cap.
@@ -605,6 +693,9 @@ pub async fn run_with(settings: Settings, rt: Runtime<'_>, out: Box<dyn Write + 
         "adopt_source": config.adopt_source,
         "deltalake": deltalake_core::crate_version(),
     });
+    if config.balance_inputs.is_some() {
+        start["balance_inputs"] = json!(true);
+    }
     // Only a run that was asked for a fault says so.
     if let Some(debug) = faults.describe() {
         start["debug_faults"] = debug;

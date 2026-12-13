@@ -2447,13 +2447,13 @@ fn explicit_env_file_argument_is_found_before_clap_parsing() {
     assert!(parse(&["fireparq", "--env-file="]).is_err());
 }
 
-/// Every environment variable `fireparq derive core` reads, which are those
-/// of `fireparq derive protocols`.
-const DERIVE_CORE_ENV: [&str; 14] = [
+/// Environment variables shared across the derive jobs.
+const DERIVE_CORE_ENV: [&str; 15] = [
     "DERIVE_SOURCE",
     "DERIVE_OUTPUT",
     "DERIVE_TABLES",
     "DERIVE_BALANCES_ENDPOINT",
+    "DERIVE_BALANCE_INPUTS",
     "DERIVE_MAX_SECONDS",
     "DERIVE_MAX_DATES",
     "DERIVE_CONCURRENCY",
@@ -2491,6 +2491,7 @@ fn derive_core_defaults_are_unset_roots_and_the_documented_numbers() {
     let _env = without_derive_env();
     let core = derive_core(&[]).unwrap();
     assert_eq!((core.source, core.output, core.tables), (None, None, None));
+    assert_eq!((core.balance_inputs, core.balances_endpoint), (None, None));
     assert_eq!(core.max_seconds, 600);
     assert_eq!(core.max_dates, None);
     assert_eq!(core.concurrency, 2);
@@ -2512,7 +2513,7 @@ fn derive_core_defaults_are_unset_roots_and_the_documented_numbers() {
 #[test]
 fn derive_core_declares_exactly_its_environment_names_and_hides_their_values() {
     let command = TestCli::command();
-    for job in ["core", "daily", "protocols"] {
+    for job in ["core", "daily", "protocols", "inputs"] {
         let job = command
             .find_subcommand("derive")
             .and_then(|derive| derive.find_subcommand(job))
@@ -2561,6 +2562,7 @@ fn derive_core_states_its_region_default_and_no_other_command_changes() {
         "test-cli derive core",
         "test-cli derive daily",
         "test-cli derive protocols",
+        "test-cli derive inputs",
     ];
     for (path, help) in &found {
         if jobs.contains(&path.as_str()) {
@@ -2574,7 +2576,7 @@ fn derive_core_states_its_region_default_and_no_other_command_changes() {
     }
     assert_eq!(
         derive::AWS_REGION_HELP,
-        "AWS region of both roots (default: us-east-1)"
+        "AWS region of all roots (default: us-east-1)"
     );
     // The value stays hidden, as every credential's is.
     let core = TestCli::command();
@@ -2590,10 +2592,10 @@ fn derive_core_states_its_region_default_and_no_other_command_changes() {
     assert_eq!(region.get_help_heading(), Some("AWS / S3"));
 }
 
-/// Daily and protocols accept the same CLI options as the Core job.
+/// All derive jobs accept the same CLI options as the Core job.
 #[test]
 #[serial]
-fn daily_and_protocols_share_the_options_of_derive_core() {
+fn derive_jobs_share_the_options_of_derive_core() {
     let _env = without_derive_env();
     let command = TestCli::command();
     let derive = command.find_subcommand("derive").expect("derive");
@@ -2601,7 +2603,7 @@ fn daily_and_protocols_share_the_options_of_derive_core() {
         .get_subcommands()
         .map(clap::Command::get_name)
         .collect();
-    assert_eq!(jobs, ["core", "daily", "protocols"]);
+    assert_eq!(jobs, ["core", "daily", "protocols", "inputs"]);
     let options = |job: &str| -> Vec<(String, Option<String>)> {
         derive
             .find_subcommand(job)
@@ -2617,6 +2619,7 @@ fn daily_and_protocols_share_the_options_of_derive_core() {
     };
     assert_eq!(options("protocols"), options("core"));
     assert_eq!(options("daily"), options("core"));
+    assert_eq!(options("inputs"), options("core"));
     let about = derive
         .find_subcommand("protocols")
         .and_then(clap::Command::get_about)
@@ -2693,6 +2696,36 @@ fn daily_and_protocols_share_the_options_of_derive_core() {
     // A job is required: `derive` alone derives nothing.
     assert!(try_parse(&["test-cli", "derive"]).is_err());
     assert!(try_parse(&["test-cli", "derive", "decoded"]).is_err());
+}
+
+#[test]
+#[serial]
+fn derive_inputs_writer_and_core_consumer_parse_distinct_balance_sources() {
+    let _env = without_derive_env();
+    let endpoint = "https://extended.example";
+    let cli = try_parse(&[
+        "test-cli",
+        "derive",
+        "inputs",
+        "--balances-endpoint",
+        endpoint,
+    ])
+    .unwrap();
+    let Some(Commands::Derive(derive::DeriveArgs { job })) = cli.command else {
+        panic!("expected derive");
+    };
+    assert_eq!(job.name(), "inputs");
+    assert!(matches!(job, derive::DeriveJob::Inputs(_)));
+    assert_eq!(job.args().balances_endpoint.as_deref(), Some(endpoint));
+    assert_eq!(job.args().balance_inputs, None);
+
+    let _inputs = EnvVarGuard::set("DERIVE_BALANCE_INPUTS", "/private/inputs");
+    let core = derive_core(&[]).unwrap();
+    assert_eq!(core.balance_inputs.as_deref(), Some("/private/inputs"));
+    assert_eq!(core.balances_endpoint, None);
+    assert!(!format!("{core:?}").contains("/private/inputs"));
+    let core = derive_core(&["--balance-inputs", "/private/override"]).unwrap();
+    assert_eq!(core.balance_inputs.as_deref(), Some("/private/override"));
 }
 
 #[test]

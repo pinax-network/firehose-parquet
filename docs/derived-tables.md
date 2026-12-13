@@ -1,11 +1,13 @@
 # Derived tables
 
-`fireparq derive` reads a finalized EVM lake and writes Delta tables to two
-separate roots. The raw lake stays read-only.
+`fireparq derive` reads a finalized EVM lake and writes public Delta tables to
+separate Core and Protocols roots. Optional balance replay uses a third,
+private root. The raw lake stays read-only.
 
 | Job | Output root | Tables |
 |---|---|---|
-| `fireparq derive core` | Core | Two transfer tables, plus two per-block balance tables when an Extended Firehose endpoint is configured (#745) |
+| `fireparq derive core` | Core | Two transfer tables, plus two per-block balance tables from Extended Firehose or [private Parquet inputs](#parquet-balance-replay) (#745) |
+| `fireparq derive inputs` | Private | Optional `balance_inputs` for repeatable balance derivation from Parquet |
 | `fireparq derive daily` | Same Core root | Two [daily balance tables](#daily-balance-intervals) derived from the corresponding per-block observations |
 | `fireparq derive protocols` | Protocols | [One table per DEX event signature](#the-protocols-tiers-tables) (#762) |
 
@@ -16,6 +18,7 @@ log entry, and the next run continues from committed progress.
 
 ```
 fireparq derive core [OPTIONS]
+fireparq derive inputs [OPTIONS]
 fireparq derive daily [OPTIONS]
 fireparq derive protocols [OPTIONS]
 DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core --balances-endpoint https://eth.firehose.pinax.network:443
@@ -24,8 +27,8 @@ DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets 
 ```
 
 The [daily job](#daily-balance-intervals) has its own interval layout,
-progress records and scheduling rules. The block-based jobs (`core` and
-`protocols`) share a plan. They follow the newest blocks first, then work
+progress records and scheduling rules. The block-based jobs (`core`,
+`inputs` and `protocols`) share a plan. They follow the newest blocks first, then work
 back through history. [The protocols job](#the-protocols-job) describes the
 differences between them.
 
@@ -125,6 +128,95 @@ replays historical blocks over the network and can incur provider charges.
 Use `--max-dates 0` to follow only the head and measure a full date before
 increasing concurrency. The time budget is checked between dates. The
 transfer timing measurements below do not cover replay.
+
+### Parquet balance replay
+
+For repeated projections, capture the extra raw inputs to a **private Delta
+root**. Keep the root disjoint from the lake and the public outputs. An
+existing private storage prefix works if its policy restricts access to the
+workers. The command does not create a bucket or change access policies.
+
+```sh
+fireparq derive inputs --source /lake/mainnet --output /private/mainnet \
+  --balances-endpoint https://eth.firehose.pinax.network:443 \
+  --concurrency 1 --max-dates 1
+
+fireparq derive core --source /lake/mainnet --output /lake/mainnet-core \
+  --balance-inputs /private/mainnet --tables native_balances,erc20_balances
+```
+
+```mermaid
+flowchart TD
+    blocks["Raw blocks<br/>number, hash, time, detail"] --> capture
+    stream["Final Extended stream"] --> capture["Capture and check both projections"]
+    changes["Raw balance_changes, system_balance_changes, system_calls"] --> capture
+    capture --> inputs["Private balance_inputs<br/>one row per block"]
+    changes --> native["Final persisted change by account"]
+    inputs -->|"Corrections + digest"| native
+    inputs -->|"Frames, preimages, version, original length"| token["ERC-20 projection"]
+    blocks --> check["Match lake block and verify result"]
+    native --> check
+    token --> check
+    check --> core["Core balance tables"]
+```
+
+**Backfill.** Run `inputs` first. The existing `blocks` table supplies the
+reference block and requires no rebuild. The delivered protobuf length is
+different from the chain's block size. It and the producer version are
+captured alongside the missing call data. The capture needs one final
+Extended stream for both projections, including for newly ingested blocks.
+Re-running follows the head and fills older dates newest first, continuing
+from committed progress. `--max-dates 1` allows one historical date plus
+head work. `--max-dates 0` follows the head only. The time limit is checked
+between dates. Rollovers keep append files to avoid downloading yesterday
+again. A failed uncommitted step, a low-date refill or a decoder rebuild
+can read those blocks again.
+
+**Replay.** Name either balance table or both. Run transfers separately.
+The consumer works without Firehose credentials. It pins the private table
+to the raw `blocks` Delta ID, chain and family. It processes only overlapping
+coverage and checks block number, hash and timestamp in order, including
+blocks with no observations. The table report shows the available head in
+`balance_inputs_frontier`. The `source_frontier` and lag fields still track
+the raw lake, so stalled capture remains visible. Wait for the capture to cover existing Core
+progress before switching an existing worker. A new lake needs a fresh
+capture. Both capture and replay reject `--adopt-source`. Missing or mismatched inputs
+fail the affected step. There is no automatic fallback to a live endpoint.
+The daily job continues to read the same two Core tables.
+
+**Recovery.** A retry fills uncommitted ranges. It cannot recreate an
+object missing from an already committed snapshot. Restore the exact
+private object from backup or capture into a fresh private root and switch
+after checking its coverage. Leave the original Delta log intact.
+
+**Private schema.** Version 1 of `balance_inputs` has one non-null row per
+block, keyed by `block_num` and partitioned by UTC `date`. Files contain at
+most 256 blocks with at most 16 per row group.
+
+| Column | Delta type | Meaning |
+|---|---|---|
+| `block_num`, `block_id`, `timestamp`, `date` | long, string, timestamp, date | Final lake block identity and UTC date |
+| `native_corrections` | binary | Empty bytes for agreement. Otherwise a JSON map of account to decimal amount or null for removal |
+| `native_digest` | binary | SHA-256 over block identity, raw reduction, corrections and expected native rows |
+| `producer_version`, `encoded_length` | long | Extended producer version and delivered block protobuf byte count |
+| `erc20_frames` | binary | Reduced EVM protobuf preserving projection-specific call structure, writes, logs and ordering |
+| `keccak_preimages` | binary | Verified 32- and 64-byte preimages used for storage inference, keyed by call position |
+| `erc20_digest` | binary | SHA-256 over block identity, ERC-20 inputs and expected token rows |
+
+Native replay reads the three raw change and system tables, selects the
+last persisted non-no-op change per account by ordinal and applies the
+sparse differences observed against the upstream projection. A zero is
+retained. This accounts for cases such as failed-transaction gas effects
+where the raw persistence flag alone is insufficient. Native-only reads
+skip the ERC-20 payload. Token-only reads skip the native source tables.
+
+The token capture keeps the subset of Keccak evidence needed by the pinned
+projection. It reconstructs the call-scoped maps and runs the same Rust
+projection with the **original** delivered length. A mismatch with the
+projection of the original block prevents capture. The digests detect
+drift or corruption on replay. Restrict writes to trusted capture workers.
+This format is specific to the pinned rules. A projection upgrade needs a
+fresh review of the retained fields and a versioned rebuild if they change.
 
 ### Daily balance intervals
 
@@ -765,7 +857,7 @@ Three more refusals are about which lake the source is:
 ### Settings
 
 Options follow the job name. An empty environment variable is unset.
-The table gives the settings for `derive core` and `derive protocols`.
+The table gives the settings for `derive core`, `derive inputs` and `derive protocols`.
 `derive daily` uses the same roots as `core`. See
 [Daily balance intervals](#daily-balance-intervals) for its table selection,
 date limits, file boundaries and progress.
@@ -775,7 +867,8 @@ date limits, file boundaries and progress.
 | `--source` | `DERIVE_SOURCE` | required | The raw lake, only read: `s3://<bucket>[/<prefix>]` or an absolute local directory |
 | `--output` | `DERIVE_OUTPUT` | required | The derived tables' own root: never the source, inside it or above it |
 | `--tables` | `DERIVE_TABLES` | every table of the job the source can feed | Comma-separated tables of the job. A named table the source cannot feed fails; under the default, it is skipped. A table of the other job is a `config_error` |
-| `--balances-endpoint` | `DERIVE_BALANCES_ENDPOINT` | unset | Firehose gRPC URL for [core balances](#core-balance-observations). Naming a balance table requires this option. |
+| `--balances-endpoint` | `DERIVE_BALANCES_ENDPOINT` | unset | Firehose gRPC URL for [core balances](#core-balance-observations). Required by `inputs` and by direct Core replay. |
+| `--balance-inputs` | `DERIVE_BALANCE_INPUTS` | unset | Private root for [Parquet balance replay](#parquet-balance-replay). Requires explicit Core balance tables and excludes `--balances-endpoint`. Supply both AWS keys for a private S3 root. |
 | `--max-seconds` | `DERIVE_MAX_SECONDS` | `600` | Seconds after which no date is started; the dates in flight finish (`0`: no limit) |
 | `--max-dates` | `DERIVE_MAX_DATES` | no cap | Dates a table backfills, rebuilds or refills per run (`0`: none, the run only follows the newest blocks; a refill left is the `table` line's `refill_pending`) |
 | `--concurrency` | `DERIVE_CONCURRENCY` | `2` | Dates of a backfill batch derived at once; heads, refills and seals run one date at a time (with one 2026 date in flight, runs peaked at 0.8 to 1.44 GB on Base, Ethereum and BSC; with two BSC dates at 1.60 GB) |
@@ -1023,17 +1116,17 @@ writer](delta-maintenance.md#tables-of-another-writer) has the rule.
 
 ## The S3 user
 
-One set of keys and one endpoint serve both roots: read on the source, read
-and write on the output. derive itself never sends a `PUT`, `POST` or
+One set of keys and one endpoint serve all roots in each run. Grant read
+access to the sources and read and write access to the output. The job never sends a `PUT`, `POST` or
 `DELETE` to the source, and it refuses an output that is the source, inside
 it or above it.
 
 Which user:
 
-- **Its own user**, read-only on the source's four tables and read and write
+- **Its own user**, read-only on the required source tables and read and write
   on the output, is the tightest setup.
 - **The source lake's maintenance user** also works. It already reads (and
-  writes) the lake's tables, the four derive reads among them, and the
+  writes) the lake's tables and the
   output's bucket policy grants it the derived tables. derive gets no access
   to the lake that maintenance does not already have, and the lake's policy
   does not change. A policy that denies that user the writer's state
@@ -1045,6 +1138,8 @@ Which user:
 | Root | Requests |
 |---|---|
 | source (`blocks`, `transactions`, `logs`, `calls`; the protocols job reads no `calls`) | `LIST prefix=<T>/_delta_log/`, `GET <T>/_delta_log/_last_checkpoint`, `GET` of log entries and checkpoint parts, ranged `GET` of data files. Nothing else: no `PUT`, `POST` or `DELETE` ever goes to the source |
+| source for capture and native replay | Same source reads on `blocks`, `balance_changes`, `system_balance_changes` and `system_calls`. ERC-20 replay and direct balance projection only need `blocks` from the raw lake. |
+| private `balance_inputs` | For replay, grant only the source reads above. For capture, grant the block-based output permissions below, including multipart uploads, conditional commits and cleanup. Keep this prefix out of public read policies and limit the capture worker's write access to it. |
 | output (four block-based Core tables or 80 protocols tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
 | output (two daily Core tables) | Read `erc20_balances` and `native_balances` under the Core root. Allow the daily job to read and write the two `*_balances_daily` Delta logs and unpartitioned Parquet files. Policies restricted to `date=*` miss the interval files. |
 
@@ -1058,7 +1153,7 @@ maintenance job of the output root needs, on the output, `PUT` (its
 
 ## Local roots
 
-Both roots may be local directories, for tests and one-off work:
+Every root can use a local directory for tests and one-off work.
 
 - A local root must be absolute; a relative path is refused, and so is a root
   with `{` or `}` (templates are not expanded). An `s3://` prefix with an

@@ -519,7 +519,9 @@ impl Run<'_> {
         let name = work.spec.name;
         match self.source.require(&work.spec) {
             Ok(()) => {}
-            Err(SourceError::Missing { table }) if !self.config.tables_named => {
+            Err(SourceError::Missing { table })
+                if !self.config.tables_named && self.config.tier != crate::tables::Tier::Inputs =>
+            {
                 work.end(
                     State::Skipped,
                     format!(
@@ -1199,6 +1201,7 @@ impl Run<'_> {
         pinned: Option<&Pinned>,
         first_frontier: Option<i64>,
         frontier_time: Option<i64>,
+        inputs_frontier: Option<i64>,
     ) -> State {
         let release = work.spec.decoder_version;
         let mut log_tail = None;
@@ -1263,29 +1266,30 @@ impl Run<'_> {
             .backfill_blocked
             .as_ref()
             .map(|(date, reason)| json!({"date": date.to_string(), "reason": reason}));
-        self.log.emit(
-            "table",
-            json!({
-                "table": work.spec.name,
-                "state": state.label(),
-                "reason": reason,
-                "version": progress.map(|progress| progress.version),
-                "head": head,
-                "head_timestamp": head_time.and_then(timestamp),
-                "low": progress.map(|progress| progress.low.to_string()),
-                "first": progress.map(|progress| progress.first),
-                "refill_pending": refill_pending,
-                "source_frontier": frontier,
-                "source_frontier_timestamp": frontier_time.and_then(timestamp),
-                "lag_blocks": lag_blocks,
-                "lag_seconds": lag_seconds,
-                "source_first_date": pinned.map(|pinned| pinned.dates.first_date().date.to_string()),
-                "backfill_remaining_dates": remaining,
-                "backfill_blocked": blocked,
-                "dates_committed": work.dates_committed,
-                "log_tail_commits": log_tail,
-            }),
-        );
+        let mut line = json!({
+            "table": work.spec.name,
+            "state": state.label(),
+            "reason": reason,
+            "version": progress.map(|progress| progress.version),
+            "head": head,
+            "head_timestamp": head_time.and_then(timestamp),
+            "low": progress.map(|progress| progress.low.to_string()),
+            "first": progress.map(|progress| progress.first),
+            "refill_pending": refill_pending,
+            "source_frontier": frontier,
+            "source_frontier_timestamp": frontier_time.and_then(timestamp),
+            "lag_blocks": lag_blocks,
+            "lag_seconds": lag_seconds,
+            "source_first_date": pinned.map(|pinned| pinned.dates.first_date().date.to_string()),
+            "backfill_remaining_dates": remaining,
+            "backfill_blocked": blocked,
+            "dates_committed": work.dates_committed,
+            "log_tail_commits": log_tail,
+        });
+        if let Some(available) = inputs_frontier {
+            line["balance_inputs_frontier"] = json!(available);
+        }
+        self.log.emit("table", line);
         state
     }
 }
@@ -1307,7 +1311,11 @@ pub(crate) async fn execute(
         .map(|spec| Work::new(faults.spec(spec), faults.rule(spec.name)))
         .collect();
     let specs: Vec<&TableSpec> = works.iter().map(|work| &work.spec).collect();
-    let mut source = Source::new(config.source_store.clone(), &specs);
+    let mut source = Source::with_inputs(
+        config.source_store.clone(),
+        &specs,
+        config.balance_inputs.clone(),
+    );
     source.stream = config.stream.clone();
     let mut run = Run {
         config,
@@ -1343,7 +1351,12 @@ pub(crate) async fn execute(
         worked |= run.heads(&mut works, &pinned, &context).await;
         // A refill before the seals: it takes the place of the low date's.
         worked |= run.refill(&mut works, &pinned, &context).await;
-        worked |= run.seals(&mut works, &pinned, &context).await;
+        // Inputs are replay material. An append is already a complete
+        // block, and no daily snapshot consumes this tier. Re-reading an
+        // entire closed day here would fetch every block a second time.
+        if config.tier != crate::tables::Tier::Inputs {
+            worked |= run.seals(&mut works, &pinned, &context).await;
+        }
         worked |= run.backfill(&mut works, &pinned, &context).await;
         last_pin = Some(pinned);
         let left = works.iter().any(|work| work.ended.is_none());
@@ -1352,7 +1365,13 @@ pub(crate) async fn execute(
         }
     }
 
-    let pinned = last_pin.as_deref();
+    // Success measures coverage of the captured range. Report lag all
+    // the way to raw blocks so a stopped capture remains visible.
+    let lake = run.source.input_lake();
+    let inputs_frontier = lake
+        .as_ref()
+        .and_then(|_| last_pin.as_ref().map(|pin| pin.frontier()));
+    let pinned = lake.as_deref().or(last_pin.as_deref());
     let frontier_time = match pinned {
         Some(pinned) => run.block_time(pinned, pinned.frontier()).await,
         None => None,
@@ -1360,7 +1379,7 @@ pub(crate) async fn execute(
     let mut ended: Vec<(&'static str, State)> = Vec::new();
     for work in &mut works {
         let state = run
-            .table_line(work, pinned, first_frontier, frontier_time)
+            .table_line(work, pinned, first_frontier, frontier_time, inputs_frontier)
             .await;
         ended.push((work.spec.name, state));
     }

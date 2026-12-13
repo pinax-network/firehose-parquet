@@ -45,9 +45,11 @@ uuid = { version = "1", features = ["v4"] }
 futures = "0.3"
 tokio.workspace = true
 
-[dev-dependencies]
 firehose-protos = { path = "../firehose-protos" }
 prost.workspace = true
+tiny-keccak = { version = "2", features = ["keccak"] }
+
+[dev-dependencies]
 prost-types.workspace = true
 # The object store of the source tests, which records every request and can
 # deny a prefix (`object_store::ObjectStore` is an `async_trait`).
@@ -57,7 +59,4 @@ firehose-parquet = { path = "../firehose-parquet", features = ["test-support"] }
 # The independent oracle of tables/uint256.rs, as in blocks/src/evm/decimal.rs.
 # Tests only: the conversion itself uses no big-integer crate.
 num-bigint = "0.5"
-# keccak256, to hold each event's `topic0` to its signature
-# (tables/protocols/tests.rs). Tests only: a run compares the constants.
-tiny-keccak = { version = "2", features = ["keccak"] }
 tempfile = "3"

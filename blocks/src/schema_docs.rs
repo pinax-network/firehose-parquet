@@ -3528,6 +3528,7 @@ mod tests {
         use fireparq_derive::tables::ColumnType;
         match ty {
             ColumnType::Long => DataType::Int64,
+            ColumnType::Binary => DataType::Binary,
             ColumnType::String => DataType::Utf8,
             ColumnType::Boolean => DataType::Boolean,
             ColumnType::Timestamp => firehose_parquet::traits::timestamp_micros_utc_type(),
@@ -3852,6 +3853,7 @@ mod tests {
             let markdown = match spec.tier {
                 Tier::Core => markdown,
                 Tier::Protocols => protocols,
+                Tier::Inputs => panic!("private inputs must stay out of the public table registry"),
             };
             let section = markdown
                 .split(&format!("\n## `{}`\n", spec.name))
