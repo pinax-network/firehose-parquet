@@ -331,3 +331,29 @@ async fn duplicate_input_is_refused_without_blocking_the_other_table() {
     delta.load().await.unwrap();
     assert_eq!(delta.snapshot().unwrap().log_data().num_files(), 0);
 }
+
+#[tokio::test]
+async fn adding_one_high_address_balances_the_split_instead_of_shedding_one_row() {
+    let mut f = Fixture::new().await;
+    f.config.file_rows = 16;
+    let mut native = f.input(&balances::NATIVE).await;
+    let mut rows = vec![(101, 17, 0, "1")];
+    rows.extend((1..=16).map(|address| (110, address, 0, "2")));
+    f.observe(&mut native, 120, &rows).await;
+    f.run(0).await;
+    assert_eq!(f.check(NATIVE, 20, 21).await.len(), 17);
+    let mut delta = deltalake_core::DeltaTable::new(output_store(&f.core(), NATIVE));
+    delta.load().await.unwrap();
+    let mut sizes: Vec<_> = delta
+        .snapshot()
+        .unwrap()
+        .log_data()
+        .iter()
+        .map(|file| {
+            let stats: serde_json::Value = serde_json::from_str(&file.stats().unwrap()).unwrap();
+            stats["numRecords"].as_u64().unwrap()
+        })
+        .collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [8, 9]);
+}

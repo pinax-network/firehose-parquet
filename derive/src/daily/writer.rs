@@ -126,7 +126,11 @@ impl Writer<'_> {
     async fn write(&mut self, kind: &str, rows: &[(Key, Interval)]) -> Result<()> {
         let mut start = 0;
         while start < rows.len() {
-            let mut end = (start + self.target).min(rows.len());
+            // Leave room on both sides of a split. A full range that
+            // grows by one key must not shed a tiny file every day.
+            let left = rows.len() - start;
+            let parts = left.div_ceil(self.target);
+            let mut end = start + left.div_ceil(parts);
             while end < rows.len() && rows[end].0.address == rows[end - 1].0.address {
                 end += 1;
             }
@@ -244,16 +248,15 @@ pub(super) async fn merge(
     };
     let mut updates = closes.into_iter().peekable();
     let mut history = Vec::new();
-    // Keys in a gap are inserted into the next range. Keys above the
-    // last file start a fresh range. Never split the contracts of a wallet.
-    for range in ranges(delta)?
-        .into_iter()
-        .map(Some)
-        .chain(std::iter::once(None))
-    {
+    // Insert gaps into the next range. Extend the final range for new
+    // high addresses instead of making a fresh file for every new high.
+    let mut ranges = ranges(delta)?.into_iter();
+    while updates.peek().is_some() {
+        let range = ranges.next();
+        let last = ranges.len() == 0;
         let mut edges = Edges::new();
         if let Some(old) = &range {
-            if updates.peek().is_none_or(|(k, _)| k.address > old.high) {
+            if !last && updates.peek().is_some_and(|(k, _)| k.address > old.high) {
                 continue;
             }
             edges = rows::edges(
@@ -275,7 +278,7 @@ pub(super) async fn merge(
         }
         let mut changed = false;
         while let Some((key, close)) =
-            updates.next_if(|(k, _)| range.as_ref().is_none_or(|r| k.address <= r.high))
+            updates.next_if(|(k, _)| last || range.as_ref().is_some_and(|r| k.address <= r.high))
         {
             let (modified, interior) = apply(edges.entry(key).or_default(), close, backwards)?;
             changed |= modified;
@@ -290,13 +293,15 @@ pub(super) async fn merge(
                 }
                 history.push((key, row));
             }
-            // Bound staging memory even on an initial backfill.
-            if edges.len() >= writer.target
-                && range.is_none()
+            // At the end of the old range the remaining keys are all
+            // new. Bound staging memory on initial load and tail growth.
+            if last
+                && edges.len() >= writer.target
+                && updates.len() >= writer.target
+                && range.as_ref().is_none_or(|r| key.address >= r.high)
                 && updates.peek().is_none_or(|(k, _)| k.address != key.address)
             {
-                write_edges(&mut writer, std::mem::take(&mut edges)).await?;
-                changed = false;
+                break;
             }
         }
         if changed {
