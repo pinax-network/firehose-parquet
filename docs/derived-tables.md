@@ -96,10 +96,13 @@ the step without committing it. The two tables share one stream whenever
 their ranges agree. A refusal by one projection leaves the other free to
 commit. No RPC calls or token lists are needed.
 
-On BSC the Extended payload can carry a whole-second header while the
-Firehose metadata and lake include milliseconds. When the header time
-differs, the job requires the [millisecond remainder in the BSC mix hash](https://github.com/bnb-chain/bsc/blob/26d60afe34077c39b428c79a51f1e3b4dfb669d7/core/types/block.go#L161-L173)
-to account for the exact difference. Older ranges where all three times
+On BSC and Base the Extended payload can carry a whole-second header
+while the Firehose metadata and lake include milliseconds. When the
+header time differs, the job verifies the exact millisecond remainder
+against the [BSC mix hash](https://github.com/bnb-chain/bsc/blob/26d60afe34077c39b428c79a51f1e3b4dfb669d7/core/types/block.go#L161-L173)
+or the [BaseTime deposit](https://github.com/base/base/blob/a84a0011235137ca26cb48a72f1a37489d0d00aa/crates/common/consensus/src/base_time.rs#L77-L150).
+On Base only the system deposit at transaction index 1 can supply the
+remainder, in 200 ms increments. Older ranges where all three times
 already agree retain their original precision. Balance rows always use
 the lake timestamp.
 

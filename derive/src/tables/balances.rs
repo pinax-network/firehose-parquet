@@ -134,9 +134,9 @@ pub const NATIVE: TableSpec = TableSpec {
 
 /// The stream metadata already matches the lake at full millisecond precision.
 /// Older BSC streams use whole seconds in both places even for a nonzero mix
-/// hash. Newer ones expose the Lorentz millisecond remainder in metadata,
-/// while the payload still carries whole seconds and a big-endian mix hash.
-fn matches_time(chain: &str, seconds: i64, nanos: i32, mix_hash: &[u8], micros: i64) -> bool {
+/// hash. For a whole-second header with more precise metadata, require the
+/// exact remainder from the BSC mix hash or the BaseTime deposit calldata.
+fn matches_time(chain: &str, seconds: i64, nanos: i32, encoded: &[u8], micros: i64) -> bool {
     let Some(time) = timestamp_millis(seconds, nanos)
         .ok()
         .and_then(|ms| ms.checked_mul(1_000))
@@ -146,12 +146,31 @@ fn matches_time(chain: &str, seconds: i64, nanos: i32, mix_hash: &[u8], micros: 
     if time == micros {
         return true;
     }
-    if chain != "bsc" || nanos != 0 || mix_hash.len() != 32 || mix_hash[..30] != [0; 30] {
+    if nanos != 0 {
         return false;
     }
-    let millis = u16::from_be_bytes([mix_hash[30], mix_hash[31]]);
-    millis < 1_000 && time.checked_add(i64::from(millis) * 1_000) == Some(micros)
+    let word = match (chain, encoded) {
+        ("bsc", mix_hash) => mix_hash,
+        // Base Denim: setTimestampMillisPart(uint16).
+        ("base", [0x86, 0xbd, 0xf3, 0x94, word @ ..]) => word,
+        _ => return false,
+    };
+    if word.len() != 32 || word[..30] != [0; 30] {
+        return false;
+    }
+    let millis = u16::from_be_bytes([word[30], word[31]]);
+    millis < 1_000
+        && (chain != "base" || millis.is_multiple_of(200))
+        && time.checked_add(i64::from(millis) * 1_000) == Some(micros)
 }
+
+const L1_DEPOSITOR: [u8; 20] = [
+    0xde, 0xad, 0xde, 0xad, 0xde, 0xad, 0xde, 0xad, 0xde, 0xad, 0xde, 0xad, 0xde, 0xad, 0xde, 0xad,
+    0xde, 0xad, 0, 1,
+];
+const BASE_TIME: [u8; 20] = [
+    0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x30,
+];
 
 /// Decode once, then run just the projections requested, in caller order.
 /// A mismatch with the lake invalidates the whole input. A refusal under
@@ -185,10 +204,29 @@ pub(crate) fn project(
             "Extended block identity mismatch at block {number}"
         ));
     }
+    // Base places its system deposit immediately after the L1 attributes
+    // transaction. Never infer the timestamp from an arbitrary contract call.
+    let encoded = if chain == "base" {
+        const TRX_TYPE_OPTIMISM_DEPOSIT: i32 = 126;
+        const SUCCEEDED: i32 = 1;
+        block
+            .transaction_traces
+            .get(1)
+            .filter(|tx| {
+                tx.index == 1
+                    && tx.r#type.to_i32() == TRX_TYPE_OPTIMISM_DEPOSIT
+                    && tx.status.to_i32() == SUCCEEDED
+                    && tx.from == L1_DEPOSITOR
+                    && tx.to == BASE_TIME
+            })
+            .map_or(&[][..], |tx| tx.input.as_slice())
+    } else {
+        &header.mix_hash[..]
+    };
     if !header
         .timestamp
         .as_option()
-        .is_some_and(|ts| matches_time(chain, ts.seconds, ts.nanos, &header.mix_hash, micros))
+        .is_some_and(|ts| matches_time(chain, ts.seconds, ts.nanos, encoded, micros))
     {
         return Err(format!(
             "Extended block timestamp mismatch at block {number}"
