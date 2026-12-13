@@ -2590,12 +2590,10 @@ fn derive_core_states_its_region_default_and_no_other_command_changes() {
     assert_eq!(region.get_help_heading(), Some("AWS / S3"));
 }
 
-/// The two jobs are the tiers, each with the options of the other: what
-/// `derive core` reads from a flag or a variable, `derive protocols` reads
-/// alike.
+/// Daily and protocols accept the same CLI options as the Core job.
 #[test]
 #[serial]
-fn derive_protocols_is_a_job_with_the_options_of_derive_core() {
+fn daily_and_protocols_share_the_options_of_derive_core() {
     let _env = without_derive_env();
     let command = TestCli::command();
     let derive = command.find_subcommand("derive").expect("derive");
@@ -2603,7 +2601,7 @@ fn derive_protocols_is_a_job_with_the_options_of_derive_core() {
         .get_subcommands()
         .map(clap::Command::get_name)
         .collect();
-    assert_eq!(jobs, ["core", "protocols"]);
+    assert_eq!(jobs, ["core", "daily", "protocols"]);
     let options = |job: &str| -> Vec<(String, Option<String>)> {
         derive
             .find_subcommand(job)
@@ -2618,6 +2616,7 @@ fn derive_protocols_is_a_job_with_the_options_of_derive_core() {
             .collect()
     };
     assert_eq!(options("protocols"), options("core"));
+    assert_eq!(options("daily"), options("core"));
     let about = derive
         .find_subcommand("protocols")
         .and_then(clap::Command::get_about)
@@ -2665,6 +2664,25 @@ fn derive_protocols_is_a_job_with_the_options_of_derive_core() {
     assert_eq!(args.max_dates, Some(derive::DateCap(Some(30))));
     assert_eq!((args.concurrency, args.file_rows), (2, 4_000_000));
 
+    let cli = try_parse(&[
+        "test-cli",
+        "derive",
+        "daily",
+        "--tables",
+        "native_balances_daily",
+    ])
+    .unwrap();
+    let Some(Commands::Derive(derive::DeriveArgs { job })) = cli.command else {
+        panic!("expected derive");
+    };
+    assert_eq!(job.name(), "daily");
+    assert!(matches!(job, derive::DeriveJob::Daily(_)));
+    assert_eq!(job.args().source.as_deref(), Some("s3://eth-v1-datasets"));
+    assert_eq!(job.args().max_dates, Some(derive::DateCap(Some(30))));
+    assert_eq!(
+        job.args().tables,
+        Some(derive::TableList(vec!["native_balances_daily".into()]))
+    );
     // And `core` is the job it was.
     let cli = try_parse(&["test-cli", "derive", "core"]).unwrap();
     let Some(Commands::Derive(derive::DeriveArgs { job })) = cli.command else {
