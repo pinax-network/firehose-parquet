@@ -17,6 +17,7 @@ fn mainnet() -> Vec<u8> {
 pub(super) fn mainnet_batch(spec: &TableSpec) -> RecordBatch {
     let batch = project(
         &mainnet(),
+        "mainnet",
         MAINNET_NUMBER,
         MAINNET_ID,
         MAINNET_MICROS,
@@ -39,6 +40,7 @@ fn mainnet_preserves_both_upstream_projections_in_caller_order() {
     let bytes = mainnet();
     let batches = project(
         &bytes,
+        "mainnet",
         MAINNET_NUMBER,
         MAINNET_ID,
         MAINNET_MICROS,
@@ -132,6 +134,7 @@ fn change(address: u8, ordinal: u64, old: u8, new: u8) -> eth::BalanceChange {
 fn both(block: &eth::Block) -> Vec<Result<RecordBatch, String>> {
     project(
         &block.encode_to_vec(),
+        "mainnet",
         42,
         EXPECTED_ID,
         MICROS,
@@ -205,7 +208,7 @@ fn a_projection_refusal_does_not_fail_the_other_table() {
 #[test]
 fn malformed_or_mismatched_input_fails_before_either_projection() {
     let invalid = |bytes: &[u8], number, id: &str, micros| {
-        project(bytes, number, id, micros, &[NATIVE, ERC20]).unwrap_err()
+        project(bytes, "mainnet", number, id, micros, &[NATIVE, ERC20]).unwrap_err()
     };
     let bytes = block().encode_to_vec();
     assert!(invalid(&[0xff], 42, EXPECTED_ID, MICROS).contains("decode"));
@@ -237,4 +240,166 @@ fn malformed_or_mismatched_input_fails_before_either_projection() {
         .unwrap()
         .nanos = -1;
     assert!(check(bad_time).contains("timestamp"));
+}
+
+#[test]
+fn bsc_uses_the_pinned_time_for_both_historical_and_millisecond_streams() {
+    // Older BSC metadata and lake rows carry whole seconds despite the 400
+    // in the mix hash. Newer ones include its exact millisecond remainder.
+    for (seconds, encoded, millis) in [
+        (1_780_272_000_i64, 400_u16, 0_i64),
+        (1_797_033_600, 250, 250),
+        (1_797_033_600, 700, 700),
+        (1_797_033_601, 150, 150),
+    ] {
+        let mut b = block();
+        let header = b.header.as_mut().unwrap();
+        header.timestamp = Some(prost_types::Timestamp { seconds, nanos: 0 });
+        let mut digest = [0; 32];
+        digest[30..].copy_from_slice(&encoded.to_be_bytes());
+        header.mix_hash = digest.to_vec().into();
+        b.balance_changes = vec![change(1, 1, 0, 7)];
+        let micros = seconds * 1_000_000 + millis * 1_000;
+        let rows = project(
+            &b.encode_to_vec(),
+            "bsc",
+            42,
+            EXPECTED_ID,
+            micros,
+            &[ERC20, NATIVE],
+        )
+        .unwrap();
+        assert!(rows[0].is_ok());
+        let native = rows[1].as_ref().unwrap();
+        let times =
+            typed_column::<TimestampMicrosecondArray>(native, "timestamp", ColumnType::Timestamp)
+                .unwrap();
+        assert_eq!(times.value(0), micros);
+    }
+}
+
+#[test]
+fn mix_hash_cannot_hide_a_timestamp_mismatch() {
+    let seconds = 1_797_033_600;
+    let micros = seconds * 1_000_000 + 700_000;
+    let mut digest = [0; 32];
+    digest[30..].copy_from_slice(&700u16.to_be_bytes());
+    for chain in ["mainnet", "base", "unichain", ""] {
+        assert!(!matches_time(chain, seconds, 0, &digest, micros));
+    }
+    assert!(!matches_time("bsc", seconds, 0, &digest, micros + 1_000));
+    assert!(!matches_time("bsc", seconds, 0, &digest, micros + 1));
+    assert!(!matches_time("bsc", seconds, 1, &digest, micros));
+    assert!(!matches_time("bsc", seconds, -1, &digest, micros));
+    assert!(!matches_time("bsc", seconds, 0, &digest[1..], micros));
+    digest[0] = 1;
+    assert!(!matches_time("bsc", seconds, 0, &digest, micros));
+    digest[0] = 0;
+    digest[30..].copy_from_slice(&1_000u16.to_be_bytes());
+    assert!(!matches_time(
+        "bsc",
+        seconds,
+        0,
+        &digest,
+        (seconds + 1) * 1_000_000
+    ));
+}
+
+const BASE_SECOND: i64 = 1_797_033_599;
+
+fn base_block(millis: u16) -> eth::Block {
+    let mut b = block();
+    b.header.as_mut().unwrap().timestamp = Some(prost_types::Timestamp {
+        seconds: BASE_SECOND,
+        nanos: 0,
+    });
+    let mut input = vec![0x86, 0xbd, 0xf3, 0x94];
+    input.extend_from_slice(&[0; 30]);
+    input.extend_from_slice(&millis.to_be_bytes());
+    let update = eth::TransactionTrace {
+        index: 1,
+        r#type: eth::transaction_trace::Type::TrxTypeOptimismDeposit as i32,
+        status: eth::TransactionTraceStatus::Succeeded as i32,
+        from: ::hex::decode("deaddeaddeaddeaddeaddeaddeaddeaddead0001")
+            .unwrap()
+            .into(),
+        to: ::hex::decode("4200000000000000000000000000000000000030")
+            .unwrap()
+            .into(),
+        input: input.into(),
+        ..Default::default()
+    };
+    b.transaction_traces = vec![Default::default(), update];
+    b
+}
+
+#[test]
+fn base_accepts_only_the_exact_deposit_slot_for_a_fractional_time() {
+    let check = |b: &eth::Block, chain, micros| {
+        project(&b.encode_to_vec(), chain, 42, EXPECTED_ID, micros, &[]).is_ok()
+    };
+    let start = BASE_SECOND * 1_000_000;
+    for millis in [0, 200, 400, 600, 800] {
+        let b = base_block(millis);
+        assert!(check(&b, "base", start + i64::from(millis) * 1_000));
+    }
+    for millis in [1, 250, 999, 1_000] {
+        assert!(!check(
+            &base_block(millis),
+            "base",
+            start + i64::from(millis) * 1_000
+        ));
+    }
+    let mut b = base_block(800);
+    for chain in ["bsc", "mainnet", "unichain", ""] {
+        assert!(!check(&b, chain, start + 800_000));
+    }
+    for offset in [600_000, 800_001, 801_000, 1_800_000] {
+        assert!(!check(&b, "base", start + offset));
+    }
+    b.header.as_mut().unwrap().timestamp.as_mut().unwrap().nanos = 1;
+    assert!(!check(&b, "base", start + 800_000));
+    b.transaction_traces.clear();
+    b.header.as_mut().unwrap().timestamp.as_mut().unwrap().nanos = 0;
+    assert!(check(&b, "base", start)); // Pre-Denim.
+    assert!(!check(&b, "base", start + 800_000));
+}
+
+#[test]
+fn base_rejects_spoofed_or_malformed_time_deposits() {
+    let reject = |b: eth::Block| {
+        let err = project(
+            &b.encode_to_vec(),
+            "base",
+            42,
+            EXPECTED_ID,
+            BASE_SECOND * 1_000_000 + 800_000,
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.contains("timestamp"));
+    };
+    let mut misplaced = base_block(800);
+    misplaced.transaction_traces.swap(0, 1);
+    reject(misplaced);
+    let mutate = |edit: fn(&mut eth::TransactionTrace)| {
+        let mut b = base_block(800);
+        edit(&mut b.transaction_traces[1]);
+        reject(b);
+    };
+    mutate(|tx| tx.index = 2);
+    mutate(|tx| tx.status = eth::TransactionTraceStatus::Failed as i32);
+    mutate(|tx| tx.r#type = 0);
+    mutate(|tx| tx.from = vec![0; 20].into());
+    mutate(|tx| tx.to = vec![0; 20].into());
+    for index in [0, 4, 33] {
+        let mut b = base_block(800);
+        let tx = &mut b.transaction_traces[1];
+        let mut input = tx.input.to_vec();
+        input[index] ^= 1;
+        tx.input = input.into();
+        reject(b);
+    }
+    mutate(|tx| tx.input.truncate(35));
+    mutate(|tx| tx.input = [tx.input.as_ref(), &[0]].concat().into());
 }

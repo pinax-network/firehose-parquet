@@ -75,6 +75,7 @@ impl StreamHandler for Sender {
 
 pub(super) async fn read<S: Sink>(
     source: &Source,
+    chain: &str,
     specs: &[TableSpec],
     step: Step,
     mut lake: Rows,
@@ -179,7 +180,7 @@ pub(super) async fn read<S: Sink>(
                         .zip(failed.iter())
                         .filter_map(|(spec, error)| error.is_none().then_some(*spec)),
                 );
-                let mut outputs = project(&bytes, number, hash, micros, &active)
+                let mut outputs = project(&bytes, chain, number, hash, micros, &active)
                     .map_err(ScanError::Extended)?
                     .into_iter();
                 for index in 0..specs.len() {

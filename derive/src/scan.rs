@@ -923,7 +923,8 @@ pub async fn derive_all<S: Sink>(
     within(pinned, step)?;
     let (driver, lookup) = shared(specs, sinks.len())?;
     let mut failed: Vec<Option<ScanError>> = specs.iter().map(|_| None).collect();
-    let first = read(source, specs, step, batch_rows, sinks, &mut failed).await;
+    let chain = pinned.chain.as_str();
+    let first = read(source, chain, specs, step, batch_rows, sinks, &mut failed).await;
     let attempts = match first {
         Err(ScanError::Source(SourceError::Gone { .. })) => 2,
         Err(error) => return Err(error),
@@ -940,7 +941,7 @@ pub async fn derive_all<S: Sink>(
     for (sink, failed) in sinks.iter_mut().zip(&mut failed) {
         *failed = sink.restart().await.err().map(ScanError::Sink);
     }
-    match read(source, specs, step, batch_rows, sinks, &mut failed).await {
+    match read(source, chain, specs, step, batch_rows, sinks, &mut failed).await {
         Ok(counters) => Ok(results(counters, failed, attempts)),
         // Gone twice: a VACUUM again, or the source itself is gone. Only
         // the table's log tells; a listing that fails says nothing more.
@@ -1025,6 +1026,7 @@ fn within(pinned: &Pinned, step: Step) -> Result<(), ScanError> {
 /// of the rows it was given until then.
 async fn read<S: Sink>(
     source: &Source,
+    chain: &str,
     specs: &[TableSpec],
     step: Step,
     batch_rows: usize,
@@ -1053,7 +1055,7 @@ async fn read<S: Sink>(
     );
     let mut driver = rows(driver, conditions)?;
     if specs[0].needs_extended_stream() {
-        return balances::read(source, specs, step, driver, sinks, failed).await;
+        return balances::read(source, chain, specs, step, driver, sinks, failed).await;
     }
     let mut lookup = Lookup::new(rows(lookup, Pushdown::none())?, lookup, step.date)?;
     source

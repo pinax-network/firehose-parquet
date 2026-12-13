@@ -96,6 +96,16 @@ the step without committing it. The two tables share one stream whenever
 their ranges agree. A refusal by one projection leaves the other free to
 commit. No RPC calls or token lists are needed.
 
+On BSC and Base the Extended payload can carry a whole-second header
+while the Firehose metadata and lake include milliseconds. When the
+header time differs, the job verifies the exact millisecond remainder
+against the [BSC mix hash](https://github.com/bnb-chain/bsc/blob/26d60afe34077c39b428c79a51f1e3b4dfb669d7/core/types/block.go#L161-L173)
+or the [BaseTime deposit](https://github.com/base/base/blob/a84a0011235137ca26cb48a72f1a37489d0d00aa/crates/common/consensus/src/base_time.rs#L77-L150).
+On Base only the system deposit at transaction index 1 can supply the
+remainder, in 200 ms increments. Older ranges where all three times
+already agree retain their original precision. Balance rows always use
+the lake timestamp.
+
 The [pinned upstream code](https://github.com/pinax-network/substreams-evm-balances/tree/df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4)
 provides both rules. `native_balances::project` (0.7.12) resolves persisted
 changes including gas effects of failed transactions, block rewards and
@@ -619,7 +629,7 @@ date stands.
 - Every `commitInfo` carries `fireparq.derive.commit` (an id per attempt,
   which tells derive whether a commit whose answer was lost landed),
   `fireparq.derive.run_id`, `fireparq.derive.version` (the release of the
-  binary, for example `1.11.0`; not the decoder version, which is
+  binary, for example `1.11.1`; not the decoder version, which is
   `fireparq.derive.decoder_version`), `fireparq.derive.step`
   (`start`, `append`, `whole`, `refill`, `seal`, `backfill` or `adopt`),
   `fireparq.derive.source_frontier` and `fireparq.derive.source_table_id`.
@@ -627,7 +637,7 @@ date stands.
 The seal of 2026-09-22 in a test lake, as its log entry records it (shortened):
 
 ```json
-{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"1.11.0", ...}}
+{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"1.11.1", ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-9468…-c000.zstd.parquet","dataChange":false, ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-c25d…-c000.zstd.parquet","dataChange":false, ...}}
 {"add":{"path":"date=2026-09-22/part-00000-5f74…-c000.zstd.parquet","dataChange":false,"stats":"{\"numRecords\":24, ...}","tags":{"fireparq.derive.decoderVersion":"1","fireparq.derive.kind":"whole"}, ...}}
