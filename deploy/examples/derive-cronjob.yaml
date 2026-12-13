@@ -42,12 +42,12 @@
 # CronJobs for the protocols tier: `args: ["derive", "protocols"]`, a root of
 # its own (`eth-protocols-v1-datasets`), its tables in the maintenance
 # jobs' LAKE_TABLES, and a policy that allows every table before the first run
-# (25 on the pinned 1.10.0 image, 80 with the expanded DEX inventory).
+# (80 on the pinned 1.11.0 image).
 # The job creates every table. Start with DERIVE_CONCURRENCY=1 and measure
 # memory and time on the target lake before raising it (docs/derived-tables.md,
 # "The protocols job").
 #
-# With the expanded core image, select erc20_balances,native_balances
+# With 1.11.0 or later, select erc20_balances,native_balances
 # in a separate derive core job, set DERIVE_BALANCES_ENDPOINT to the
 # corresponding Extended Firehose URL and DERIVE_CONCURRENCY=1. Allow the
 # two tables in the same core bucket's policies and maintenance jobs.
@@ -159,7 +159,7 @@ spec:
             - name: derive
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production.
-              image: ghcr.io/pinax-network/firehose-parquet:1.10.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.11.0
               args: ["derive", "core"]
               envFrom:
                 - configMapRef:
@@ -256,7 +256,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: maintenance
-              image: ghcr.io/pinax-network/firehose-parquet:1.10.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.11.0
               args: ["maintenance"]
               envFrom:
                 - configMapRef:
@@ -318,7 +318,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: maintenance
-              image: ghcr.io/pinax-network/firehose-parquet:1.10.0
+              image: ghcr.io/pinax-network/firehose-parquet:1.11.0
               args: ["maintenance"]
               env:
                 - name: FULL_VACUUM
