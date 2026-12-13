@@ -480,6 +480,7 @@ impl FirehoseClient {
                                     identity,
                                     resp.step,
                                 )?;
+                                handler.drain().await?;
                             }
                         }
 
@@ -593,6 +594,12 @@ impl FirehoseClient {
 
 /// Receives what [`FirehoseClient::stream_blocks_with_quiet`] streams.
 pub trait StreamHandler {
+    /// Allow a bounded downstream writer to accept this block before
+    /// advancing the cursor. Synchronous handlers are already drained.
+    fn drain(&mut self) -> impl std::future::Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     /// One block: its payload, `Any.type_url`, cursor, identity and step.
     fn block(
         &mut self,

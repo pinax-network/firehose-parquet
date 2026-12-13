@@ -1053,7 +1053,7 @@ fn derive_settings(args: &[&str]) -> Result<fireparq_derive::Settings, clap::Err
 fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
     let root = Cli::command().render_long_help().to_string();
     assert!(
-        root.contains("Derive the EVM core tables (ERC-20 and native transfers)"),
+        root.contains("Derive EVM Core transfers and balances"),
         "{root}"
     );
     assert!(root.contains("`fireparq derive` writes"), "{root}");
@@ -1062,6 +1062,7 @@ fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
         "Jobs:",
         "<JOB>",
         "core",
+        "daily",
         "protocols",
         "docs/derived-tables.md",
     ] {
@@ -1080,6 +1081,9 @@ fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
         other => panic!("expected derive, got {other:?}"),
     };
     assert_eq!(job("core"), fireparq_derive::tables::Tier::Core);
+    assert_eq!(job("daily"), fireparq_derive::tables::Tier::Core);
+    let daily = command_help(&["fireparq", "derive", "daily", "--help"]);
+    assert!(daily.contains("fireparq derive daily [OPTIONS]"), "{daily}");
     assert_eq!(job("protocols"), fireparq_derive::tables::Tier::Protocols);
     let protocols = command_help(&["fireparq", "derive", "protocols", "--help"]);
     assert!(
@@ -1108,7 +1112,7 @@ fn derive_help_lists_the_job_its_settings_and_exit_statuses() {
     ] {
         assert!(core.contains(snippet), "{snippet}\n{core}");
     }
-    for help in [&derive, &core, &protocols] {
+    for help in [&derive, &core, &protocols, &daily] {
         for snippet in [
             "DERIVE_SOURCE",
             "DERIVE_OUTPUT",

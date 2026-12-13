@@ -21,11 +21,14 @@ fn fixed_input(spec: &TableSpec) -> RecordBatch {
         Derivation::Erc20Transfers => logs(&mixed_logs()),
         Derivation::NativeTransfers => calls(&mixed_calls()),
         Derivation::Event(event) => logs(&mixed_event_logs(event)),
+        Derivation::Erc20Balances | Derivation::NativeBalances => {
+            unreachable!("read from protobuf")
+        }
     }
 }
 
 #[test]
-fn the_core_tier_is_the_two_transfer_tables_at_decoder_version_1() {
+fn the_core_tier_has_transfers_and_balance_observations() {
     let tables: Vec<(&str, &str, &str, i64)> = core()
         .iter()
         .map(|table| {
@@ -41,7 +44,9 @@ fn the_core_tier_is_the_two_transfer_tables_at_decoder_version_1() {
         tables,
         [
             ("erc20_transfers", "evm", "core", 1),
-            ("native_transfers", "evm", "core", 1)
+            ("native_transfers", "evm", "core", 1),
+            ("erc20_balances", "evm", "core", 1),
+            ("native_balances", "evm", "core", 1),
         ]
     );
     assert_eq!(core()[0], erc20_transfers::SPEC);
@@ -74,7 +79,7 @@ fn a_tier_is_its_own_tables_and_every_table_is_found_by_name() {
     // The core tier first, in the registries' order.
     let order: Vec<&str> = all().map(|spec| spec.name).collect();
     assert_eq!(order[..2], ["erc20_transfers", "native_transfers"]);
-    assert_eq!(order[2], protocols()[0].name);
+    assert_eq!(order[core().len()], protocols()[0].name);
 }
 
 /// A name is a directory, a Delta property and a `--tables` item.
@@ -195,9 +200,17 @@ fn every_specification_is_consistent_with_itself() {
                 .source
                 .split_once('.')
                 .unwrap_or_else(|| panic!("{table}.{}: {}", column.name, column.source));
+            if source == "Extended" {
+                assert!(spec.needs_extended_stream());
+                assert_eq!(source_column, column.name);
+                assert!(matches!(
+                    source_column,
+                    "address" | "contract_address" | "amount"
+                ));
+                continue;
+            }
             let read = spec
                 .sources()
-                .into_iter()
                 .find(|read| read.name == source)
                 .unwrap_or_else(|| panic!("{table}.{}: no source {source}", column.name));
             let read = read.column(source_column).unwrap_or_else(|| {
@@ -224,9 +237,16 @@ fn every_specification_is_consistent_with_itself() {
             );
         }
 
-        assert_eq!(spec.sources(), [&spec.driver, &spec.lookup]);
-        assert_ne!(spec.driver.name, spec.lookup.name);
-        assert_eq!(spec.lookup, TRANSACTIONS);
+        if spec.needs_extended_stream() {
+            assert_eq!(spec.sources().collect::<Vec<_>>(), [&balances::BLOCKS]);
+        } else {
+            assert_eq!(
+                spec.sources().collect::<Vec<_>>(),
+                [&spec.driver, &spec.lookup]
+            );
+            assert_ne!(spec.driver.name, spec.lookup.name);
+            assert_eq!(spec.lookup, TRANSACTIONS);
+        }
         for source in spec.sources() {
             let read: Vec<&str> = source.columns.iter().map(|column| column.name).collect();
             let unique: BTreeSet<&str> = read.iter().copied().collect();
@@ -238,7 +258,7 @@ fn every_specification_is_consistent_with_itself() {
                 (block_num.ty, block_num.nullable),
                 (ColumnType::Long, false)
             );
-            assert!(!source.key.is_empty(), "{}", source.name);
+            assert_eq!(source.key.is_empty(), source.name == "blocks");
             for key in source.key {
                 let column = source.column(key).expect("a key column is read");
                 assert_eq!((column.ty, column.nullable), (ColumnType::Long, false));
@@ -253,6 +273,12 @@ fn every_specification_is_consistent_with_itself() {
                 );
             }
             assert_eq!(source.column("no_such_column"), None);
+        }
+        if spec.needs_extended_stream() {
+            assert!(spec.pushdown.is_empty());
+            assert!(spec.rejects.is_empty());
+            assert!(spec.rules[0].starts_with("A candidate is an observation"));
+            continue;
         }
         // The driver's rows find their transaction by `tx_index`.
         assert!(spec.driver.column("tx_index").is_some(), "{table}");
@@ -593,7 +619,7 @@ fn a_condition_on_a_missing_or_retyped_column_is_an_error() {
 /// the rules count as candidates.
 #[test]
 fn the_pushdown_keeps_the_rows_that_pass_every_condition() {
-    for spec in core() {
+    for spec in core().iter().filter(|spec| !spec.needs_extended_stream()) {
         let batch = fixed_input(spec);
         let mask = spec.pushdown_mask(&batch).unwrap();
         assert_eq!(mask.len(), batch.num_rows());
@@ -663,7 +689,7 @@ struct Pin {
 /// One pin per table. A run rebuilds a table's dates only when its decoder
 /// version rises, so a change of what is derived must come with a higher
 /// version: [`verdict`] says what to do when this no longer matches.
-const PINS: [Pin; 2] = [
+const PINS: [Pin; 4] = [
     Pin {
         table: "erc20_transfers",
         decoder_version: 1,
@@ -675,6 +701,18 @@ const PINS: [Pin; 2] = [
         decoder_version: 1,
         shape: "8696b2020721cfb6be1eb6a55194d277ae924a5fd04d516e1b046b300ee6b6c1",
         rows: "8f3cd9df52b796c0fff4ab6ae954ce560c163092e15485f63c7e229a48e76b6b",
+    },
+    Pin {
+        table: "erc20_balances",
+        decoder_version: 1,
+        shape: "d3c0051799edab57d783311e528fa9ac429122a6719e31245648d19350d82267",
+        rows: "54c8408410c80eb6c14f20b69fd2216d3c6ff0d42e819ed32ff21fbd94318ec1",
+    },
+    Pin {
+        table: "native_balances",
+        decoder_version: 1,
+        shape: "931606f8733c67da572f5a764c7ea03e424c7a8f44007a24f20b4f0792d0042c",
+        rows: "c64e1bec023f68f579ea26682c57b214fb20d2f2c26af891f9c2354ee61ff22d",
     },
 ];
 
@@ -701,6 +739,12 @@ pub(super) fn shape_text(spec: &TableSpec) -> String {
 /// The digests of `spec` as it is now: of its shape, and of the rows its
 /// rules derive from the fixed input.
 pub(super) fn digests(spec: &TableSpec) -> (String, String) {
+    if spec.needs_extended_stream() {
+        return (
+            sha256(&shape_text(spec)),
+            sha256(&canonical(&balances::pin_batch(spec))),
+        );
+    }
     let (rows, _) = derive(spec, &fixed_input(spec), &mixed_transactions())
         .expect("the fixed input is derived");
     (sha256(&shape_text(spec)), sha256(&canonical(&rows)))

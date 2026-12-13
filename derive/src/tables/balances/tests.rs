@@ -1,0 +1,240 @@
+use firehose_protos::sf::ethereum::r#type::v2 as eth;
+use prost::Message;
+
+use super::*;
+use crate::tables::{text_column, typed_column};
+
+const MAINNET_NUMBER: i64 = 26_049_575;
+const MAINNET_ID: &str = "0x75711ef3918c8a730afb8bdeea4e29643637709de2fdaa7d38b5ed5b20d78749";
+const MAINNET_MICROS: i64 = 1_790_280_203_000_000;
+
+fn mainnet() -> Vec<u8> {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../blocks/tests/fixtures/evm-mainnet/block.pb");
+    std::fs::read(file).expect("retained mainnet Extended fixture")
+}
+
+pub(super) fn mainnet_batch(spec: &TableSpec) -> RecordBatch {
+    let batch = project(
+        &mainnet(),
+        MAINNET_NUMBER,
+        MAINNET_ID,
+        MAINNET_MICROS,
+        &[*spec],
+    )
+    .unwrap()
+    .pop()
+    .unwrap()
+    .unwrap();
+    assert!(batch.num_rows() > 0, "{} has no fixture rows", spec.name);
+    batch
+}
+
+fn text<'a>(batch: &'a RecordBatch, name: &str, row: usize) -> &'a str {
+    text_column(batch, name).unwrap().value(row)
+}
+
+#[test]
+fn mainnet_preserves_both_upstream_projections_in_caller_order() {
+    let bytes = mainnet();
+    let batches = project(
+        &bytes,
+        MAINNET_NUMBER,
+        MAINNET_ID,
+        MAINNET_MICROS,
+        &[NATIVE, ERC20],
+    )
+    .unwrap();
+    let [Ok(native), Ok(erc20)] = batches.as_slice() else {
+        panic!("expected two successful projections");
+    };
+    for (spec, batch) in [(NATIVE, native), (ERC20, erc20)] {
+        assert_eq!(batch.schema(), spec.file_schema());
+        assert!(batch.num_rows() > 0);
+        assert!(batch
+            .columns()
+            .iter()
+            .all(|column| column.null_count() == 0));
+        let numbers = typed_column::<Int64Array>(batch, "block_num", ColumnType::Long).unwrap();
+        let times =
+            typed_column::<TimestampMicrosecondArray>(batch, "timestamp", ColumnType::Timestamp)
+                .unwrap();
+        for i in 0..batch.num_rows() {
+            assert_eq!(numbers.value(i), MAINNET_NUMBER);
+            assert_eq!(text(batch, "block_id", i), MAINNET_ID);
+            assert_eq!(times.value(i), MAINNET_MICROS);
+        }
+    }
+
+    let block = native_balances::decode_block(&bytes).unwrap();
+    let expected = native_balances::project(&block).unwrap();
+    assert_eq!(native.num_rows(), expected.balances.len());
+    for (i, row) in expected.balances.iter().enumerate() {
+        assert_eq!(
+            text(native, "address", i),
+            format!("0x{}", ::hex::encode(&row.address))
+        );
+        assert_eq!(text(native, "amount", i), row.amount);
+    }
+    let expected = erc20_balances::run_sized(&block, bytes.len()).unwrap();
+    assert_eq!(erc20.num_rows(), expected.balances.len());
+    for (i, row) in expected.balances.iter().enumerate() {
+        assert_eq!(
+            text(erc20, "contract_address", i),
+            format!("0x{}", ::hex::encode(row.contract.as_ref().unwrap()))
+        );
+        assert_eq!(
+            text(erc20, "address", i),
+            format!("0x{}", ::hex::encode(&row.address))
+        );
+        assert_eq!(text(erc20, "amount", i), row.amount);
+    }
+}
+
+const EXPECTED_ID: &str = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+const MICROS: i64 = 1_700_000_000_123_000;
+
+/// A small Extended message written with the lake's independent protobuf implementation.
+fn block() -> eth::Block {
+    eth::Block {
+        ver: 5,
+        number: 42,
+        hash: ::hex::decode(&EXPECTED_ID[2..]).unwrap().into(),
+        header: Some(eth::BlockHeader {
+            number: 42,
+            parent_hash: vec![1; 32].into(),
+            state_root: vec![2; 32].into(),
+            timestamp: Some(prost_types::Timestamp {
+                seconds: 1_700_000_000,
+                nanos: 123_999_999,
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn change(address: u8, ordinal: u64, old: u8, new: u8) -> eth::BalanceChange {
+    let value = |n| {
+        (n != 0).then(|| eth::BigInt {
+            bytes: vec![n].into(),
+        })
+    };
+    eth::BalanceChange {
+        address: vec![address; 20].into(),
+        ordinal,
+        reason: eth::balance_change::Reason::Transfer as i32,
+        old_value: value(old),
+        new_value: value(new),
+    }
+}
+
+fn both(block: &eth::Block) -> Vec<Result<RecordBatch, String>> {
+    project(
+        &block.encode_to_vec(),
+        42,
+        EXPECTED_ID,
+        MICROS,
+        &[ERC20, NATIVE],
+    )
+    .unwrap()
+}
+
+#[test]
+fn keep_observed_zero_and_full_uint256_in_key_order_but_skip_a_noop() {
+    let mut block = block();
+    let mut max = change(0xff, 1, 0, 1);
+    max.new_value.as_mut().unwrap().bytes = vec![0xff; 32].into();
+    block.balance_changes = vec![
+        max,
+        change(0, 2, 0, 7),
+        change(0, 3, 7, 0),
+        change(1, 4, 7, 7),
+    ];
+    let batches = both(&block);
+    let native = batches[1].as_ref().unwrap();
+    assert_eq!(native.num_rows(), 2);
+    assert_eq!(
+        text(native, "address", 0),
+        "0x0000000000000000000000000000000000000000"
+    );
+    assert_eq!(text(native, "amount", 0), "0");
+    assert_eq!(
+        text(native, "address", 1),
+        "0xffffffffffffffffffffffffffffffffffffffff"
+    );
+    assert_eq!(
+        text(native, "amount", 1),
+        "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+    );
+}
+
+#[test]
+fn no_observations_still_yield_each_requested_schema() {
+    let batches = both(&block());
+    assert_eq!(batches.len(), 2);
+    for (batch, spec) in batches.iter().zip([ERC20, NATIVE]) {
+        let batch = batch.as_ref().unwrap();
+        assert_eq!(batch.schema(), spec.file_schema());
+        assert_eq!(batch.num_rows(), 0);
+    }
+}
+
+#[test]
+fn a_projection_refusal_does_not_fail_the_other_table() {
+    let mut unsupported = block();
+    unsupported.ver = 6;
+    unsupported.balance_changes = vec![change(1, 1, 0, 1)];
+    let batches = both(&unsupported);
+    assert_eq!(
+        batches[0].as_ref().unwrap_err(),
+        "erc20_balances projection refused block 42"
+    );
+    assert_eq!(batches[1].as_ref().unwrap().num_rows(), 1);
+
+    let mut discontinuous = block();
+    discontinuous.balance_changes = vec![change(1, 1, 0, 5), change(1, 2, 7, 0)];
+    let batches = both(&discontinuous);
+    assert_eq!(batches[0].as_ref().unwrap().num_rows(), 0);
+    assert_eq!(
+        batches[1].as_ref().unwrap_err(),
+        "native_balances projection refused block 42"
+    );
+}
+
+#[test]
+fn malformed_or_mismatched_input_fails_before_either_projection() {
+    let invalid = |bytes: &[u8], number, id: &str, micros| {
+        project(bytes, number, id, micros, &[NATIVE, ERC20]).unwrap_err()
+    };
+    let bytes = block().encode_to_vec();
+    assert!(invalid(&[0xff], 42, EXPECTED_ID, MICROS).contains("decode"));
+    assert!(invalid(&bytes, 41, EXPECTED_ID, MICROS).contains("identity"));
+    assert!(invalid(&bytes, 42, &EXPECTED_ID[2..], MICROS).contains("identity"));
+    assert_eq!(
+        invalid(&bytes, 42, "private data", MICROS),
+        "Extended block identity mismatch at block 42"
+    );
+    assert!(invalid(&bytes, 42, EXPECTED_ID, MICROS + 1).contains("timestamp"));
+
+    let check = |b: eth::Block| invalid(&b.encode_to_vec(), 42, EXPECTED_ID, MICROS);
+    let mut base = block();
+    base.detail_level = eth::block::DetailLevel::DetaillevelBase as i32;
+    assert!(check(base).contains("not Extended"));
+    let mut different = block();
+    different.header.as_mut().unwrap().number = 43;
+    assert!(check(different).contains("identity"));
+    let mut no_time = block();
+    no_time.header.as_mut().unwrap().timestamp = None;
+    assert!(check(no_time).contains("timestamp"));
+    let mut bad_time = block();
+    bad_time
+        .header
+        .as_mut()
+        .unwrap()
+        .timestamp
+        .as_mut()
+        .unwrap()
+        .nanos = -1;
+    assert!(check(bad_time).contains("timestamp"));
+}

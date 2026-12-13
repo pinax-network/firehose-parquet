@@ -54,6 +54,8 @@
 //! is wrong for every table of it; what a table's rules or its sink refuse
 //! fails that table alone, and the others are read to the end.
 
+pub(crate) mod balances;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -802,6 +804,9 @@ pub enum ScanError {
     /// Rows the rules cannot derive: a row without its transaction, a value
     /// that is not hex, a NULL in a NOT NULL column.
     Decode(DecodeError),
+    /// An Extended stream ended early, disagreed with the lake, or its
+    /// projection refused the block. Nothing in the step may be committed.
+    Extended(String),
     /// The sink refused rows.
     Sink(SinkError),
     /// A defect of this program: a step outside its date, a specification
@@ -826,6 +831,7 @@ impl fmt::Display for ScanError {
         match self {
             ScanError::Source(error) => error.fmt(f),
             ScanError::Decode(error) => error.fmt(f),
+            ScanError::Extended(reason) => write!(f, "Extended block replay: {reason}"),
             ScanError::Sink(error) => write!(f, "writing the derived rows failed: {error}"),
             ScanError::Internal(message) => write!(f, "{message} (a defect of fireparq derive)"),
         }
@@ -1046,6 +1052,9 @@ async fn read<S: Sink>(
             .map(|(spec, _)| spec.pushdown),
     );
     let mut driver = rows(driver, conditions)?;
+    if specs[0].needs_extended_stream() {
+        return balances::read(source, specs, step, driver, sinks, failed).await;
+    }
     let mut lookup = Lookup::new(rows(lookup, Pushdown::none())?, lookup, step.date)?;
     source
         .require_extended_in(step.date, step.after, step.through, batch_rows)

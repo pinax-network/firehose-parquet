@@ -13,6 +13,8 @@
 //! - the two retained mainnet blocks, 26,049,575 and 26,000,004, each in its
 //!   own lake: every row and column, the counts of #720 (190 + 1,909 ERC-20
 //!   and 115 + 801 native rows) and the first row of each table pinned;
+//! - a shared final-only Firehose stream for the two balance projections,
+//!   idle reruns and refusals partway through a date;
 //! - the synthetic chain of `common::derive::chain`: every accept and reject
 //!   case of the rules with its values asserted, by name the version-3 root
 //!   ordinal, the creation transaction, the NULL-data transfer and the
@@ -29,6 +31,7 @@ mod common;
 mod s3;
 
 use common::derive::chain::{self, call, log, tx};
+use common::derive::firehose::Firehose;
 use common::derive::read::DerivedTable;
 use common::derive::{
     assert_rows, build, build_payloads, derive_core, Bucket, Build, Counts, Oracle, ProtoChain,
@@ -230,6 +233,241 @@ async fn mainnet_block_26000004_derives_what_the_oracle_derives() {
             "date": "2026-09-17"
         })
     );
+}
+
+const BALANCES: [&str; 2] = ["erc20_balances", "native_balances"];
+
+async fn balances(dir: &Scratch, server: &Firehose, tables: &str) -> Run {
+    derive_core(
+        dir.path(),
+        &dir.lake(),
+        &dir.core(),
+        &["--tables", tables, "--balances-endpoint", &server.endpoint],
+        &[],
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn balances_share_one_final_stream_alongside_transfers_and_skip_an_idle_rerun() {
+    let dir = Scratch::new();
+    let payloads = [chain::mainnet_26049575()];
+    build_payloads(
+        &dir.lake(),
+        dir.path(),
+        &payloads,
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    // The loopback Firehose marks blocks final only on a final-only request.
+    let server = Firehose::start("mainnet", &payloads);
+    let run = balances(
+        &dir,
+        &server,
+        "erc20_transfers,native_transfers,erc20_balances,native_balances",
+    )
+    .await;
+    assert_clean(&run);
+    assert_eq!(server.requests(), 1, "one stream for both projections");
+    let date = "2026-09-24";
+    let mut versions = Vec::new();
+    for (table, count) in [
+        (ERC20, 190),
+        (NATIVE, 115),
+        ("erc20_balances", 276),
+        ("native_balances", 250),
+    ] {
+        assert_eq!(run.table(table)["state"], "ok", "{run:?}");
+        let read = DerivedTable::open(&dir.core(), table).await;
+        versions.push((table, read.version));
+        assert_eq!(
+            read.progress.expect_all(),
+            (1, 26_049_575, date.to_owned(), 26_049_575)
+        );
+        assert_eq!(read.records_of(date), count);
+        if !BALANCES.contains(&table) {
+            continue;
+        }
+        let line = run.date_line(table, "start", date);
+        assert_eq!(line["rows"], count);
+        assert_eq!(line["candidates"], count);
+        let rows = read.rows().await;
+        assert_eq!(rows.len() as u64, count);
+        assert_eq!(
+            rows.column("block_id"),
+            vec![json!(MAINNET_26049575_ID); rows.len()]
+        );
+        let expected = if table == "erc20_balances" {
+            json!({
+                "block_num": 26_049_575,
+                "block_id": MAINNET_26049575_ID,
+                "timestamp": 1_790_280_203_000_000_i64,
+                "contract_address": "0x0000000000c5dc95539589fbd24be07c6c14eca4",
+                "address": "0x000000000004444c5dc75cb358380d2e3de08a90",
+                "amount": "160641058541782819533210305",
+                "date": date
+            })
+        } else {
+            json!({
+                "block_num": 26_049_575,
+                "block_id": MAINNET_26049575_ID,
+                "timestamp": 1_790_280_203_000_000_i64,
+                "address": "0x0000000000000068f116a894984e2db1123eb395",
+                "amount": "0",
+                "date": date
+            })
+        };
+        assert_eq!(rows.object(0), expected);
+    }
+
+    let idle = balances(&dir, &server, &BALANCES.join(",")).await;
+    idle.assert_ok();
+    assert!(idle.of("date").is_empty(), "{idle:?}");
+    assert_eq!(server.requests(), 1, "no RPC on an idle run");
+    for (table, version) in versions {
+        assert_eq!(
+            DerivedTable::open(&dir.core(), table).await.version,
+            version
+        );
+    }
+}
+
+/// Close the retained mainnet day with a synthetic successor after UTC
+/// midnight. The daily command needs neither the stream nor its credentials.
+#[tokio::test(flavor = "multi_thread")]
+async fn daily_reads_core_without_replay_and_duckdb_reads_both_intervals() {
+    let dir = Scratch::new();
+    let first = chain::mainnet_26049575();
+    let mut next = ProtoChain::new("2026-09-25", 26_049_576, 1)
+        .empty(26_049_576..=26_049_576)
+        .block(26_049_576);
+    let header = next.header.as_mut().unwrap();
+    header.parent_hash = chain::decode(&first).hash;
+    header.state_root = vec![2; 32].into();
+    let payloads = [first, chain::payload(&next)];
+    build_payloads(
+        &dir.lake(),
+        dir.path(),
+        &payloads,
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    let server = Firehose::start("mainnet", &payloads);
+    balances(&dir, &server, &BALANCES.join(","))
+        .await
+        .assert_ok();
+    drop(server);
+    for pass in 0..2 {
+        let run =
+            common::derive::derive_job("daily", dir.path(), &dir.lake(), &dir.core(), &[], &[])
+                .await;
+        run.assert_ok();
+        assert_eq!(run.start()["mode"], "daily");
+        assert_eq!(
+            run.of("date").len(),
+            if pass == 0 { 2 } else { 0 },
+            "{run:?}"
+        );
+        for table in ["erc20_balances_daily", "native_balances_daily"] {
+            assert_eq!(run.table(table)["through"], "2026-09-24");
+        }
+    }
+    if let Some(duckdb) = common::DuckDb::open(dir.path()) {
+        for (table, count) in [("erc20_balances", 276), ("native_balances", 250)] {
+            let columns = if table == "erc20_balances" {
+                "address, contract_address"
+            } else {
+                "address"
+            };
+            let values=duckdb.query(&format!(
+                "SELECT 'daily' AS q, count(*) AS n FROM delta_scan('core/{table}_daily')
+                 WHERE valid_from = DATE '2026-09-24' AND valid_to = DATE '9999-12-31';
+                 SELECT 'missing' AS q, count(*) AS n FROM (
+                    SELECT {columns}, amount, block_num, timestamp FROM delta_scan('core/{table}')
+                    WHERE date = DATE '2026-09-24'
+                    EXCEPT ALL
+                    SELECT {columns}, amount, block_num, timestamp FROM delta_scan('core/{table}_daily')
+                 );"
+            ));
+            assert_eq!(common::number(&values["daily"][0]["n"]), count);
+            assert_eq!(common::number(&values["missing"][0]["n"]), 0);
+        }
+    }
+}
+
+/// Creating a table can precede a failed first date. Neither its files nor
+/// its head can become visible until the entire date has been projected.
+async fn no_balance_commit(dir: &Scratch, table: &str) {
+    if DerivedTable::exists(&dir.core(), table).await {
+        let read = DerivedTable::open(&dir.core(), table).await;
+        assert!(read.files.is_empty(), "{read:?}");
+        assert_eq!(read.progress.head, None, "{read:?}");
+        assert_eq!(read.progress.low, None, "{read:?}");
+        assert_eq!(read.progress.first, None, "{read:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn balances_refuse_a_different_or_incomplete_stream_without_publishing_a_partial_date() {
+    let dir = Scratch::new();
+    let first = chain::mainnet_26049575();
+    let mut next = ProtoChain::new("2026-09-24", 26_049_576, 1)
+        .empty(26_049_576..=26_049_576)
+        .block(26_049_576);
+    // The next block is a synthetic successor on the same date. Producer
+    // version 6 is outside the ERC-20 projection's supported range.
+    next.ver = 6;
+    let header = next.header.as_mut().unwrap();
+    header.parent_hash = chain::decode(&first).hash;
+    header.state_root = vec![2; 32].into();
+    header.timestamp.as_mut().unwrap().seconds = 1_790_280_215;
+    let valid = [first, chain::payload(&next)];
+    build_payloads(&dir.lake(), dir.path(), &valid, &Build::of_chain("mainnet")).await;
+
+    let mut wrong_hash = next.clone();
+    wrong_hash.hash = vec![0x55; 32].into();
+    wrong_hash.header.as_mut().unwrap().hash = wrong_hash.hash.clone();
+    let mut wrong_time = next;
+    wrong_time
+        .header
+        .as_mut()
+        .unwrap()
+        .timestamp
+        .as_mut()
+        .unwrap()
+        .seconds += 1;
+    let different = [valid[0].clone(), chain::payload(&wrong_hash)];
+    let later = [valid[0].clone(), chain::payload(&wrong_time)];
+    let tables = BALANCES.join(",");
+    for (case, payloads) in [
+        ("wrong hash", &different[..]),
+        ("wrong time", &later[..]),
+        ("missing first block", &valid[1..]),
+        ("missing last block", &valid[..1]),
+    ] {
+        let server = Firehose::start("mainnet", payloads);
+        let run = balances(&dir, &server, &tables).await;
+        assert_eq!(run.status, Some(1), "{case}: {run:?}");
+        assert!(server.requests() > 0, "{case}: {run:?}");
+        assert!(run.of("date").is_empty(), "{case}: {run:?}");
+        for table in BALANCES {
+            assert_eq!(run.table(table)["state"], "failed", "{case}: {run:?}");
+            no_balance_commit(&dir, table).await;
+        }
+    }
+
+    // Both blocks now match. A table-specific refusal still leaves the
+    // other projection free to commit the complete range.
+    let server = Firehose::start("mainnet", &valid);
+    let run = balances(&dir, &server, &tables).await;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert_eq!(server.requests(), 1);
+    assert_eq!(run.done()["failed"], json!(["erc20_balances"]), "{run:?}");
+    no_balance_commit(&dir, "erc20_balances").await;
+    let native = DerivedTable::open(&dir.core(), "native_balances").await;
+    assert_eq!(native.progress.head, Some(26_049_576));
+    assert_eq!(native.progress.first, Some(26_049_575));
+    assert!(!native.files.is_empty());
 }
 
 /// The oracle's own counts of one full, one quiet and one empty block,

@@ -837,6 +837,7 @@ type Slot = Result<Arc<DeltaTable>, SourceError>;
 #[derive(Clone)]
 pub struct Source {
     inner: Arc<Inner>,
+    pub(crate) stream: Option<Arc<firehose_parquet::config::Config>>,
 }
 
 struct Inner {
@@ -870,6 +871,7 @@ impl Source {
             }
         }
         Self {
+            stream: None,
             inner: Arc::new(Inner {
                 store,
                 families,

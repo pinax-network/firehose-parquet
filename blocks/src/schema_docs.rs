@@ -15,9 +15,9 @@
 //! `firehose_parquet::traits`), copied into the tables below: update both
 //! together.
 //!
-//! The tables `fireparq derive` writes are no mapper's: `evm-core.md` is
-//! rendered from their specifications (`fireparq_derive::tables`), which hold
-//! the columns, their descriptions, the source column of each and the rules.
+//! The tables `fireparq derive` writes are rendered from their specifications
+//! (`fireparq_derive::tables`) and the daily balance writer's schema
+//! (`fireparq_derive::daily`).
 //! Generation fails when a specification reads a source column the mapper
 //! does not write in that Delta type and nullability.
 
@@ -31,6 +31,7 @@ use firehose_parquet::delta::types::{Conversion, DecimalColumn, PARTITION_COLUMN
 use firehose_parquet::encode::EncodeBytes;
 use firehose_parquet::ingest::EvmOptInGroup;
 use firehose_parquet::traits::timestamp_millis_utc_type;
+use fireparq_derive::daily;
 use fireparq_derive::tables::{Family, TableSpec, Tier, PARTITION};
 
 use crate::chain::{ChainKind, MapperOptions, OptInTables};
@@ -2232,7 +2233,16 @@ fn check_derived_sources(reference: &DerivedReference) -> Result<()> {
                     spec.name, column.name, column.source
                 )
             })?;
-            written(&format!("{}.{}", spec.name, column.name), table, name)?;
+            if spec.needs_extended_stream() && table == "Extended" {
+                ensure!(
+                    name == column.name
+                        && matches!(name, "contract_address" | "address" | "amount"),
+                    "unknown Extended projection field {}",
+                    column.source
+                );
+            } else {
+                written(&format!("{}.{}", spec.name, column.name), table, name)?;
+            }
         }
     }
     Ok(())
@@ -2451,7 +2461,7 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
          `lib_num` are `long`; `timestamp` is a `timestamp` (UTC, whole milliseconds, \
          stored in microseconds), nullable only on chains whose blocks may lack a \
          timestamp (Solana); `date` is the partition column.\n\
-         - Every table is partitioned by UTC day: its files are \
+         - Every table of `fireparq build` is partitioned by UTC day: its files are \
          `<table>/date=YYYY-MM-DD/*.parquet` (`part-*.parquet` in a table of `fireparq \
          build`). `date` is the partition column only: \
          its value is the directory (the Delta `partitionValues.date`), and the data files \
@@ -2501,8 +2511,7 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
          example after a schema change. Column descriptions are the code comments beside \
          each field in `blocks/src/<chain>/schema.rs`, copied into `schema_docs.rs`: \
          update both together. Columns without such a comment have no description. The \
-         columns, descriptions and rules of the derived tables are their specifications in \
-         `derive/src/tables/`."
+         derived table schemas come from `fireparq_derive::tables` and `fireparq_derive::daily`."
     );
     out
 }
@@ -2515,9 +2524,7 @@ fn render_derived_index(derived: &[DerivedReference], out: &mut String) {
          `fireparq derive` derives tables from the tables above, in a process and a root of \
          its own (`derive --output`), never in a dataset root of `fireparq build`. One file \
          per tier lists its tables with their columns, the source column of each, and the \
-         rules that derive their rows. The files are rendered from the tables' \
-         specifications (`fireparq_derive::tables` in `derive/src/tables/`), which also \
-         create the tables and give the schema of their data files.\n\n\
+         rules that derive their rows. Both Core jobs write into the same Core root.\n\n\
          | Tier | Command | Derived from | Tables | Reference |\n\
          |---|---|---|---|---|\n",
     );
@@ -2525,21 +2532,34 @@ fn render_derived_index(derived: &[DerivedReference], out: &mut String) {
         let _ = writeln!(
             out,
             "| {} | `{command}` | a lake of `--block-type {label}` \
-             ([{label}.md]({label}.md)) | {} | [{file}]({file}) |",
+             ([{label}.md]({label}.md)){extra} | {} | [{file}]({file}) |",
             reference.title(),
             reference.tables.len(),
+            extra = if reference.tier == Tier::Core {
+                " plus Extended Firehose blocks for balances"
+            } else {
+                ""
+            },
             command = reference.command(),
             label = reference.kind.label(),
             file = reference.file_name(),
         );
+        if reference.tier == Tier::Core {
+            let _ = writeln!(
+                out,
+                "| EVM core | `fireparq derive daily` | Core balance observations and finalized lake coverage | {} | [evm-core.md](evm-core.md) |",
+                DAILY_SOURCES.len()
+            );
+        }
     }
     out.push_str(
         "\nA derived table is a Delta table like the others, one directory directly below its \
-         root (`<output>/<table>/`), partitioned by `date` and read through its log. Its \
+         root (`<output>/<table>/`), read through its log. The daily balance tables are \
+         unpartitioned and ordered by account. The others are partitioned by `date`. Its \
          types are Delta types, and its byte values are text in the source lake's byte \
          encoding. It does not start with the canonical block identity columns, has no \
          `fork_step` or `stream_ordinal` (it is derived from final blocks only), and is not \
-         append-only: a higher decoder version rewrites it date by date. See \
+         append-only. See \
          [Derived tables](../derived-tables.md).\n",
     );
 }
@@ -2810,6 +2830,67 @@ fn key_tuple(key: &[&str]) -> String {
     format!("`({})`", key.join(", "))
 }
 
+/// The daily tables live alongside their block sources. Keep their index,
+/// version, key and five-column Markdown schema in the same format as the
+/// other Core tables so catalog generators can read the whole tier.
+const DAILY_SOURCES: [(&str, &[&str]); 2] = [
+    (
+        "erc20_balances",
+        &["address", "contract_address", "valid_from"],
+    ),
+    ("native_balances", &["address", "valid_from"]),
+];
+
+fn render_daily(source: &str, key: &[&str], out: &mut String) {
+    let erc20 = source == "erc20_balances";
+    let asset = if erc20 {
+        "ERC-20 token"
+    } else {
+        "native asset"
+    };
+    let _ = writeln!(
+        out,
+        "\n## `{source}_daily`\n\n\
+         Closing {asset} balances for completed UTC days. Each row spans consecutive days with the same last observed balance.\n\n\
+         - Decoder version: {}.\n\
+         - Key: {}.\n\
+         - Written by `fireparq derive daily` from [`{source}`](#{source}) in the same Core root.\n\
+         - Files are unpartitioned. Rows are ordered by `{} DESC`.\n\n\
+         | Column | Type | Nullable | From | Description |\n\
+         |---|---|---|---|---|",
+        daily::VERSION,
+        key_tuple(key),
+        key.join(", ")
+    );
+    for (column, ty) in daily::columns(erc20) {
+        let description = match column {
+            "address" => "Account whose balance was observed, in lowercase 0x hex.",
+            "contract_address" => "ERC-20 token contract, in lowercase 0x hex.",
+            "amount" => "Absolute balance in raw units, as an exact unsigned decimal integer.",
+            "valid_from" => "First UTC date with this closing balance, inclusive.",
+            "valid_to" => "First UTC date after this run, exclusive. An ongoing interval ends at `9999-12-31`.",
+            "block_num" => "Block of the closing observation that began the interval.",
+            "timestamp" => "UTC block time of the closing observation that began the interval.",
+            _ => panic!("missing daily balance description for {column}"),
+        };
+        let field = match column {
+            "valid_from" | "valid_to" => "date",
+            _ => column,
+        };
+        let _ = writeln!(
+            out,
+            "| `{column}` | `{ty}` | no | `{source}.{field}` | {description} |"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n### Rules of `{source}_daily`\n\n\
+         - The highest block number observed for the account and asset each day supplies its close. An explicit zero is a balance.\n\
+         - Carry the previous close across quiet days. A missing observation before the first known balance leaves it unknown.\n\
+         - Query `valid_from <= day AND day < valid_to` within [published coverage](../derived-tables.md#daily-balance-intervals)."
+    );
+}
+
 /// The reference of one tier of derived tables: per table its decoder
 /// version, key, source, columns and rules, all from its specification.
 fn render_derived(reference: &DerivedReference) -> String {
@@ -2831,6 +2912,12 @@ fn render_derived(reference: &DerivedReference) -> String {
          `fireparq build` writes none of these tables.",
         command = reference.command()
     );
+    if reference.tier == Tier::Core {
+        out.push_str(
+            "- `fireparq derive daily` adds two unpartitioned, account-sorted interval tables to this Core root. Read balances only through the last completed UTC day in each table's [coverage](../derived-tables.md#daily-balance-intervals).\n\
+             - The following layout and block identity rules describe the four tables written by `fireparq derive core`.\n"
+        );
+    }
     let _ = writeln!(
         out,
         "- Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data \
@@ -2866,6 +2953,9 @@ fn render_derived(reference: &DerivedReference) -> String {
             "- An array's type annotation applies to each element. Arrays and structs preserve ABI order and have no null elements or fields. In Balancer V3's structs, address fields use hex and `token_type` is a `uint8`.\n\
              - Each signature has one table across all emitters. Aerodrome's `Mint` shares Uniswap V2's table. Kyber Elastic's `Swap`, `Mint`, `Burn`, `Flash`, `Initialize` and `PoolCreated` share Uniswap V3's tables.\n"
         );
+    }
+    if reference.tier == Tier::Core {
+        out.push_str("- The balance tables require `--balances-endpoint`. `Extended.*` denotes the upstream projection of the original Extended block. Its number, hash and time must match the lake. A missing observation says nothing about the balance. An observed zero is a row.\n");
     }
     // Which canonical columns the tables have, when they all have the same.
     let canonical = |spec: &TableSpec| -> Vec<&'static str> {
@@ -2920,9 +3010,24 @@ fn render_derived(reference: &DerivedReference) -> String {
             spec.decoder_version,
             key_tuple(spec.key),
             spec.columns.len() + 1,
-            code_list(&spec.sources().map(|source| source.name)),
+            if spec.needs_extended_stream() {
+                "`blocks` and Extended Firehose blocks".to_owned()
+            } else {
+                code_list(&spec.sources().map(|source| source.name).collect::<Vec<_>>())
+            },
             name = spec.name,
         );
+    }
+    if reference.tier == Tier::Core {
+        for (source, key) in DAILY_SOURCES {
+            let _ = writeln!(
+                out,
+                "| [`{source}_daily`](#{source}_daily) | {} | {} | {} | `{source}` |",
+                daily::VERSION,
+                key_tuple(key),
+                daily::columns(source == "erc20_balances").len()
+            );
+        }
     }
 
     for spec in &reference.tables {
@@ -2930,14 +3035,18 @@ fn render_derived(reference: &DerivedReference) -> String {
         let _ = writeln!(out, "{}\n", spec.description);
         let _ = writeln!(out, "- Decoder version: {}.", spec.decoder_version);
         let _ = writeln!(out, "- Key: {}.", key_tuple(spec.key));
-        let _ = writeln!(
-            out,
-            "- Derived from `{driver}`, at most one row from each of its rows, joined to \
+        if spec.needs_extended_stream() {
+            out.push_str("- Derived from final Extended EVM blocks using the pinned [substreams-evm-balances projections](https://github.com/pinax-network/substreams-evm-balances/tree/df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4). Each block can produce zero or more rows.\n");
+        } else {
+            let _ = writeln!(
+                out,
+                "- Derived from `{driver}`, at most one row from each of its rows, joined to \
              `{lookup}` on `block_num` and `{driver}.tx_index` = `{lookup}.{}`.",
-            spec.lookup.key.join(", "),
-            driver = spec.driver.name,
-            lookup = spec.lookup.name,
-        );
+                spec.lookup.key.join(", "),
+                driver = spec.driver.name,
+                lookup = spec.lookup.name,
+            );
+        }
         for source in spec.sources() {
             let columns: Vec<&str> = source.columns.iter().map(|column| column.name).collect();
             let _ = writeln!(
@@ -2952,12 +3061,14 @@ fn render_derived(reference: &DerivedReference) -> String {
             .iter()
             .map(|predicate| format!("`{predicate}`"))
             .collect();
-        let _ = writeln!(
-            out,
-            "- Pushed into the read of `{}`: {}.",
-            spec.driver.name,
-            pushdown.join(" AND ")
-        );
+        if !pushdown.is_empty() {
+            let _ = writeln!(
+                out,
+                "- Pushed into the read of `{}`: {}.",
+                spec.driver.name,
+                pushdown.join(" AND ")
+            );
+        }
         out.push_str(
             "\n| Column | Type | Nullable | From | Description |\n\
              |---|---|---|---|---|\n",
@@ -2985,6 +3096,11 @@ fn render_derived(reference: &DerivedReference) -> String {
         let _ = writeln!(out, "\n### Rules of `{}`\n", spec.name);
         for rule in spec.rules {
             let _ = writeln!(out, "- {rule}");
+        }
+    }
+    if reference.tier == Tier::Core {
+        for (source, key) in DAILY_SOURCES {
+            render_daily(source, key, &mut out);
         }
     }
     out
@@ -3496,7 +3612,9 @@ mod tests {
             // Every derived column comes from a column that is read.
             for column in spec.columns {
                 assert!(
-                    read.contains(&column.source.to_string()),
+                    read.contains(&column.source.to_string())
+                        || (spec.needs_extended_stream()
+                            && column.source == format!("Extended.{}", column.name)),
                     "{}.{} comes from {}, which is not read",
                     spec.name,
                     column.name,
@@ -3505,7 +3623,8 @@ mod tests {
             }
         }
         // 14 columns of `logs`, 15 of `calls`, 6 of `transactions` twice.
-        assert_eq!(read.len(), 14 + 6 + 15 + 6);
+        // The two balance tables each read four identity/detail columns.
+        assert_eq!(read.len(), 14 + 6 + 15 + 6 + 4 * 2);
         for (column, delta_type, nullable) in [
             ("logs.block_num", "long", false),
             ("logs.block_id", "string", false),
@@ -3801,6 +3920,104 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn daily_balances_share_the_core_reference_and_use_unpartitioned_intervals() {
+        let docs = render_all().expect("render the schema reference");
+        let markdown = &docs
+            .iter()
+            .find(|doc| doc.file_name == "evm-core.md")
+            .unwrap()
+            .contents;
+        for (source, key) in DAILY_SOURCES {
+            let name = format!("{source}_daily");
+            let erc20 = source == "erc20_balances";
+            let columns = daily::columns(erc20);
+            assert!(markdown.contains(&format!(
+                "| [`{name}`](#{name}) | {} | {} | {} | `{source}` |",
+                daily::VERSION,
+                key_tuple(key),
+                columns.len()
+            )));
+            let section = markdown
+                .split(&format!("\n## `{name}`\n"))
+                .nth(1)
+                .unwrap()
+                .split("\n## ")
+                .next()
+                .unwrap();
+            assert!(section.contains(&format!("- Key: {}.", key_tuple(key))));
+            assert!(!section.contains("(partition)"));
+            assert_eq!(section.contains("`contract_address`"), erc20);
+            let spec = fireparq_derive::tables::all()
+                .find(|spec| spec.name == source)
+                .unwrap();
+            let rows: Vec<_> = section
+                .lines()
+                .filter(|line| line.starts_with("| `"))
+                .collect();
+            assert_eq!(rows.len(), columns.len());
+            for ((field, ty), row) in columns.into_iter().zip(rows) {
+                assert!(row.starts_with(&format!("| `{field}` | `{ty}` | no | ")));
+                if matches!(field, "valid_from" | "valid_to") {
+                    assert_eq!(ty, "date");
+                } else {
+                    let input = spec.column(field).expect("column in the per-block table");
+                    assert_eq!(ty, input.ty.delta_name());
+                    assert!(!input.nullable);
+                }
+            }
+        }
+    }
+
+    /// Keep the compact Core catalog in the repository README aligned with
+    /// the generated reference used by both dataset browsers.
+    #[test]
+    fn readme_lists_every_core_key_and_column() {
+        let readme = include_str!("../../README.md");
+        let check = |name: &str, key: &[&str], columns: &[&str]| {
+            let link = format!("| [`{name}`](docs/schemas/evm-core.md#{name}) | ");
+            let row = readme
+                .lines()
+                .find_map(|line| line.strip_prefix(&link))
+                .unwrap_or_else(|| panic!("README lacks the {name} schema"));
+            let (listed_key, rest) = row.split_once(" | ").expect("key and other columns");
+            let names = |fields: &[&str]| {
+                fields
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            assert_eq!(listed_key, names(key), "{name} key");
+            let others: Vec<_> = columns
+                .iter()
+                .copied()
+                .filter(|c| !key.contains(c))
+                .collect();
+            assert_eq!(
+                rest,
+                format!("{} |", names(&others)),
+                "{name} other columns"
+            );
+        };
+        for spec in fireparq_derive::tables::all().filter(|spec| spec.tier == Tier::Core) {
+            let columns: Vec<_> = spec
+                .columns
+                .iter()
+                .chain([&PARTITION])
+                .map(|c| c.name)
+                .collect();
+            check(spec.name, spec.key, &columns);
+        }
+        for (source, key) in DAILY_SOURCES {
+            let columns: Vec<_> = daily::columns(source == "erc20_balances")
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            check(&format!("{source}_daily"), key, &columns);
+        }
+    }
+
     /// The index lists the derived tables under their own heading, apart
     /// from the families `--block-type` selects, and the conventions that
     /// hold for `build` output only say so.
@@ -3820,7 +4037,7 @@ mod tests {
         assert!(chains < derived && derived < conventions);
         let row = at(
             "| EVM core | `fireparq derive core` | a lake of `--block-type evm` \
-             ([evm.md](evm.md)) | 2 | [evm-core.md](evm-core.md) |\n",
+             ([evm.md](evm.md)) plus Extended Firehose blocks for balances | 4 | [evm-core.md](evm-core.md) |\n",
         );
         assert!(derived < row && row < conventions);
         let protocols = at(
@@ -3833,7 +4050,8 @@ mod tests {
         // No derived table is a row of the `--block-type` table.
         assert!(!index[chains..derived].contains("evm-core"));
         assert!(!index[chains..derived].contains("derive"));
-        assert_eq!(index.matches("](evm-core.md)").count(), 1);
+        assert_eq!(index.matches("](evm-core.md)").count(), 2);
+        assert!(index.contains("| EVM core | `fireparq derive daily` | Core balance observations and finalized lake coverage | 2 | [evm-core.md](evm-core.md) |"));
 
         // What is true of `build` output only is said of it only.
         assert!(index.starts_with(&format!(

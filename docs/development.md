@@ -60,9 +60,8 @@ firehose-parquet/
 │                                           #   compaction, delta-rs VACUUM, checkpoints, log cleanup)
 ├── reference/                              # `fireparq hypercore-reference`: the HyperLiquid /info reference
 │                                           #   tables (hl_*), their jobs, Delta store, OPTIMIZE and VACUUM
-├── derive/                                 # `fireparq derive`: the derived tables (erc20_transfers,
-│                                           #   native_transfers) from a lake's Delta tables, into a root
-│                                           #   of their own
+├── derive/                                 # `fireparq derive`: core transfers and balances, and DEX
+│                                           #   events, in separate roots for core and protocols
 ├── deploy/examples/                        # example Kubernetes manifests (the maintenance, reference and
 │                                           #   derive CronJobs)
 ├── docs/                                   # user guides, chain notes, design, schema reference (generated),
@@ -153,13 +152,19 @@ from the environment ([Delta maintenance](delta-maintenance.md)).
 `fireparq_reference::run` (`reference/`), which prints JSON lines and exits
 with the job's status ([HyperLiquid reference tables](hypercore-reference.md)).
 `Commands::Derive` takes the arguments of
-`firehose-parquet/src/cli/derive.rs` (the job, `core`, and its options) and
+`firehose-parquet/src/cli/derive.rs` (the `core`, `daily` and `protocols` jobs) and
 runs `fireparq_derive::run` (`derive/`), which also prints JSON lines and
 exits with the job's status ([Derived tables](derived-tables.md)).
 
 ### Changing a derived table
 
-A derived table's columns, source columns, pushed-down filter and rules are
+The [daily balance](derived-tables.md#daily-balance-intervals) job defines
+its unpartitioned schemas in `derive/src/daily.rs`. Its `columns` function
+feeds the same generated Core reference as the two per-block balance tables.
+Update the interval descriptions in `blocks/src/schema_docs.rs` when
+changing that schema, then regenerate and run the schema tests above.
+
+A block-based derived table's columns, source columns, pushed-down filter and rules are
 its `TableSpec` and its module in `derive/src/tables/`. Every row of a date is
 of one decoder version, and a run rebuilds a table only when its version
 rises, so a change to the columns, or to the rows derived from the same

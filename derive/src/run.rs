@@ -36,7 +36,7 @@
 //! 6 the first table with work left leads, and the tables whose next step
 //! reads what its does are read for with it; each then commits to its own
 //! log, in the tables' order. A table that shares no read, as each of the
-//! core tier's two (one reads `logs`, the other `calls`), takes its steps
+//! core tier's transfers (one reads `logs`, the other `calls`), takes its steps
 //! before the next table's. What the shared read itself finds wrong fails
 //! the step for every table of it; rows one table cannot derive fail that
 //! table's step alone.
@@ -1307,12 +1307,14 @@ pub(crate) async fn execute(
         .map(|spec| Work::new(faults.spec(spec), faults.rule(spec.name)))
         .collect();
     let specs: Vec<&TableSpec> = works.iter().map(|work| &work.spec).collect();
+    let mut source = Source::new(config.source_store.clone(), &specs);
+    source.stream = config.stream.clone();
     let mut run = Run {
         config,
         clock: Arc::clone(&rt.clock),
         log,
         faults,
-        source: Source::new(config.source_store.clone(), &specs),
+        source,
         output: config.output_root(),
         started,
         budget_exhausted: false,
