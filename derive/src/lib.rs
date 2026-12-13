@@ -46,6 +46,7 @@
 //! is enabled (#698).
 
 pub mod commit;
+pub mod daily;
 mod fault;
 pub mod plan;
 mod run;

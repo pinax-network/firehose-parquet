@@ -5,6 +5,8 @@
 Generated from the table specifications of `fireparq derive` (`fireparq_derive::tables` in `derive/src/tables/`); do not edit by hand. Regenerate with `cargo run -p blocks --example dump_schemas` (see [README](README.md) for the conventions).
 
 - Written by `fireparq derive core` into a root of its own (`--output`), from the tables of a lake that `fireparq build --block-type evm` wrote ([evm.md](evm.md)). `fireparq build` writes none of these tables.
+- `fireparq derive daily` adds two unpartitioned, account-sorted interval tables to this Core root. Read balances only through the last completed UTC day in each table's [coverage](../derived-tables.md#daily-balance-intervals).
+- The following layout and block identity rules describe the four tables written by `fireparq derive core`.
 - Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data files hold every other column. Read it through its log.
 - A run creates each table it derives, whether the lake holds a row of it or not: a table without a row is a Delta log that names no data file.
 - Types are Delta types. Byte values (hashes, addresses) are `string`: `hex` (lowercase hex with a `0x` prefix), as in the source lake.
@@ -22,6 +24,8 @@ Generated from the table specifications of `fireparq derive` (`fireparq_derive::
 | [`native_transfers`](#native_transfers) | 1 | `(block_num, tx_index, call_index)` | 15 | `calls` and `transactions` |
 | [`erc20_balances`](#erc20_balances) | 1 | `(block_num, contract_address, address)` | 7 | `blocks` and Extended Firehose blocks |
 | [`native_balances`](#native_balances) | 1 | `(block_num, address)` | 6 | `blocks` and Extended Firehose blocks |
+| [`erc20_balances_daily`](#erc20_balances_daily) | 1 | `(address, contract_address, valid_from)` | 7 | `erc20_balances` |
+| [`native_balances_daily`](#native_balances_daily) | 1 | `(address, valid_from)` | 6 | `native_balances` |
 
 ## `erc20_transfers`
 
@@ -150,3 +154,52 @@ End-of-block native asset balances from `native-balances` on Extended blocks. On
 - A candidate is an observation emitted by `native-balances` for the Extended block matching the `blocks` row.
 - Resolve persisted changes across the whole block, including block-level changes. Keep the final balance even when it returns to the opening balance or reaches zero.
 - Within a block, rows are ordered by account.
+
+## `erc20_balances_daily`
+
+Closing ERC-20 token balances for completed UTC days. Each row spans consecutive days with the same last observed balance.
+
+- Decoder version: 1.
+- Key: `(address, contract_address, valid_from)`.
+- Written by `fireparq derive daily` from [`erc20_balances`](#erc20_balances) in the same Core root.
+- Files are unpartitioned. Rows are ordered by `address, contract_address, valid_from DESC`.
+
+| Column | Type | Nullable | From | Description |
+|---|---|---|---|---|
+| `address` | `string` | no | `erc20_balances.address` | Account whose balance was observed, in lowercase 0x hex. |
+| `contract_address` | `string` | no | `erc20_balances.contract_address` | ERC-20 token contract, in lowercase 0x hex. |
+| `amount` | `string` | no | `erc20_balances.amount` | Absolute balance in raw units, as an exact unsigned decimal integer. |
+| `valid_from` | `date` | no | `erc20_balances.date` | First UTC date with this closing balance, inclusive. |
+| `valid_to` | `date` | no | `erc20_balances.date` | First UTC date after this run, exclusive. An ongoing interval ends at `9999-12-31`. |
+| `block_num` | `long` | no | `erc20_balances.block_num` | Block of the closing observation that began the interval. |
+| `timestamp` | `timestamp` | no | `erc20_balances.timestamp` | UTC block time of the closing observation that began the interval. |
+
+### Rules of `erc20_balances_daily`
+
+- The highest block number observed for the account and asset each day supplies its close. An explicit zero is a balance.
+- Carry the previous close across quiet days. A missing observation before the first known balance leaves it unknown.
+- Query `valid_from <= day AND day < valid_to` within [published coverage](../derived-tables.md#daily-balance-intervals).
+
+## `native_balances_daily`
+
+Closing native asset balances for completed UTC days. Each row spans consecutive days with the same last observed balance.
+
+- Decoder version: 1.
+- Key: `(address, valid_from)`.
+- Written by `fireparq derive daily` from [`native_balances`](#native_balances) in the same Core root.
+- Files are unpartitioned. Rows are ordered by `address, valid_from DESC`.
+
+| Column | Type | Nullable | From | Description |
+|---|---|---|---|---|
+| `address` | `string` | no | `native_balances.address` | Account whose balance was observed, in lowercase 0x hex. |
+| `amount` | `string` | no | `native_balances.amount` | Absolute balance in raw units, as an exact unsigned decimal integer. |
+| `valid_from` | `date` | no | `native_balances.date` | First UTC date with this closing balance, inclusive. |
+| `valid_to` | `date` | no | `native_balances.date` | First UTC date after this run, exclusive. An ongoing interval ends at `9999-12-31`. |
+| `block_num` | `long` | no | `native_balances.block_num` | Block of the closing observation that began the interval. |
+| `timestamp` | `timestamp` | no | `native_balances.timestamp` | UTC block time of the closing observation that began the interval. |
+
+### Rules of `native_balances_daily`
+
+- The highest block number observed for the account and asset each day supplies its close. An explicit zero is a balance.
+- Carry the previous close across quiet days. A missing observation before the first known balance leaves it unknown.
+- Query `valid_from <= day AND day < valid_to` within [published coverage](../derived-tables.md#daily-balance-intervals).

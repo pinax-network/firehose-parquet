@@ -15,9 +15,9 @@
 //! `firehose_parquet::traits`), copied into the tables below: update both
 //! together.
 //!
-//! The tables `fireparq derive` writes are no mapper's: `evm-core.md` is
-//! rendered from their specifications (`fireparq_derive::tables`), which hold
-//! the columns, their descriptions, the source column of each and the rules.
+//! The tables `fireparq derive` writes are rendered from their specifications
+//! (`fireparq_derive::tables`) and the daily balance writer's schema
+//! (`fireparq_derive::daily`).
 //! Generation fails when a specification reads a source column the mapper
 //! does not write in that Delta type and nullability.
 
@@ -31,6 +31,7 @@ use firehose_parquet::delta::types::{Conversion, DecimalColumn, PARTITION_COLUMN
 use firehose_parquet::encode::EncodeBytes;
 use firehose_parquet::ingest::EvmOptInGroup;
 use firehose_parquet::traits::timestamp_millis_utc_type;
+use fireparq_derive::daily;
 use fireparq_derive::tables::{Family, TableSpec, Tier, PARTITION};
 
 use crate::chain::{ChainKind, MapperOptions, OptInTables};
@@ -2460,7 +2461,7 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
          `lib_num` are `long`; `timestamp` is a `timestamp` (UTC, whole milliseconds, \
          stored in microseconds), nullable only on chains whose blocks may lack a \
          timestamp (Solana); `date` is the partition column.\n\
-         - Every table is partitioned by UTC day: its files are \
+         - Every table of `fireparq build` is partitioned by UTC day: its files are \
          `<table>/date=YYYY-MM-DD/*.parquet` (`part-*.parquet` in a table of `fireparq \
          build`). `date` is the partition column only: \
          its value is the directory (the Delta `partitionValues.date`), and the data files \
@@ -2510,8 +2511,7 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
          example after a schema change. Column descriptions are the code comments beside \
          each field in `blocks/src/<chain>/schema.rs`, copied into `schema_docs.rs`: \
          update both together. Columns without such a comment have no description. The \
-         columns, descriptions and rules of the derived tables are their specifications in \
-         `derive/src/tables/`."
+         derived table schemas come from `fireparq_derive::tables` and `fireparq_derive::daily`."
     );
     out
 }
@@ -2524,9 +2524,7 @@ fn render_derived_index(derived: &[DerivedReference], out: &mut String) {
          `fireparq derive` derives tables from the tables above, in a process and a root of \
          its own (`derive --output`), never in a dataset root of `fireparq build`. One file \
          per tier lists its tables with their columns, the source column of each, and the \
-         rules that derive their rows. The files are rendered from the tables' \
-         specifications (`fireparq_derive::tables` in `derive/src/tables/`), which also \
-         create the tables and give the schema of their data files.\n\n\
+         rules that derive their rows. Both Core jobs write into the same Core root.\n\n\
          | Tier | Command | Derived from | Tables | Reference |\n\
          |---|---|---|---|---|\n",
     );
@@ -2546,14 +2544,22 @@ fn render_derived_index(derived: &[DerivedReference], out: &mut String) {
             label = reference.kind.label(),
             file = reference.file_name(),
         );
+        if reference.tier == Tier::Core {
+            let _ = writeln!(
+                out,
+                "| EVM core | `fireparq derive daily` | Core balance observations and finalized lake coverage | {} | [evm-core.md](evm-core.md) |",
+                DAILY_SOURCES.len()
+            );
+        }
     }
     out.push_str(
         "\nA derived table is a Delta table like the others, one directory directly below its \
-         root (`<output>/<table>/`), partitioned by `date` and read through its log. Its \
+         root (`<output>/<table>/`), read through its log. The daily balance tables are \
+         unpartitioned and ordered by account. The others are partitioned by `date`. Its \
          types are Delta types, and its byte values are text in the source lake's byte \
          encoding. It does not start with the canonical block identity columns, has no \
          `fork_step` or `stream_ordinal` (it is derived from final blocks only), and is not \
-         append-only: a higher decoder version rewrites it date by date. See \
+         append-only. See \
          [Derived tables](../derived-tables.md).\n",
     );
 }
@@ -2824,6 +2830,67 @@ fn key_tuple(key: &[&str]) -> String {
     format!("`({})`", key.join(", "))
 }
 
+/// The daily tables live alongside their block sources. Keep their index,
+/// version, key and five-column Markdown schema in the same format as the
+/// other Core tables so catalog generators can read the whole tier.
+const DAILY_SOURCES: [(&str, &[&str]); 2] = [
+    (
+        "erc20_balances",
+        &["address", "contract_address", "valid_from"],
+    ),
+    ("native_balances", &["address", "valid_from"]),
+];
+
+fn render_daily(source: &str, key: &[&str], out: &mut String) {
+    let erc20 = source == "erc20_balances";
+    let asset = if erc20 {
+        "ERC-20 token"
+    } else {
+        "native asset"
+    };
+    let _ = writeln!(
+        out,
+        "\n## `{source}_daily`\n\n\
+         Closing {asset} balances for completed UTC days. Each row spans consecutive days with the same last observed balance.\n\n\
+         - Decoder version: {}.\n\
+         - Key: {}.\n\
+         - Written by `fireparq derive daily` from [`{source}`](#{source}) in the same Core root.\n\
+         - Files are unpartitioned. Rows are ordered by `{} DESC`.\n\n\
+         | Column | Type | Nullable | From | Description |\n\
+         |---|---|---|---|---|",
+        daily::VERSION,
+        key_tuple(key),
+        key.join(", ")
+    );
+    for (column, ty) in daily::columns(erc20) {
+        let description = match column {
+            "address" => "Account whose balance was observed, in lowercase 0x hex.",
+            "contract_address" => "ERC-20 token contract, in lowercase 0x hex.",
+            "amount" => "Absolute balance in raw units, as an exact unsigned decimal integer.",
+            "valid_from" => "First UTC date with this closing balance, inclusive.",
+            "valid_to" => "First UTC date after this run, exclusive. An ongoing interval ends at `9999-12-31`.",
+            "block_num" => "Block of the closing observation that began the interval.",
+            "timestamp" => "UTC block time of the closing observation that began the interval.",
+            _ => panic!("missing daily balance description for {column}"),
+        };
+        let field = match column {
+            "valid_from" | "valid_to" => "date",
+            _ => column,
+        };
+        let _ = writeln!(
+            out,
+            "| `{column}` | `{ty}` | no | `{source}.{field}` | {description} |"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n### Rules of `{source}_daily`\n\n\
+         - The highest block number observed for the account and asset each day supplies its close. An explicit zero is a balance.\n\
+         - Carry the previous close across quiet days. A missing observation before the first known balance leaves it unknown.\n\
+         - Query `valid_from <= day AND day < valid_to` within [published coverage](../derived-tables.md#daily-balance-intervals)."
+    );
+}
+
 /// The reference of one tier of derived tables: per table its decoder
 /// version, key, source, columns and rules, all from its specification.
 fn render_derived(reference: &DerivedReference) -> String {
@@ -2845,6 +2912,12 @@ fn render_derived(reference: &DerivedReference) -> String {
          `fireparq build` writes none of these tables.",
         command = reference.command()
     );
+    if reference.tier == Tier::Core {
+        out.push_str(
+            "- `fireparq derive daily` adds two unpartitioned, account-sorted interval tables to this Core root. Read balances only through the last completed UTC day in each table's [coverage](../derived-tables.md#daily-balance-intervals).\n\
+             - The following layout and block identity rules describe the four tables written by `fireparq derive core`.\n"
+        );
+    }
     let _ = writeln!(
         out,
         "- Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data \
@@ -2945,6 +3018,17 @@ fn render_derived(reference: &DerivedReference) -> String {
             name = spec.name,
         );
     }
+    if reference.tier == Tier::Core {
+        for (source, key) in DAILY_SOURCES {
+            let _ = writeln!(
+                out,
+                "| [`{source}_daily`](#{source}_daily) | {} | {} | {} | `{source}` |",
+                daily::VERSION,
+                key_tuple(key),
+                daily::columns(source == "erc20_balances").len()
+            );
+        }
+    }
 
     for spec in &reference.tables {
         let _ = writeln!(out, "\n## `{}`\n", spec.name);
@@ -3012,6 +3096,11 @@ fn render_derived(reference: &DerivedReference) -> String {
         let _ = writeln!(out, "\n### Rules of `{}`\n", spec.name);
         for rule in spec.rules {
             let _ = writeln!(out, "- {rule}");
+        }
+    }
+    if reference.tier == Tier::Core {
+        for (source, key) in DAILY_SOURCES {
+            render_daily(source, key, &mut out);
         }
     }
     out
@@ -3831,6 +3920,38 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn daily_balances_share_the_core_reference_and_use_unpartitioned_intervals() {
+        let docs = render_all().expect("render the schema reference");
+        let markdown = &docs.iter().find(|doc| doc.file_name == "evm-core.md").unwrap().contents;
+        for (source, key) in DAILY_SOURCES {
+            let name = format!("{source}_daily");
+            let erc20 = source == "erc20_balances";
+            let columns = daily::columns(erc20);
+            assert!(markdown.contains(&format!(
+                "| [`{name}`](#{name}) | {} | {} | {} | `{source}` |",
+                daily::VERSION, key_tuple(key), columns.len()
+            )));
+            let section = markdown.split(&format!("\n## `{name}`\n")).nth(1).unwrap().split("\n## ").next().unwrap();
+            assert!(section.contains(&format!("- Key: {}.", key_tuple(key))));
+            assert!(!section.contains("(partition)"));
+            assert_eq!(section.contains("`contract_address`"), erc20);
+            let spec = fireparq_derive::tables::all().into_iter().find(|spec| spec.name == source).unwrap();
+            let rows: Vec<_> = section.lines().filter(|line| line.starts_with("| `")).collect();
+            assert_eq!(rows.len(), columns.len());
+            for ((field, ty), row) in columns.into_iter().zip(rows) {
+                assert!(row.starts_with(&format!("| `{field}` | `{ty}` | no | ")));
+                if matches!(field, "valid_from" | "valid_to") {
+                    assert_eq!(ty, "date");
+                } else {
+                    let input = spec.column(field).expect("column in the per-block table");
+                    assert_eq!(ty, input.ty.delta_name());
+                    assert!(!input.nullable);
+                }
+            }
+        }
+    }
+
     /// The index lists the derived tables under their own heading, apart
     /// from the families `--block-type` selects, and the conventions that
     /// hold for `build` output only say so.
@@ -3863,7 +3984,8 @@ mod tests {
         // No derived table is a row of the `--block-type` table.
         assert!(!index[chains..derived].contains("evm-core"));
         assert!(!index[chains..derived].contains("derive"));
-        assert_eq!(index.matches("](evm-core.md)").count(), 1);
+        assert_eq!(index.matches("](evm-core.md)").count(), 2);
+        assert!(index.contains("| EVM core | `fireparq derive daily` | Core balance observations and finalized lake coverage | 2 | [evm-core.md](evm-core.md) |"));
 
         // What is true of `build` output only is said of it only.
         assert!(index.starts_with(&format!(
