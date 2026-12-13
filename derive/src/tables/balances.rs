@@ -132,11 +132,33 @@ pub const NATIVE: TableSpec = TableSpec {
     derivation: Derivation::NativeBalances,
 };
 
+/// The stream metadata already matches the lake at full millisecond precision.
+/// Older BSC streams use whole seconds in both places even for a nonzero mix
+/// hash. Newer ones expose the Lorentz millisecond remainder in metadata,
+/// while the payload still carries whole seconds and a big-endian mix hash.
+fn matches_time(chain: &str, seconds: i64, nanos: i32, mix_hash: &[u8], micros: i64) -> bool {
+    let Some(time) = timestamp_millis(seconds, nanos)
+        .ok()
+        .and_then(|ms| ms.checked_mul(1_000))
+    else {
+        return false;
+    };
+    if time == micros {
+        return true;
+    }
+    if chain != "bsc" || nanos != 0 || mix_hash.len() != 32 || mix_hash[..30] != [0; 30] {
+        return false;
+    }
+    let millis = u16::from_be_bytes([mix_hash[30], mix_hash[31]]);
+    millis < 1_000 && time.checked_add(i64::from(millis) * 1_000) == Some(micros)
+}
+
 /// Decode once, then run just the projections requested, in caller order.
 /// A mismatch with the lake invalidates the whole input. A refusal under
 /// one projection's rules belongs only to that table.
 pub(crate) fn project(
     bytes: &[u8],
+    chain: &str,
     number: i64,
     id: &str,
     micros: i64,
@@ -163,12 +185,11 @@ pub(crate) fn project(
             "Extended block identity mismatch at block {number}"
         ));
     }
-    let time = header.timestamp.as_option().and_then(|ts| {
-        timestamp_millis(ts.seconds, ts.nanos)
-            .ok()?
-            .checked_mul(1_000)
-    });
-    if time != Some(micros) {
+    if !header
+        .timestamp
+        .as_option()
+        .is_some_and(|ts| matches_time(chain, ts.seconds, ts.nanos, &header.mix_hash, micros))
+    {
         return Err(format!(
             "Extended block timestamp mismatch at block {number}"
         ));

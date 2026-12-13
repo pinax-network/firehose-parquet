@@ -17,6 +17,7 @@ fn mainnet() -> Vec<u8> {
 pub(super) fn mainnet_batch(spec: &TableSpec) -> RecordBatch {
     let batch = project(
         &mainnet(),
+        "mainnet",
         MAINNET_NUMBER,
         MAINNET_ID,
         MAINNET_MICROS,
@@ -39,6 +40,7 @@ fn mainnet_preserves_both_upstream_projections_in_caller_order() {
     let bytes = mainnet();
     let batches = project(
         &bytes,
+        "mainnet",
         MAINNET_NUMBER,
         MAINNET_ID,
         MAINNET_MICROS,
@@ -132,6 +134,7 @@ fn change(address: u8, ordinal: u64, old: u8, new: u8) -> eth::BalanceChange {
 fn both(block: &eth::Block) -> Vec<Result<RecordBatch, String>> {
     project(
         &block.encode_to_vec(),
+        "mainnet",
         42,
         EXPECTED_ID,
         MICROS,
@@ -205,7 +208,7 @@ fn a_projection_refusal_does_not_fail_the_other_table() {
 #[test]
 fn malformed_or_mismatched_input_fails_before_either_projection() {
     let invalid = |bytes: &[u8], number, id: &str, micros| {
-        project(bytes, number, id, micros, &[NATIVE, ERC20]).unwrap_err()
+        project(bytes, "mainnet", number, id, micros, &[NATIVE, ERC20]).unwrap_err()
     };
     let bytes = block().encode_to_vec();
     assert!(invalid(&[0xff], 42, EXPECTED_ID, MICROS).contains("decode"));
@@ -237,4 +240,67 @@ fn malformed_or_mismatched_input_fails_before_either_projection() {
         .unwrap()
         .nanos = -1;
     assert!(check(bad_time).contains("timestamp"));
+}
+
+#[test]
+fn bsc_uses_the_pinned_time_for_both_historical_and_millisecond_streams() {
+    // Older BSC metadata and lake rows carry whole seconds despite the 400
+    // in the mix hash. Newer ones include its exact millisecond remainder.
+    for (seconds, encoded, millis) in [
+        (1_780_272_000_i64, 400_u16, 0_i64),
+        (1_797_033_600, 250, 250),
+        (1_797_033_600, 700, 700),
+        (1_797_033_601, 150, 150),
+    ] {
+        let mut b = block();
+        let header = b.header.as_mut().unwrap();
+        header.timestamp = Some(prost_types::Timestamp { seconds, nanos: 0 });
+        let mut digest = [0; 32];
+        digest[30..].copy_from_slice(&encoded.to_be_bytes());
+        header.mix_hash = digest.to_vec().into();
+        b.balance_changes = vec![change(1, 1, 0, 7)];
+        let micros = seconds * 1_000_000 + millis * 1_000;
+        let rows = project(
+            &b.encode_to_vec(),
+            "bsc",
+            42,
+            EXPECTED_ID,
+            micros,
+            &[ERC20, NATIVE],
+        )
+        .unwrap();
+        assert!(rows[0].is_ok());
+        let native = rows[1].as_ref().unwrap();
+        let times =
+            typed_column::<TimestampMicrosecondArray>(native, "timestamp", ColumnType::Timestamp)
+                .unwrap();
+        assert_eq!(times.value(0), micros);
+    }
+}
+
+#[test]
+fn mix_hash_cannot_hide_a_timestamp_mismatch() {
+    let seconds = 1_797_033_600;
+    let micros = seconds * 1_000_000 + 700_000;
+    let mut digest = [0; 32];
+    digest[30..].copy_from_slice(&700u16.to_be_bytes());
+    for chain in ["mainnet", "base", "unichain", ""] {
+        assert!(!matches_time(chain, seconds, 0, &digest, micros));
+    }
+    assert!(!matches_time("bsc", seconds, 0, &digest, micros + 1_000));
+    assert!(!matches_time("bsc", seconds, 0, &digest, micros + 1));
+    assert!(!matches_time("bsc", seconds, 1, &digest, micros));
+    assert!(!matches_time("bsc", seconds, -1, &digest, micros));
+    assert!(!matches_time("bsc", seconds, 0, &digest[1..], micros));
+    digest[0] = 1;
+    assert!(!matches_time("bsc", seconds, 0, &digest, micros));
+    digest[0] = 0;
+    digest[30..].copy_from_slice(&1_000u16.to_be_bytes());
+    assert!(!matches_time(
+        "bsc",
+        seconds,
+        0,
+        &digest,
+        (seconds + 1) * 1_000_000
+    ));
 }

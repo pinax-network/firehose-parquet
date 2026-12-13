@@ -96,6 +96,13 @@ the step without committing it. The two tables share one stream whenever
 their ranges agree. A refusal by one projection leaves the other free to
 commit. No RPC calls or token lists are needed.
 
+On BSC the Extended payload can carry a whole-second header while the
+Firehose metadata and lake include milliseconds. When the header time
+differs, the job requires the [millisecond remainder in the BSC mix hash](https://github.com/bnb-chain/bsc/blob/26d60afe34077c39b428c79a51f1e3b4dfb669d7/core/types/block.go#L161-L173)
+to account for the exact difference. Older ranges where all three times
+already agree retain their original precision. Balance rows always use
+the lake timestamp.
+
 The [pinned upstream code](https://github.com/pinax-network/substreams-evm-balances/tree/df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4)
 provides both rules. `native_balances::project` (0.7.12) resolves persisted
 changes including gas effects of failed transactions, block rewards and
