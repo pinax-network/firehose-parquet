@@ -710,15 +710,14 @@ Example:
   DRY_RUN=1 LAKE_ROOT=./output/mainnet LAKE_TABLES=blocks,transactions fireparq maintenance
 ")]
     Maintenance,
-    /// Derive the EVM core tables (ERC-20 and native transfers) or the EVM protocols tables (DEX events) from a dataset into a root of their own.
+    /// Derive EVM Core transfers and balances or the EVM protocols tables (DEX events) from a dataset into a root of their own.
     ///
     /// The derive job, run on a schedule beside `build` (a Kubernetes CronJob
-    /// in deploy/examples/derive-cronjob.yaml). It reads the Delta tables that
-    /// `build` wrote, never Firehose, and writes the tables of one tier as
-    /// Delta tables to a root of their own, never the dataset's: `core`
-    /// writes `erc20_transfers` and `native_transfers`, `protocols` one table
-    /// per event of a DEX protocol (`uniswap_v3_pool_evt_swap`), each tier
-    /// into its own root. The newest blocks first, then history, newest date
+    /// in deploy/examples/derive-cronjob.yaml). The core job reads lake
+    /// transfers and can project balances from Extended Firehose blocks.
+    /// Daily reads those balances and writes account-sorted intervals in
+    /// the same Core root. Protocols writes one table per DEX event into
+    /// a separate root. The newest blocks first, then history, newest date
     /// first, a bounded amount per run. A run takes no lock and leaves
     /// nothing to release when it is killed: every commit is one conditional
     /// put, and the next run continues from the tables' own logs. It prints

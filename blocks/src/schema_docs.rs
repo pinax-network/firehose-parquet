@@ -3923,21 +3923,38 @@ mod tests {
     #[test]
     fn daily_balances_share_the_core_reference_and_use_unpartitioned_intervals() {
         let docs = render_all().expect("render the schema reference");
-        let markdown = &docs.iter().find(|doc| doc.file_name == "evm-core.md").unwrap().contents;
+        let markdown = &docs
+            .iter()
+            .find(|doc| doc.file_name == "evm-core.md")
+            .unwrap()
+            .contents;
         for (source, key) in DAILY_SOURCES {
             let name = format!("{source}_daily");
             let erc20 = source == "erc20_balances";
             let columns = daily::columns(erc20);
             assert!(markdown.contains(&format!(
                 "| [`{name}`](#{name}) | {} | {} | {} | `{source}` |",
-                daily::VERSION, key_tuple(key), columns.len()
+                daily::VERSION,
+                key_tuple(key),
+                columns.len()
             )));
-            let section = markdown.split(&format!("\n## `{name}`\n")).nth(1).unwrap().split("\n## ").next().unwrap();
+            let section = markdown
+                .split(&format!("\n## `{name}`\n"))
+                .nth(1)
+                .unwrap()
+                .split("\n## ")
+                .next()
+                .unwrap();
             assert!(section.contains(&format!("- Key: {}.", key_tuple(key))));
             assert!(!section.contains("(partition)"));
             assert_eq!(section.contains("`contract_address`"), erc20);
-            let spec = fireparq_derive::tables::all().into_iter().find(|spec| spec.name == source).unwrap();
-            let rows: Vec<_> = section.lines().filter(|line| line.starts_with("| `")).collect();
+            let spec = fireparq_derive::tables::all()
+                .find(|spec| spec.name == source)
+                .unwrap();
+            let rows: Vec<_> = section
+                .lines()
+                .filter(|line| line.starts_with("| `"))
+                .collect();
             assert_eq!(rows.len(), columns.len());
             for ((field, ty), row) in columns.into_iter().zip(rows) {
                 assert!(row.starts_with(&format!("| `{field}` | `{ty}` | no | ")));
@@ -3949,6 +3966,55 @@ mod tests {
                     assert!(!input.nullable);
                 }
             }
+        }
+    }
+
+    /// Keep the compact Core catalog in the repository README aligned with
+    /// the generated reference used by both dataset browsers.
+    #[test]
+    fn readme_lists_every_core_key_and_column() {
+        let readme = include_str!("../../README.md");
+        let check = |name: &str, key: &[&str], columns: &[&str]| {
+            let link = format!("| [`{name}`](docs/schemas/evm-core.md#{name}) | ");
+            let row = readme
+                .lines()
+                .find_map(|line| line.strip_prefix(&link))
+                .unwrap_or_else(|| panic!("README lacks the {name} schema"));
+            let (listed_key, rest) = row.split_once(" | ").expect("key and other columns");
+            let names = |fields: &[&str]| {
+                fields
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            assert_eq!(listed_key, names(key), "{name} key");
+            let others: Vec<_> = columns
+                .iter()
+                .copied()
+                .filter(|c| !key.contains(c))
+                .collect();
+            assert_eq!(
+                rest,
+                format!("{} |", names(&others)),
+                "{name} other columns"
+            );
+        };
+        for spec in fireparq_derive::tables::all().filter(|spec| spec.tier == Tier::Core) {
+            let columns: Vec<_> = spec
+                .columns
+                .iter()
+                .chain([&PARTITION])
+                .map(|c| c.name)
+                .collect();
+            check(spec.name, spec.key, &columns);
+        }
+        for (source, key) in DAILY_SOURCES {
+            let columns: Vec<_> = daily::columns(source == "erc20_balances")
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            check(&format!("{source}_daily"), key, &columns);
         }
     }
 

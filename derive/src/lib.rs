@@ -92,6 +92,8 @@ const OUTPUT: &str = "--output or DERIVE_OUTPUT";
 /// it holds the AWS credentials.
 #[derive(Clone)]
 pub struct Settings {
+    /// Roll up existing Core balances instead of decoding source blocks.
+    pub daily: bool,
     /// The job: the tier whose tables the run derives. Its label is the
     /// events' `mode` and the run id's prefix.
     pub tier: Tier,
@@ -125,6 +127,7 @@ impl Settings {
     /// settings.
     pub fn new() -> Self {
         Self {
+            daily: false,
             tier: Tier::Core,
             source: None,
             output: None,
@@ -217,11 +220,20 @@ impl Settings {
             guards.check(&settings.aws, env)?;
             verbatim(&settings.aws)?;
         }
-        let mut tables = select(settings.tier, settings.tables.as_deref())?;
-        if settings.tables.is_none() && settings.balances_endpoint.is_none() {
+        let mut tables = if settings.daily {
+            if settings.tier != Tier::Core || settings.adopt_source {
+                return Err(ConfigError(
+                    "daily requires the original Core source and cannot adopt another lake".into(),
+                ));
+            }
+            daily::inputs(settings.tables.as_deref())?
+        } else {
+            select(settings.tier, settings.tables.as_deref())?
+        };
+        if !settings.daily && settings.tables.is_none() && settings.balances_endpoint.is_none() {
             tables.retain(|spec| !spec.needs_extended_stream());
         }
-        let stream = if tables.iter().any(|spec| spec.needs_extended_stream()) {
+        let stream = if !settings.daily && tables.iter().any(|spec| spec.needs_extended_stream()) {
             let endpoint = settings.balances_endpoint.as_deref().ok_or_else(|| {
                 ConfigError(
                     "balance tables require --balances-endpoint or DERIVE_BALANCES_ENDPOINT".into(),
@@ -259,6 +271,7 @@ impl Settings {
             }
         };
         Ok(Config {
+            daily: settings.daily,
             tier: settings.tier,
             source,
             output,
@@ -288,13 +301,12 @@ impl From<&DeriveArgs> for Settings {
     /// empty environment value through).
     fn from(args: &DeriveArgs) -> Self {
         let tier = match &args.job {
-            DeriveJob::Core(_) => Tier::Core,
+            DeriveJob::Core(_) | DeriveJob::Daily(_) => Tier::Core,
             DeriveJob::Protocols(_) => Tier::Protocols,
         };
-        // A job is named as its tier is: the messages name a job's command
-        // by the label of its tier.
-        debug_assert_eq!(args.job.name(), tier.label());
-        Self::of(tier, args.job.args())
+        let mut settings = Self::of(tier, args.job.args());
+        settings.daily = matches!(args.job, DeriveJob::Daily(_));
+        settings
     }
 }
 
@@ -302,6 +314,7 @@ impl Settings {
     /// The settings of the job of `tier` with these options.
     fn of(tier: Tier, args: &JobArgs) -> Self {
         Self {
+            daily: false,
             tier,
             source: args.source.clone(),
             output: args.output.clone(),
@@ -436,6 +449,8 @@ fn client_error(setting: &str, error: &dyn std::fmt::Display) -> ConfigError {
 /// A run's configuration once every check has passed, with the stores of
 /// its two roots. Building it requested nothing.
 pub struct Config {
+    /// For a daily run `tables` contains the input balance specifications.
+    pub daily: bool,
     /// The job: the tier of [`Config::tables`].
     pub tier: Tier,
     /// The raw lake.
@@ -551,6 +566,9 @@ pub async fn run_with(settings: Settings, rt: Runtime<'_>, out: Box<dyn Write + 
             return 2;
         }
     };
+    if config.daily {
+        return daily::execute(&config, &rt, &log, started).await;
+    }
     // What a debug build was asked to do to the run (`fault`): nothing in a
     // release build, and a value that names nothing is refused like a setting.
     let faults = match fault::Faults::read(rt.env, &config.tables) {

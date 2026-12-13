@@ -2512,7 +2512,7 @@ fn derive_core_defaults_are_unset_roots_and_the_documented_numbers() {
 #[test]
 fn derive_core_declares_exactly_its_environment_names_and_hides_their_values() {
     let command = TestCli::command();
-    for job in ["core", "protocols"] {
+    for job in ["core", "daily", "protocols"] {
         let job = command
             .find_subcommand("derive")
             .and_then(|derive| derive.find_subcommand(job))
@@ -2557,7 +2557,11 @@ fn derive_core_states_its_region_default_and_no_other_command_changes() {
     let mut found = Vec::new();
     regions(&TestCli::command(), "test-cli", &mut found);
     assert!(found.len() > 2, "{found:?}");
-    let jobs = ["test-cli derive core", "test-cli derive protocols"];
+    let jobs = [
+        "test-cli derive core",
+        "test-cli derive daily",
+        "test-cli derive protocols",
+    ];
     for (path, help) in &found {
         if jobs.contains(&path.as_str()) {
             assert_eq!(help, derive::AWS_REGION_HELP);

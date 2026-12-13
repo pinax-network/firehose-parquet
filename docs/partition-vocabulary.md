@@ -5,15 +5,20 @@ it, and the layouts and commands it replaced.
 
 ## Decision
 
-Every table is a Delta table whose data files are
+Every table written by `fireparq build` is a Delta table whose data files are
 `<table>/date=YYYY-MM-DD/part-*.parquet` (#652, #643). No command selects
 another layout. fireparq keeps no partition index: the `partitions`
 subcommands and `_fireparq/partitions.parquet` were removed in #653, and each
 table's Delta log records the files of each `date` partition.
 
+The same layout applies to `derive core` and `derive protocols`. The
+[daily balance intervals](derived-tables.md#daily-balance-intervals) and
+[HyperLiquid reference tables](hypercore-reference.md#tables) are
+unpartitioned. These jobs choose their own layout.
+
 ## Output directory key
 
-Every table has one Hive-style directory key, `date=YYYY-MM-DD`, the UTC day of
+Every partitioned table has one Hive-style directory key, `date=YYYY-MM-DD`, the UTC day of
 the block time. `firehose-parquet/src/date_partition.rs` is the one place the
 key is formatted and parsed; parsing is strict, so a directory of an older
 layout is never read as a date.

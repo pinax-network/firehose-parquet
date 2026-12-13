@@ -1,30 +1,33 @@
 # Derived tables
 
-`fireparq derive` derives tables from the Delta tables of an EVM lake that
-`fireparq build` wrote. It has two jobs, one per tier of tables: `fireparq
-derive core` derives ERC-20 and native transfers and balance observations
-(#745). `fireparq derive protocols` derives one table per DEX event (#762).
-The lake is read-only. Balance projections also read original Extended
-blocks from Firehose.
-It writes the derived tables as Delta tables into a root of their own, never
-the lake's: the newest blocks first, then the history, newest date first, a
-bounded amount per run. It is a job run on a schedule (a Kubernetes CronJob,
-[`deploy/examples/derive-cronjob.yaml`](../deploy/examples/derive-cronjob.yaml)),
-like [`fireparq maintenance`](delta-maintenance.md). A run takes no lock and
-leaves nothing to release when it is killed: every change to a table is one
-conditional put of its next log entry, and the next run goes on from the
-tables' own logs.
+`fireparq derive` reads a finalized EVM lake and writes Delta tables to two
+separate roots. The raw lake stays read-only.
+
+| Job | Output root | Tables |
+|---|---|---|
+| `fireparq derive core` | Core | Two transfer tables, plus two per-block balance tables when an Extended Firehose endpoint is configured (#745) |
+| `fireparq derive daily` | Same Core root | Two [daily balance tables](#daily-balance-intervals) derived from the corresponding per-block observations |
+| `fireparq derive protocols` | Protocols | [One table per DEX event signature](#the-protocols-tiers-tables) (#762) |
+
+Run each job on a schedule like [`fireparq maintenance`](delta-maintenance.md).
+See the [Kubernetes CronJob example](../deploy/examples/derive-cronjob.yaml).
+A run takes no lock. Each table change uses a conditional write of its next
+log entry, and the next run continues from committed progress.
 
 ```
 fireparq derive core [OPTIONS]
+fireparq derive daily [OPTIONS]
 fireparq derive protocols [OPTIONS]
-DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
+DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core --balances-endpoint https://eth.firehose.pinax.network:443
+DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive daily
 DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets fireparq derive protocols
 ```
 
-The two jobs are one program over two sets of tables. This page describes it
-with the core tables as its examples; [The protocols
-job](#the-protocols-job) says what differs there.
+The [daily job](#daily-balance-intervals) has its own interval layout,
+progress records and scheduling rules. The block-based jobs (`core` and
+`protocols`) share a plan. They follow the newest blocks first, then work
+back through history. [The protocols job](#the-protocols-job) describes the
+differences between them.
 
 ## Tables
 
@@ -34,11 +37,12 @@ job](#the-protocols-job) says what differs there.
 | `native_transfers` | 1 | `(block_num, tx_index, call_index)` | `CALL` or `CREATE` of a successful transaction that moved a non-zero value and whose effects were kept, root calls included | `calls`, joined to `transactions` |
 | `erc20_balances` | 1 | `(block_num, contract_address, address)` | Inferred token balance of a holder at block end | `blocks` and Extended Firehose traces |
 | `native_balances` | 1 | `(block_num, address)` | Final persisted native balance of an affected account | `blocks` and Extended Firehose traces |
+| `erc20_balances_daily` | 1 | `(address, contract_address, valid_from)` | Interval of equal ERC-20 closes for a holder and token | `erc20_balances` |
+| `native_balances_daily` | 1 | `(address, valid_from)` | Interval of equal native closes for an account | `native_balances` |
 
-The [EVM core schema reference](schemas/evm-core.md) is generated from the
-tables' specifications (`derive/src/tables/`): every column with its Delta
-type, the source column it comes from, and the rules that accept or reject
-each candidate row. The transfer rules follow.
+The generated [EVM core schema reference](schemas/evm-core.md) lists every
+column, its Delta type and source, and the rules that govern each row. The
+transfer rules follow.
 
 - An ERC-20 row is a log whose `topic0` is the `Transfer` signature, with
   exactly three topics (four topics is an ERC-721 transfer), a 20-byte
@@ -73,8 +77,8 @@ Ethereum's 2026-11-28, 621,377 of 4,198,408 ERC-20 candidates were rejected by
 ### Core balance observations
 
 By default the lake supplies both transfer tables. Set
-`--balances-endpoint` (`DERIVE_BALANCES_ENDPOINT`) to enable all four core
-tables, or run just the balance pair alongside the transfer job.
+`--balances-endpoint` (`DERIVE_BALANCES_ENDPOINT`) to enable all four tables
+of `derive core`, or run just the balance pair alongside the transfer job.
 
 ```sh
 fireparq derive core --source s3://eth-v1-datasets --output s3://eth-core-v1-datasets \
@@ -111,6 +115,193 @@ replays historical blocks over the network and can incur provider charges.
 Use `--max-dates 0` to follow only the head and measure a full date before
 increasing concurrency. The time budget is checked between dates. The
 transfer timing measurements below do not cover replay.
+
+### Daily balance intervals
+
+For an account's holdings on a completed UTC date, use
+[`erc20_balances_daily`](schemas/evm-core.md#erc20_balances_daily) or
+[`native_balances_daily`](schemas/evm-core.md#native_balances_daily). Both
+live alongside their inputs. An ERC-20 query needs only the ERC-20 table.
+There is no contract column in the native table. Amounts stay in raw units.
+
+Run the daily job after [the per-block balance job](#core-balance-observations).
+Pass the same raw lake and Core root. The daily job checks coverage against
+the lake's `blocks` and reads balance observations from the Core root.
+It needs no Firehose endpoint, token list or price feed.
+
+```sh
+fireparq derive daily --source s3://eth-v1-datasets --output s3://eth-core-v1-datasets \
+  --tables erc20_balances_daily,native_balances_daily --max-dates 7
+```
+
+The two tables advance independently. Omit `--tables` to select both and
+skip missing inputs. Name one table to maintain it alone. A named table
+with a missing input fails. A combined run processes ERC-20 before native
+and shares a single `--max-seconds` budget. For independent time budgets,
+schedule two workers with one table each.
+
+Expand the Core bucket's read, write, catalog
+and maintenance policies for both new table directories before scheduling.
+
+#### From blocks to intervals
+
+For each account (and token contract for ERC-20), take the observation
+with the highest `block_num` on the day. A day without an observation
+carries the last observed close forward. The result is a history of
+observed balances, subject to the [projection limits](#core-balance-observations).
+Before the first observation the amount is unknown. An observed zero
+remains a row, including when the account later holds the asset again.
+
+```mermaid
+flowchart TD
+    head["Pinned per-block coverage"] --> closed{"Day complete and sealed?"}
+    closed -->|No| wait["Leave intraday observations in the block table"]
+    closed -->|Yes| last["Take the last observation per account and asset"]
+    last --> compare{"Compare with the adjacent closing balance"}
+    compare -->|First observation| first["Start an interval"]
+    compare -->|Equal| same["Keep a single interval"]
+    compare -->|Changed| split["End the earlier interval and start the next"]
+    first --> publish["Commit rows and coverage together"]
+    same --> publish
+    split --> publish
+```
+
+For example, these rows describe one account and asset through November 9.
+On November 3, an intraday change to 250 and back to 200 leaves the first
+interval intact.
+
+| `amount` | `valid_from` | `valid_to` | Covered days in this snapshot |
+|---:|---|---|---|
+| 300 | 2026-11-08 | 9999-12-31 | Nov 8–9 |
+| 0 | 2026-11-06 | 2026-11-08 | Nov 6–7 |
+| 500 | 2026-11-04 | 2026-11-06 | Nov 4–5 |
+| 200 | 2026-11-01 | 2026-11-04 | Nov 1–3 |
+
+`block_num` and `timestamp` identify the closing observation that **began**
+the interval. For example, the first interval in time refers to November 1
+even though the account was also observed on November 3.
+
+#### Coverage and scheduling
+
+Each daily table stores the inclusive first and last covered UTC dates as
+Delta application transactions `fireparq-daily:from` and
+`fireparq-daily:through`. The versions count days since 1970-01-01. A
+reader must check those bounds on the **same snapshot** it queries. An
+active interval's `9999-12-31` is an exclusive upper bound that means no
+later close has changed the amount. It gives no coverage beyond `through`.
+When reading both tables, use the intersection of their covered dates.
+
+The job resolves the date of the input's finalized head against the lake.
+That date stays open even after midnight on the worker's clock. The first
+run starts with the newest closed date. Subsequent runs add newly completed
+dates first, then extend history backwards one day at a time. The covered
+range stays contiguous. Earlier observations can extend or split the first
+interval of an account. Until backfill catches up, a missing holding may
+simply predate the covered range.
+
+For example, version 12 of the ERC-20 daily table might be a daily commit
+covering November 1–9. If its JSON entry is retained, inspect that exact
+commit in DuckDB before using the snapshot in the next example.
+
+```sql
+SELECT txn.appId AS bound, DATE '1970-01-01' + txn.version::INTEGER AS day
+FROM read_json(
+  '/lake/mainnet-core/erc20_balances_daily/_delta_log/00000000000000000012.json',
+  format = 'newline_delimited',
+  columns = {txn: 'STRUCT(appId VARCHAR, version BIGINT)'}
+)
+WHERE txn.appId IN ('fireparq-daily:from', 'fireparq-daily:through');
+```
+
+Use the **daily table's own Delta version** in the query. The log line's
+`input_version` refers to the per-block source. For a maintenance commit
+or a cleaned-up JSON entry, read the two transactions from the Delta
+snapshot, including its checkpoint. Only serve a date when both bounds
+are available and include it.
+
+Each date and its coverage are published in one conditional Delta commit,
+including days with no new rows. `--max-dates` counts **all** dates
+per table in either direction, and `0` checks inputs without processing
+dates. `--max-seconds` limits the run between dates. The job rejects
+`--adopt-source`. A `pending_seal` line means `derive core` still has
+incremental files to merge for that date. Check each `table` line's
+`from`, `through` and `next_date` even on a successful run. A cap or a
+pending seal can leave work for the next run.
+
+The daily table records the identity and decoder version of its per-block
+input. The `fireparq-daily:manifest` transaction fingerprints the input
+files already covered. A replaced input date, even after a successful Core
+refill, can change later intervals. The job stops on a mismatch. Check the
+input and rebuild the affected daily history from a consistent source
+before relying on it again. A failed run exits 1. Configuration errors
+exit 2.
+
+#### Account lookups in DuckDB
+
+Replace the example root, snapshot version and address. For the sample
+coverage above, this filter selects the balance at the **end** of November 7
+for every observed token, including zero balances.
+
+```sql
+LOAD delta;
+CREATE OR REPLACE VIEW wallet_intervals AS
+SELECT contract_address, amount, valid_from, valid_to
+FROM delta_scan('/lake/mainnet-core/erc20_balances_daily', version = 12)
+WHERE address = '0x1234567890123456789012345678901234567890';
+
+SELECT contract_address, amount
+FROM wallet_intervals
+WHERE valid_from <= DATE '2026-11-07' AND DATE '2026-11-07' < valid_to;
+```
+
+To plot a series, expand just the requested window. A left join keeps
+unknown days as NULL. Filtering the token in the join preserves those days.
+
+```sql
+WITH days AS (
+  SELECT d::DATE AS day
+  FROM generate_series(DATE '2026-11-01', DATE '2026-11-09', INTERVAL 1 DAY) AS dates(d)
+)
+SELECT day, amount
+FROM days LEFT JOIN wallet_intervals
+  ON contract_address = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd'
+ AND valid_from <= day AND day < valid_to
+ORDER BY day;
+```
+
+For native balances use `native_balances_daily` at its own covered snapshot
+and omit `contract_address` from both the projection and join. For an
+intraday lookup, start with the previous covered close and apply the
+per-block observations through the requested block. If the daily table
+lags, include every intervening block since that close.
+
+#### Parquet layout
+
+Daily tables have no `date` partition. An interval that starts years
+before a query can still cover the requested day. Within a file, rows sort
+by `address`, then `contract_address` for ERC-20, then `valid_from DESC`.
+Use an equality predicate on the lowercase account address so the reader
+can use exact Delta address bounds to skip unrelated files. Parquet uses
+ZSTD level 3 and row groups of at most 65,536 rows. The Bloom filters
+cover `address` on both tables and `contract_address` on ERC-20 only.
+The native schema omits the contract entirely.
+
+The file target is the smaller of `--file-rows` and 262,144 rows.
+The writer finishes the current account before starting the next file,
+so an unusually large account can exceed the target. Delta's
+`fireparq.derive.kind` tag distinguishes two sets of files.
+
+- **`boundary`** files hold the first and ongoing intervals for each key.
+  When there is only one interval, it appears once. A later close can
+  end the ongoing interval. Older observations from a backfill can move
+  the first interval's start. The worker reads affected address ranges
+  and replaces a boundary file only when its rows change.
+- **`history`** files hold the intervals between those two ends. Adding
+  days at either end leaves the existing interior files in place.
+
+Read both sets together via the Delta snapshot. The file split is internal
+to each table. Memory use depends on the number of distinct keys in a
+day's observations and the size of the boundary file being merged.
 
 ### The protocols tier's tables
 
@@ -267,8 +458,9 @@ the exit statuses are those of the rest of this page. What differs:
   to block 22,431,083, older BSC) records `begin_ordinal = 0` for every root
   call; a native row of such a root call takes the transaction's
   `begin_ordinal` instead, so the order holds there too.
-- **The block hash, not its parent.** Of the canonical identity columns, the
-  tables have `block_num`, `block_id`, `timestamp` and `date`, not
+- **Block identity.** The daily tables keep only the starting observation's
+  `block_num` and `timestamp`. The block-based tables have
+  `block_num`, `block_id`, `timestamp` and `date`, without
   `parent_num`, `parent_id` or `lib_num`: join the lake's `blocks` on
   `block_num` for those. `block_id` is the hash of the row's block, copied
   from the source row (`logs.block_id`, `calls.block_id`). Every row is of a
@@ -301,6 +493,9 @@ values differently. `native_transfers` has no counterpart there.
 | `ordinal` | `ordinal` |
 
 ## Progress and versions
+
+This section describes `derive core` and `derive protocols`. For
+`derive daily`, see [Coverage and scheduling](#coverage-and-scheduling).
 
 ### Progress records
 
@@ -559,9 +754,11 @@ Three more refusals are about which lake the source is:
 
 ### Settings
 
-Each setting is a flag of `fireparq derive core` and of `fireparq derive
-protocols`, or its environment variable; an empty value is unset. Options
-come after the job: `fireparq derive --source … core` is a usage error.
+Options follow the job name. An empty environment variable is unset.
+The table gives the settings for `derive core` and `derive protocols`.
+`derive daily` uses the same roots as `core`. See
+[Daily balance intervals](#daily-balance-intervals) for its table selection,
+date limits, file boundaries and progress.
 
 | Flag | Variable | Default | Meaning |
 |---|---|---|---|
@@ -596,8 +793,13 @@ global `--log-level`, `--verbose` and `--env-file` apply as to every command.
 ### Scheduling jobs on a shared root
 
 Run one derive per set of tables at a time with `concurrencyPolicy: Forbid`.
-Separate transfer and balance jobs may share a core root when each names
-only its own tables. Two runs on the same tables waste work. Each
+Separate transfer, balance and daily jobs share a Core root when each names
+only its own output tables. Schedule `daily` after the balances job so
+closed days have time to seal. Avoid concurrent daily writers. A competing
+commit or uncertain write stops that run. The next run reads the log to
+find the last committed day.
+
+For `core` and `protocols`, two runs on the same tables waste work. Each
 step is checked against the snapshot it commits on, so the second run to
 commit a step finds the work done, deletes the files it wrote and reports a
 `conflict` line, and both exit 0. A one-off backfill started by hand beside
@@ -605,6 +807,10 @@ the CronJob (`--max-seconds 0`) is therefore safe, but every date both of them
 derive is derived twice; suspend the CronJob for it instead.
 
 ### Exit status
+
+The table below and the following output lines describe the two
+block-based jobs. For daily completion and errors see
+[Coverage and scheduling](#coverage-and-scheduling).
 
 | Status | When |
 |---|---|
@@ -775,8 +981,8 @@ VACUUM, checkpoints and log cleanup, never for compaction:
   `fireparq.maintenance.optimize = false`: the maintenance job never compacts
   it, whatever `OPTIMIZE` and `OPTIMIZE_DATES` say, and its `table` line
   says why (`optimize_skipped`). A compaction would drop the files' tags,
-  footer keys and Bloom filters, and derive compacts its dates itself, with
-  the seal. A value other than `true` or `false` is not compacted either and
+  footer keys and Bloom filters. The block jobs seal their own dates and
+  the daily job keeps files in account order. A value other than `true` or `false` is not compacted either and
   fails the table (exit 1) until it is corrected.
 - Run it with `OPTIMIZE=0`. With OPTIMIZE on, a run reads `<root>/blocks`
   first to find the closed dates; a derived root has none. A store that
@@ -786,8 +992,8 @@ VACUUM, checkpoints and log cleanup, never for compaction:
   the shared settings, and the weekly `FULL_VACUUM=1` with
   `VACUUM_RETENTION_HOURS=168`, the tables' 7 days, in its own environment,
   which overrides the shared value), the checkpoint and the log cleanup. Set
-  `LAKE_TABLES=erc20_transfers,native_transfers,erc20_balances,native_balances`
-  on a core root with both pairs, or on a protocols root the
+  `LAKE_TABLES=erc20_transfers,native_transfers,erc20_balances,native_balances,erc20_balances_daily,native_balances_daily`
+  on a Core root with all six tables, or on a protocols root the
   tables of [that tier](schemas/evm-protocols.md).
 - The daily retention is the tables' 7 days less the daily interval because
   derive checkpoints between the runs (after every hundredth commit). A
@@ -829,7 +1035,8 @@ Which user:
 | Root | Requests |
 |---|---|
 | source (`blocks`, `transactions`, `logs`, `calls`; the protocols job reads no `calls`) | `LIST prefix=<T>/_delta_log/`, `GET <T>/_delta_log/_last_checkpoint`, `GET` of log entries and checkpoint parts, ranged `GET` of data files. Nothing else: no `PUT`, `POST` or `DELETE` ever goes to the source |
-| output (four core tables or 80 protocols tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
+| output (four block-based Core tables or 80 protocols tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
+| output (two daily Core tables) | Read `erc20_balances` and `native_balances` under the Core root. Allow the daily job to read and write the two `*_balances_daily` Delta logs and unpartitioned Parquet files. Policies restricted to `date=*` miss the interval files. |
 
 A missing `_last_checkpoint` must answer 404, not 403, and a second
 conditional `PUT` of one version 412: qualify both against the target store
@@ -996,7 +1203,9 @@ Q6 returns no row for it.
 
 Read a derived table through its log, as any table of the lake
 ([Reading the tables](reading-tables.md)): DuckDB's `delta_scan`, delta-rs,
-or Polars' `scan_delta`. Two things differ from a lake of `fireparq build`:
+or Polars' `scan_delta`. For daily interval queries use the
+[account lookup examples](#account-lookups-in-duckdb). For the block-based
+tables, two things differ from a lake of `fireparq build`:
 
 - **There is no `blocks` table, and no frontier rule.** Each table advances on
   its own: its head is its `fireparq-derive:head` record, and the two tables'
@@ -1017,6 +1226,11 @@ no `date` column: it is in the log and the directory, as in the lake.
 
 ## Tests
 
+- `derive/src/daily/tests.rs` exercises pinned Delta inputs, independent
+  source heads, backfills, day rollover, exact amounts and replay. It checks
+  that changed source files and invalid amounts fail without advancing
+  coverage. `cargo test -p blocks --lib schema_docs` also checks the daily
+  schemas against the inputs and all six Core column lists in the README.
 - `derive/src/**/tests.rs` (`cargo test -p fireparq-derive --lib --locked`): the
   rules of each table, the planner branch by branch, the commit function
   against another writer, the source contract, and whole runs on lakes on disk

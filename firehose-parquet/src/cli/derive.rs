@@ -5,10 +5,8 @@
 //! `fireparq-derive` crate (`derive/`), which converts these arguments into
 //! its own settings. A job is one tier of derived tables, and every option
 //! follows it, as in `fireparq derive core --source s3://eth-v1-datasets
-//! --output s3://eth-core-v1-datasets`: the tiers to come will not share
-//! every option, so none belongs to `derive` itself. Its two jobs so far,
-//! `core` and `protocols`, take the same options ([`JobArgs`]): they differ
-//! in the tables they derive and in the root a deployment gives each.
+//! --output s3://eth-core-v1-datasets`. The daily job reads balance
+//! observations in the Core root and pins UTC boundaries in the raw lake.
 //!
 //! What the job reports as a `config_error` line (a missing or overlapping
 //! root, a root with a control character, an unknown table, a zero
@@ -52,6 +50,13 @@ pub enum DeriveJob {
     )]
     Core(JobArgs),
 
+    /// Account-sorted daily intervals from the Core root's two balance tables
+    #[command(
+        after_long_help = SETTINGS_HELP,
+        mut_arg("aws_region", |arg| arg.help(AWS_REGION_HELP))
+    )]
+    Daily(JobArgs),
+
     /// The EVM protocols tables, one per DEX event, from an EVM lake
     #[command(
         after_long_help = SETTINGS_HELP,
@@ -61,10 +66,11 @@ pub enum DeriveJob {
 }
 
 impl DeriveJob {
-    /// The job's name on the command line: `core`, `protocols`.
+    /// The job's name on the command line.
     pub const fn name(&self) -> &'static str {
         match self {
             DeriveJob::Core(_) => "core",
+            DeriveJob::Daily(_) => "daily",
             DeriveJob::Protocols(_) => "protocols",
         }
     }
@@ -72,7 +78,7 @@ impl DeriveJob {
     /// The job's options, which every job takes alike.
     pub const fn args(&self) -> &JobArgs {
         match self {
-            DeriveJob::Core(args) | DeriveJob::Protocols(args) => args,
+            DeriveJob::Core(args) | DeriveJob::Daily(args) | DeriveJob::Protocols(args) => args,
         }
     }
 }
@@ -80,7 +86,7 @@ impl DeriveJob {
 /// `fireparq derive <job> --help` on `--aws-region`.
 pub const AWS_REGION_HELP: &str = "AWS region of both roots (default: us-east-1)";
 
-/// A job's options: those of `core` and of `protocols`.
+/// Options shared across derive jobs.
 #[derive(Args, Clone)]
 pub struct JobArgs {
     /// The raw lake to derive from, which is only read: s3://<bucket>[/<prefix>]
@@ -142,7 +148,8 @@ pub struct JobArgs {
     pub max_seconds: u64,
 
     /// Backfill, rebuild or refill at most this many dates per table in one run
-    /// (0: only follow the source's newest blocks; default: no cap)
+    /// (daily counts every date, 0 checks only. Other jobs still follow
+    /// the source's newest blocks at 0. Default: no cap)
     #[arg(
         long,
         env = "DERIVE_MAX_DATES",
@@ -167,7 +174,8 @@ pub struct JobArgs {
     )]
     pub concurrency: u32,
 
-    /// Start a new output file at a block boundary once one holds this many rows
+    /// Start another file at a block boundary (daily: an account boundary)
+    /// once one holds this many rows
     #[arg(
         long,
         env = "DERIVE_FILE_ROWS",
@@ -324,6 +332,10 @@ Exit status:
      a list or a switch at all is a usage error instead: clap's message on stderr and no line
 
 Examples:
+  # Completed UTC days. Daily runs serially from existing Core observations.
+  # --max-dates counts both catch-up and backfill dates per table.
+  fireparq derive daily --source /lake/mainnet --output /lake/mainnet-core
+
   # The scheduled job: one run per output root at a time
   DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
 

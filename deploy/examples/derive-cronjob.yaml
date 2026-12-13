@@ -53,10 +53,19 @@
 # two tables in the same core bucket's policies and maintenance jobs.
 # See docs/derived-tables.md, "Core balance observations".
 #
+# Once Core balance observations exist, schedule another copy of this
+# worker with args ["derive", "daily"] and the same source and output.
+# Select erc20_balances_daily or native_balances_daily in DERIVE_TABLES
+# for independent run budgets. No Firehose credential is needed for daily.
+# Include both in maintenance and allow part-*.parquet directly in each
+# daily table root, alongside _delta_log/. Daily files span UTC dates.
+# See docs/derived-tables.md, "Daily balance intervals".
+#
 # One derive run per set of tables at a time (`concurrencyPolicy: Forbid`). A
 # run takes no lock: a killed run leaves nothing to release, and a second run
-# beside it only wastes work (it loses each step's commit, deletes what it
-# wrote and exits 0). The first runs start at the source's newest date and
+# beside it wastes work. A daily commit conflict exits 1. Retry from the
+# next snapshot and let VACUUM reclaim unused objects after retention.
+# The first runs start at the source's newest eligible date and
 # then backfill history, newest date first, up to the time budget per run.
 #
 # Sizing, from runs on the Ethereum, Base and BSC lakes from outside the

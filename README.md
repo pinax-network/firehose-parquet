@@ -11,8 +11,9 @@ protected transaction, and a restart finishes an interrupted one exactly once
 before it streams again. DuckDB (`delta_scan`) and Polars (`scan_delta`) read
 the tables directly, and `fireparq maintenance`, the same binary, compacts,
 vacuums and checkpoints them beside the writer. `fireparq derive` derives
-ERC-20 and native transfers and DEX events from an EVM lake. Core balance
-observations also use the original Extended Firehose blocks.
+ERC-20 and native transfers and DEX events from an EVM lake. It also uses
+Extended Firehose blocks to observe balances, then turns those observations
+into [daily balance history](#evm-core-tables) for account lookups.
 
 ## Supported chains
 
@@ -37,15 +38,97 @@ non-final `fork_step` and `stream_ordinal` are not always the last columns,
 because later additions follow them on several Solana, Antelope and NEAR
 tables.
 
+## EVM Core tables
+
+Each network has one Core root, separate from the raw lake and the
+protocols root. Use **transfers** to follow a payment, **balances** to
+inspect intraday changes and **balances_daily** to reconstruct holdings
+at the close of a UTC day. Click a table name for its full schema and rules.
+
+```mermaid
+flowchart LR
+    logs["Logs + transactions"] --> ercTx["erc20_transfers"]
+    calls["Calls + transactions"] --> natTx["native_transfers"]
+    blocks["Final Extended blocks<br/>checked against the lake"] --> erc["erc20_balances"]
+    blocks --> nat["native_balances"]
+    erc --> ercD["erc20_balances_daily"]
+    nat --> natD["native_balances_daily"]
+    subgraph Core["Core root"]
+        ercTx
+        natTx
+        erc
+        nat
+        ercD
+        natD
+    end
+```
+
+| Table | Unique key | Other columns |
+|---|---|---|
+| [`erc20_transfers`](docs/schemas/evm-core.md#erc20_transfers) | `block_num`, `block_index` | `block_id`, `timestamp`, `tx_hash`, `tx_index`, `log_index`, `ordinal`, `contract_address`, `from`, `to`, `amount`, `tx_from`, `tx_to`, `date` |
+| [`native_transfers`](docs/schemas/evm-core.md#native_transfers) | `block_num`, `tx_index`, `call_index` | `block_id`, `timestamp`, `tx_hash`, `depth`, `ordinal`, `call_type`, `from`, `to`, `amount`, `tx_from`, `tx_to`, `date` |
+| [`erc20_balances`](docs/schemas/evm-core.md#erc20_balances) | `block_num`, `contract_address`, `address` | `block_id`, `timestamp`, `amount`, `date` |
+| [`native_balances`](docs/schemas/evm-core.md#native_balances) | `block_num`, `address` | `block_id`, `timestamp`, `amount`, `date` |
+| [`erc20_balances_daily`](docs/schemas/evm-core.md#erc20_balances_daily) | `address`, `contract_address`, `valid_from` | `amount`, `valid_to`, `block_num`, `timestamp` |
+| [`native_balances_daily`](docs/schemas/evm-core.md#native_balances_daily) | `address`, `valid_from` | `amount`, `valid_to`, `block_num`, `timestamp` |
+
+All six schemas use non-null columns. Block numbers, indexes, `ordinal` and
+`depth` are Delta `long`. Block time is a UTC `timestamp`. The partition
+`date` and the interval bounds `valid_from` and `valid_to` are Delta `date`.
+All other fields are `string`. Addresses and hashes use lowercase `0x` hex.
+`amount` is an exact unsigned decimal integer in raw units.
+
+### Reading a closing balance
+
+`fireparq derive core` writes the transfers and, with `--balances-endpoint`,
+the per-block observations. `fireparq derive daily` reads each balance table
+independently, keeping the last observation for each completed UTC day.
+Equal closes share one row. For example, if an account closes at 200 units
+on November 1 and again on November 3, with no activity on November 2,
+one interval covers all three days.
+
+```mermaid
+gantt
+    title One account and token, four stored intervals
+    dateFormat YYYY-MM-DD
+    axisFormat %b %d
+    tickInterval 1day
+    section Closed days
+    200 units :a, 2026-11-01, 2026-11-04
+    500 units :b, 2026-11-04, 2026-11-06
+    0 units   :c, 2026-11-06, 2026-11-08
+    300 units :d, 2026-11-08, 2026-11-10
+    section Open day
+    Per block :active, e, 2026-11-10, 2026-11-11
+```
+
+The chart shows coverage through November 9. Use
+`valid_from <= day AND day < valid_to` within the table's
+[published coverage](docs/derived-tables.md#daily-balance-intervals).
+November 7 returns **zero**. Before the first observation the balance
+is unknown. An ongoing interval uses `9999-12-31` as its end. Use the
+per-block table on the open day.
+
+Daily Parquet files are ordered by account, then by contract for ERC-20,
+then by newest interval first. These tables have no `date` partition.
+The native table has no contract column. See the
+[worker setup and DuckDB queries](docs/derived-tables.md#daily-balance-intervals).
+
+### Other table schemas
+
+- [Raw chain schemas](docs/schemas/README.md) cover all nine supported chain families.
+- [EVM protocols](docs/schemas/evm-protocols.md#tables) lists all 80 DEX event schemas across [13 packages](docs/derived-tables.md#the-protocols-tiers-tables), including their typed ABI parameters.
+- [HyperLiquid reference tables](docs/hypercore-reference.md#tables) cover the `hl_*` tables written by `fireparq hypercore-reference` in their own root.
+
 ## Features
 
-- **Delta Lake tables**, partitioned by `date` (`date=YYYY-MM-DD`) and read through their logs ([reading the tables](docs/reading-tables.md)).
+- **Raw Delta Lake tables**, partitioned by `date` (`date=YYYY-MM-DD`) and read through their logs ([reading the tables](docs/reading-tables.md)).
 - **Exactly-once crash recovery**: all-table transactions and an output authority under `.fireparq-ingest/` ([cursor and resume](docs/cursor-and-resume.md)).
 - **One consistent schema across chains**: canonical identity columns on every table, checked Delta types and per-chain encodings ([output layout](docs/output-layout.md)).
 - **Finalized output by default**; non-final streams write an append-only event history with a documented live view ([non-final streams](docs/non-final-streams.md)).
 - **Failed transactions modeled explicitly** on every chain that has them ([failed transaction filtering](docs/chains/failed-transactions.md)).
 - **Adaptive flushing**: an interval at the chain head, full-size files while catching up ([flush interval and catch-up](docs/cli.md#flush-interval-and-catch-up)).
-- **Derived tables** include ERC-20 and native transfers, optional end-of-block balance observations and 80 DEX event tables across 13 EVM protocol packages. Each tier tracks its progress in its own Delta logs ([derived tables](docs/derived-tables.md)).
+- **Derived tables** include ERC-20 and native transfers, block and daily balances, and 80 DEX event tables across 13 EVM protocol packages. Each table tracks its progress in its own Delta log ([derived tables](docs/derived-tables.md)).
 - **Operations**: Prometheus metrics with `/health` and `/ready` ([metrics](docs/metrics.md)), and the maintenance job with example CronJobs ([Delta maintenance](docs/delta-maintenance.md)).
 
 The [full feature list](docs/features.md) links each feature to its page.
@@ -157,7 +240,7 @@ the derived tables' CronJobs.
 | Output and schemas | [Output layout](docs/output-layout.md) | Dataset root and `{chain}`, directory tree, single-network buckets, identity columns, encodings, file metadata |
 | | [Reading the tables](docs/reading-tables.md) | DuckDB and Polars reads, the frontier rule, engine compatibility |
 | | [Schema reference](docs/schemas/README.md) | Every table, column, Delta type and nullability (generated), the derived tables' included |
-| | [Derived tables](docs/derived-tables.md) | `fireparq derive core`: ERC-20 and native transfers and balances; `fireparq derive protocols`: a table per DEX event; coverage, progress and decoder versions, the source contract, maintenance, CronJobs, example queries |
+| | [Derived tables](docs/derived-tables.md) | `fireparq derive core` for transfers and block balances, `fireparq derive daily` for historical balances and `fireparq derive protocols` for DEX events. Includes coverage, progress, maintenance and queries |
 | | [Partition vocabulary](docs/partition-vocabulary.md) | The `date=YYYY-MM-DD` key, and the layouts and commands it replaced |
 | Chain-specific notes | [Chain notes](docs/chains/README.md) | Index of the chain pages |
 | | [Failed transaction filtering](docs/chains/failed-transactions.md) | Flags, failure conditions and outcome columns per chain |

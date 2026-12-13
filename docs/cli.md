@@ -72,7 +72,7 @@ variables instead ([Delta maintenance](delta-maintenance.md)).
 `fireparq hypercore-reference` reads `HLREF_*`, `HL_INFO_URL` and, like
 `build`, `AWS_ENDPOINT_URL_S3` and the AWS credentials, through its flags; an
 empty value is unset for it ([HyperLiquid reference tables](hypercore-reference.md)).
-`fireparq derive core` and `fireparq derive protocols` read `DERIVE_*`,
+All three jobs of `fireparq derive` read `DERIVE_*`,
 `AWS_ENDPOINT_URL_S3` and the AWS credentials the same way ([Derived
 tables](derived-tables.md)).
 Since #617:
@@ -366,17 +366,26 @@ from the lake. Add `--balances-endpoint` (`DERIVE_BALANCES_ENDPOINT`) for
 also stream final Extended blocks and check them against the pinned lake.
 `protocols` writes one table per [DEX event signature](schemas/evm-protocols.md) across 13
 protocol packages. Both work the newest blocks first, then history, newest
-date first, a bounded amount per run. A job is run on a schedule beside
+date first, a bounded amount per run.
+
+`daily` uses the same `--source` and `--output` as `core`. It reads the
+per-block balance tables under `--output` and uses the raw lake to find the
+latest completed UTC day. It writes [account-sorted intervals](derived-tables.md#daily-balance-intervals)
+to `erc20_balances_daily` and `native_balances_daily` under that Core root.
+It needs no `--balances-endpoint`. Use `--tables` to select one or both.
+
+A job is run on a schedule beside
 `build`; a run takes no lock, and the next run goes on from the tables' own
 logs.
 
 ```
 fireparq derive [OPTIONS] <JOB>
 fireparq derive core [OPTIONS]
+fireparq derive daily [OPTIONS]
 fireparq derive protocols [OPTIONS]
 ```
 
-Options come after the job, and are the same for both. They are `--source` (`DERIVE_SOURCE`, required:
+Options come after the job. They are `--source` (`DERIVE_SOURCE`, required:
 the lake, only read), `--output` (`DERIVE_OUTPUT`, required: never the source,
 inside it or above it), both `s3://<bucket>[/<prefix>]` or an absolute local
 directory; `--tables` (`DERIVE_TABLES`: tables of the job, a table of the
@@ -392,7 +401,13 @@ named `.` or `..`, an `s3://` prefix with a character other than ASCII
 letters, digits, spaces, `/` and `!$&'()+,-.:;=@_` (its data files and its
 log would be under two keys), and a key, token or region with whitespace or
 a control character (never trimmed).
-`--concurrency` is the dates of a backfill batch derived at once; heads,
+For `daily`, dates run one at a time, `--max-dates` counts all dates
+processed per table (`0` checks only), and files end at account boundaries
+after the smaller of `--file-rows` and 262,144 rows. This job rejects
+`--adopt-source`. Check
+[daily coverage](derived-tables.md#coverage-and-scheduling) before querying.
+
+For `core` and `protocols`, `--concurrency` is the dates of a backfill batch derived at once; heads,
 refills (a low date derived again because the lake now starts it lower) and
 seals run one date at a time. `--max-dates` caps the dates a table backfills,
 rebuilds or refills per run. It prints one JSON object per line and exits 0
@@ -407,6 +422,9 @@ is clap's usage error on stderr instead).
 DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
 fireparq derive core --source /lake/mainnet --output /lake/mainnet-core \
   --tables erc20_transfers --max-seconds 0
+# After deriving per-block balances
+fireparq derive daily --source /lake/mainnet --output /lake/mainnet-core \
+  --tables erc20_balances_daily,native_balances_daily --max-dates 7
 DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets \
   fireparq derive protocols
 ```

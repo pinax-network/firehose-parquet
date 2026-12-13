@@ -332,6 +332,69 @@ async fn balances_share_one_final_stream_alongside_transfers_and_skip_an_idle_re
     }
 }
 
+/// Close the retained mainnet day with a synthetic successor after UTC
+/// midnight. The daily command needs neither the stream nor its credentials.
+#[tokio::test(flavor = "multi_thread")]
+async fn daily_reads_core_without_replay_and_duckdb_reads_both_intervals() {
+    let dir = Scratch::new();
+    let first = chain::mainnet_26049575();
+    let mut next = ProtoChain::new("2026-09-25", 26_049_576, 1)
+        .empty(26_049_576..=26_049_576)
+        .block(26_049_576);
+    let header = next.header.as_mut().unwrap();
+    header.parent_hash = chain::decode(&first).hash;
+    header.state_root = vec![2; 32].into();
+    let payloads = [first, chain::payload(&next)];
+    build_payloads(
+        &dir.lake(),
+        dir.path(),
+        &payloads,
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    let server = Firehose::start("mainnet", &payloads);
+    balances(&dir, &server, &BALANCES.join(","))
+        .await
+        .assert_ok();
+    drop(server);
+    for pass in 0..2 {
+        let run =
+            common::derive::derive_job("daily", dir.path(), &dir.lake(), &dir.core(), &[], &[])
+                .await;
+        run.assert_ok();
+        assert_eq!(run.start()["mode"], "daily");
+        assert_eq!(
+            run.of("date").len(),
+            if pass == 0 { 2 } else { 0 },
+            "{run:?}"
+        );
+        for table in ["erc20_balances_daily", "native_balances_daily"] {
+            assert_eq!(run.table(table)["through"], "2026-09-24");
+        }
+    }
+    if let Some(duckdb) = common::DuckDb::open(dir.path()) {
+        for (table, count) in [("erc20_balances", 276), ("native_balances", 250)] {
+            let columns = if table == "erc20_balances" {
+                "address, contract_address"
+            } else {
+                "address"
+            };
+            let values=duckdb.query(&format!(
+                "SELECT 'daily' AS q, count(*) AS n FROM delta_scan('core/{table}_daily')
+                 WHERE valid_from = DATE '2026-09-24' AND valid_to = DATE '9999-12-31';
+                 SELECT 'missing' AS q, count(*) AS n FROM (
+                    SELECT {columns}, amount, block_num, timestamp FROM delta_scan('core/{table}')
+                    WHERE date = DATE '2026-09-24'
+                    EXCEPT ALL
+                    SELECT {columns}, amount, block_num, timestamp FROM delta_scan('core/{table}_daily')
+                 );"
+            ));
+            assert_eq!(common::number(&values["daily"][0]["n"]), count);
+            assert_eq!(common::number(&values["missing"][0]["n"]), 0);
+        }
+    }
+}
+
 /// Creating a table can precede a failed first date. Neither its files nor
 /// its head can become visible until the entire date has been projected.
 async fn no_balance_commit(dir: &Scratch, table: &str) {
