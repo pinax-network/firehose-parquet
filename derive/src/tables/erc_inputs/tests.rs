@@ -213,6 +213,28 @@ fn empty_shared_maps_still_bind_the_lake_inventory() {
 }
 
 #[test]
+fn inline_preserves_b20_veto_when_no_preimage_votes() {
+    let mut c = eth::Call {
+        address: [&[0xb2][..], &[0; 10], &[1; 9]].concat().into(),
+        storage_changes: vec![eth::StorageChange::default()],
+        ..Default::default()
+    };
+    record(&mut c, &[7]);
+    record(&mut c, &[9; 80]);
+    let (key, data) = c.keccak_preimages.iter().min().unwrap();
+    let expected = (key.clone(), data.clone());
+    let mut b = block();
+    b.transaction_traces.push(tx(0, vec![c]));
+    let packed = pack(&b.encode_to_vec()).unwrap();
+    assert!(packed.preimages.is_empty());
+    let restored = restore(&packed);
+    let call = &restored.transaction_traces[0].calls[0];
+    assert!(!call.executed_code);
+    assert_eq!(call.keccak_preimages, [expected].into());
+    assert!(unpack_with_raw(5, &packed.frames, &[0; 32], Some(&[])).is_err());
+}
+
+#[test]
 fn legacy_inputs_preserve_transfer_abi_bounds_and_checkpoint_roots() {
     for (selector, len) in [
         ([0xa9, 0x05, 0x9c, 0xbb], 68),

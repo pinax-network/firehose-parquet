@@ -225,12 +225,17 @@ including empty inputs and calls unrelated to token activity. The private
 column stores a 32-byte digest per block, including blocks with no pairs.
 Replay restores maps by block identity, transaction index and call index.
 Missing, extra, duplicated or changed entries fail the check. The projection
-does not vote on system calls or require their preimages. Native-only replay
+does not use system preimages. Keep failed transactions enabled. Capture
+requires the original transaction maps to use unprefixed lowercase hash keys
+and unprefixed hex values. It rejects keys whose normalization would change
+the decoder's case-sensitive lookup behavior. Native-only replay
 does not scan either Keccak table.
 
 On older lakes without the tables, capture retains the inline 32- and
 64-byte evidence needed by the pinned projection. This includes checkpoint
-array roots. Both paths reconstruct the call-scoped maps and run the same Rust
+array roots. If filtering would empty a Base B-20 candidate's nonempty map,
+the private frame keeps one original pair because any entry rules out the
+precompile inference. Both paths reconstruct the call-scoped maps and run the same Rust
 projection with the **original** delivered length. A mismatch with the
 projection of the original block prevents capture. The digests detect
 drift or corruption on replay. Restrict writes to trusted capture workers.

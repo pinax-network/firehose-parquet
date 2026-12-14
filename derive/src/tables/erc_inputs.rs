@@ -73,10 +73,20 @@ pub(crate) fn pack_with_raw(bytes: &[u8], raw: Option<&[RawPreimage]>) -> Result
         let long_out =
             block.ver >= 5 && internal().map(|c| c.return_data.len()).sum::<usize>() > (25 << 19);
         for c in &mut tx.calls {
+            let before = preimages.len();
             if let Some(reads) = reads.as_ref().filter(|_| tx.status == SUCCEEDED) {
                 extract(frame, c, reads, &mut preimages)?;
             }
-            c.keccak_preimages.clear();
+            // B-20 rejects even non-voting entries. If extraction discarded
+            // them all, keep one original pair in the private frame. Pick a
+            // stable witness regardless of protobuf map iteration order.
+            if raw.is_none() && before == preimages.len() && needs_map_witness(c) {
+                if let Some(key) = c.keccak_preimages.keys().min().cloned() {
+                    c.keccak_preimages.retain(|k, _| k == &key);
+                }
+            } else {
+                c.keccak_preimages.clear();
+            }
             frame = frame.checked_add(1).ok_or("too many ERC20 calls")?;
             compact_call(c, failed_auth, long_in, long_out);
         }
@@ -199,6 +209,15 @@ fn compact_call(c: &mut eth::Call, failed_auth: bool, long_in: bool, long_out: b
         // a beacon lookup before a delegatecall).
         c.return_data.truncate(1);
     }
+}
+
+// Only infer::b20::vote checks map emptiness independently of a key.
+fn needs_map_witness(c: &eth::Call) -> bool {
+    !c.executed_code
+        && !c.storage_changes.is_empty()
+        && c.address.len() == 20
+        && c.address[0] == 0xb2
+        && c.address[1..11] == [0; 10]
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
@@ -332,8 +351,14 @@ pub(crate) fn unpack_with_raw(
         .transaction_traces
         .iter()
         .flat_map(|t| &t.calls)
-        .chain(&block.system_calls)
-        .any(|c| !c.keccak_preimages.is_empty())
+        .any(|c| {
+            !c.keccak_preimages.is_empty()
+                && (raw.is_some() || c.keccak_preimages.len() != 1 || !needs_map_witness(c))
+        })
+        || block
+            .system_calls
+            .iter()
+            .any(|c| !c.keccak_preimages.is_empty())
     {
         return Err("embedded ERC20 preimage map".into());
     }
