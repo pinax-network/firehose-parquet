@@ -263,7 +263,7 @@ message BlockHeader {
   // header. This is metadata only that was used by the internal Polygon parallel execution engine.
   //
   // This field was available in a few versions on Polygon Mainnet and Polygon Mumbai chains. It was actually
-  // removed and is not populated anymore. It's now embedded in the `extraData` field, refer to Polygon source
+  // removed and is not populated anymore. It's now embedded in the `extra_data` field, refer to Polygon source
   // code to determine how to extract it if you need it.
   //
   // Only available in DetailLevel: EXTENDED
@@ -272,14 +272,42 @@ message BlockHeader {
   // BlobGasUsed was added by EIP-4844 and is ignored in legacy headers.
   optional uint64 blob_gas_used = 22;
 
-  // ExcessBlobGas was added by EIP-4844 and is ignored in legacy headers.
+  // ExcessBlobGas was added by EIP-4844 and is ignored in legacy headers, this has been added
+  // in Cancun hard fork.
   optional uint64 excess_blob_gas = 23;
 
-  // ParentBeaconRoot was added by EIP-4788 and is ignored in legacy headers.
-  bytes parent_beacon_root = 24;
+  // ParentBeaconRoot was added by EIP-4788 and is ignored in legacy headers, this has been added
+  // in Cancun hard fork.
+  optional bytes parent_beacon_root = 24;
 
-  // RequestsHash was added by EIP-7685 and is ignored in legacy headers.
-  bytes requests_hash = 25;
+  // RequestsHash was added by EIP-7685 and is ignored in legacy headers, this has been added in
+  // Prague hard fork.
+  optional bytes requests_hash = 25;
+
+  // SlotNumber was added by EIP-7843 and is ignored in legacy headers, it is scheduled to
+  // be added in Amsterdam hard fork.
+  optional uint64 slot_number = 26;
+
+  // MorphNextL1MsgIndex is the index in Morph's L1 message queue at which the next block must
+  // start processing L1 messages. Since Morph's Jade upgrade, it is the queue index of the last L1
+  // message included in this block plus one, or the parent's value if the block includes none.
+  // Before Jade, the sequencer could skip queue indices, so the value can be higher than that.
+  //
+  // Morph specific, unset on all other chains.
+  optional uint64 morph_next_l1_msg_index = 27;
+
+  // BlockAccessListHash was added by EIP-7928 and is ignored in legacy headers, it is scheduled
+  // to be added in Amsterdam hard fork. This is the field the block header itself commits to.
+  optional bytes block_access_list_hash = 28;
+
+  // BlockAccessListRlp is the RLP-encoded EIP-7928 block access list for this block, added in the
+  // Amsterdam hard fork. Unlike `block_access_list_hash`, the header does not commit to this
+  // field directly.
+  //
+  // EXPERIMENTAL: this field is populated for measurement purposes only and must **not** be
+  // depended on. It is not yet officially supported for consumption and may be dropped or
+  // change shape without notice until StreamingFast declares it stable.
+  optional bytes block_access_list_rlp = 29;
 }
 
 message Uint64NestedArray {
@@ -326,13 +354,13 @@ message TransactionTrace {
   bytes to = 1;
   uint64 nonce = 2;
   // GasPrice represents the effective price that has been paid for each gas unit of this transaction. Over time, the
-  // Ethereum rules changes regarding GasPrice field here. Before London fork, the GasPrice was always set to the
-  // fixed gas price. After London fork, this value has different meaning depending on the transaction type (see `Type` field).
+  // Ethereum rules changes regarding `gas_price` field here. Before London fork, the `gas_price` was always set to the
+  // fixed gas price. After London fork, this value has different meaning depending on the transaction type (see `type` field).
   //
-  // In cases where `TransactionTrace.Type == TRX_TYPE_LEGACY || TRX_TYPE_ACCESS_LIST`, then GasPrice has the same meaning
+  // In cases where `TransactionTrace.Type == TRX_TYPE_LEGACY || TRX_TYPE_ACCESS_LIST`, then `gas_price` has the same meaning
   // as before the London fork.
   //
-  // In cases where `TransactionTrace.Type == TRX_TYPE_DYNAMIC_FEE`, then GasPrice is the effective gas price paid
+  // In cases where `TransactionTrace.Type == TRX_TYPE_DYNAMIC_FEE`, then `gas_price` is the effective gas price paid
   // for the transaction which is equals to `BlockHeader.BaseFeePerGas + TransactionTrace.`
   BigInt gas_price = 3;
 
@@ -392,6 +420,15 @@ message TransactionTrace {
     // Activated in Prague (EIP-7702)
     TRX_TYPE_SET_CODE = 4;
 
+    // Account abstraction transaction (type byte 0x79 on chain), carrying batched calls grouped
+    // in phases, gas sponsorship by a payer, two-dimensional nonces and in-band EIP-7702 style
+    // delegation. Those extra fields are recorded in
+    // [TransactionTrace.account_abstraction_trx_input].
+    //
+    // Specified by the AA Transaction Type proposal (split out of EIP-8130), drafted as EIP-8430
+    // in https://github.com/ethereum/EIPs/pull/12385. Activated on Base by the Everest upgrade.
+    TRX_TYPE_ACCOUNT_ABSTRACTION = 121;
+
     // Arbitrum-specific transactions
     TRX_TYPE_ARBITRUM_DEPOSIT = 100;
     TRX_TYPE_ARBITRUM_UNSIGNED = 101;
@@ -404,8 +441,34 @@ message TransactionTrace {
     // OPTIMISM-specific transactions
     TRX_TYPE_OPTIMISM_DEPOSIT = 126;
 
+    // Optimism's post-exec transaction (type byte 0x7d on chain), a system transaction the block
+    // builder appends to the block. It is not signed and its sender is the zero address, its input
+    // is the RLP-encoded post-exec payload, and it runs no EVM code: it has no calls and its gas
+    // used is 0.
+    //
+    // Activated on OP Stack chains by the Lagoon upgrade.
+    TRX_TYPE_OPTIMISM_POST_EXEC = 125;
+
     // Polygon(bor)-specific
     TRX_TYPE_POLYGON_STATE_SYNC = 200;
+
+    // Morph-specific transactions
+
+    // MorphTx (type byte 0x7f on chain), a transaction that can pay for its gas with a registered
+    // ERC-20 token instead of the native token and that can carry an indexable reference and a memo.
+    // Those extra fields are recorded in [TransactionTrace.morph_trx_input].
+    //
+    // Specified by https://docs.morph.network/docs/about-morph/morphtx
+    TRX_TYPE_MORPH = 300;
+
+    // Morph's L1 message transaction (type byte 0x7e on chain), a transaction queued on the L1
+    // chain and later included by the sequencer in an L2 block. It carries no signature, its
+    // 'from' is the L1 sender and its queue index is recorded in
+    // [TransactionTrace.morph_l1_message_trx_input].
+    //
+    // It shares its type byte with Optimism's deposit transaction (TRX_TYPE_OPTIMISM_DEPOSIT) but
+    // has different semantics, hence the distinct value here.
+    TRX_TYPE_MORPH_L1_MESSAGE = 301;
   }
 
   // AccessList represents the storage access this transaction has agreed to do in which case those storage
@@ -482,6 +545,11 @@ message TransactionTrace {
   // balance changes you process those where `reason` is either `REASON_GAS_BUY`, `REASON_GAS_REFUND` or
   // `REASON_REWARD_TRANSACTION_FEE` and for nonce change, still on the root call, you pick the nonce change which the
   // smallest ordinal (if more than one).
+  //
+  // An account abstraction transaction (`TRX_TYPE_ACCOUNT_ABSTRACTION`) is the exception: it is `FAILED` when one
+  // of its phases reverted, but the phases that committed before it keep their state and logs, and its root call is
+  // never reverted. Whatever its status, you iterate over the `calls` array and record the state changes for each
+  // call for which `state_reverted == false`. See [AccountAbstractionTrxInput] for how its calls are laid out.
   TransactionTraceStatus status = 30;
 
   TransactionReceipt receipt = 31;
@@ -525,12 +593,265 @@ message TransactionTrace {
   // This is specified by https://eips.ethereum.org/EIPS/eip-7702
   //
   // This will is populated only if `TransactionTrace.Type == TRX_TYPE_SET_CODE` which is possible only
-  // if Prague fork is active on the chain.
+  // if Prague fork is active on the chain, or on Morph if `TransactionTrace.Type == TRX_TYPE_MORPH`
+  // and [MorphTrxInput.version] is 2.
   repeated SetCodeAuthorization set_code_authorizations = 36;
+
+  // MorphTrxInput holds the Morph specific fields carried by a MorphTx transaction.
+  //
+  // This will is populated only if `TransactionTrace.Type == TRX_TYPE_MORPH`.
+  optional MorphTrxInput morph_trx_input = 37;
+
+  // MorphL1MessageTrxInput holds the Morph specific fields carried by an L1 message transaction.
+  //
+  // This will is populated only if `TransactionTrace.Type == TRX_TYPE_MORPH_L1_MESSAGE`.
+  optional MorphL1MessageTrxInput morph_l1_message_trx_input = 38;
+
+  // AccountAbstractionTrxInput holds the fields carried by an account abstraction transaction that
+  // have no equivalent among the common transaction fields.
+  //
+  // This is populated only if `TransactionTrace.Type == TRX_TYPE_ACCOUNT_ABSTRACTION`.
+  optional AccountAbstractionTrxInput account_abstraction_trx_input = 39;
+}
+
+// AccountAbstractionTrxInput represents the extra fields of an account abstraction transaction
+// (`TRX_TYPE_ACCOUNT_ABSTRACTION`).
+//
+// The common transaction fields hold the values that keep their meaning: `from` is the resolved
+// sender, `nonce` is the sequence number within [AccountAbstractionTrxInput.nonce_key], `v`, `r`
+// and `s` hold the sender's signature when the sender signs with its secp256k1 key (otherwise see
+// [AccountAbstractionTrxInput.sender_auth]), `gas_price` is the effective gas price and `gas_used`
+// includes the payer's authentication gas. `to`, `value` and `input` are empty: the calls are
+// carried in the phases.
+//
+// Calls are laid out as follows:
+//
+// - The root call (`calls[0]`) is a call from the sender to itself whose input is the encoded
+//   transaction. It runs no code and carries the state changes made outside the calls: the payer's
+//   gas purchase and refund, the fee payouts, the nonce increment and the account changes. It is
+//   never reverted.
+// - Each signed call that executed is a child of the root call (`parent_index` is the root call's
+//   index), in execution order. Calls made by those calls are nested below them as usual.
+//
+// Phases run in order, and the calls of a phase take effect all together or not at all. When a
+// call reverts, its whole phase is reverted, including the calls of the phase that succeeded
+// before it, and the following phases are skipped. Phases that committed before it keep their
+// state. [AccountAbstractionTrxOutput.committed_phases] counts the phases that committed, and
+// [AccountAbstractionTrxInput.call_phases] links each signed call to the child of the root call
+// that executed it.
+//
+// Specified by the AA Transaction Type proposal (split out of EIP-8130), drafted as EIP-8430
+// in https://github.com/ethereum/EIPs/pull/12385.
+message AccountAbstractionTrxInput {
+  // NonceKey selects the nonce channel of the transaction: 0 for the account nonce shared with the
+  // other transaction types, 2^256-1 for the nonce-free mode, and any other value for a parallel
+  // channel held by the nonce manager. The sequence number within the channel is in
+  // [TransactionTrace.nonce].
+  //
+  // The on chain type is a 'uint256'.
+  BigInt nonce_key = 1;
+
+  // Payer is the resolved address paying the gas fees: the sender when self-paying, the payer
+  // named by the transaction, or the payer recovered from its signature when the transaction
+  // leaves the payer open.
+  bytes payer = 2;
+
+  // ValidAfter is the time, as signed, before which the transaction is not valid. Values below
+  // 10^11 are seconds and the others are milliseconds. 0 means no lower bound.
+  uint64 valid_after = 3;
+
+  // ValidBefore is the time, as signed, after which the transaction is not valid. Values below
+  // 10^11 are seconds and the others are milliseconds. 0 means no expiry.
+  uint64 valid_before = 4;
+
+  // Metadata is arbitrary attribution or annotation data covered by the signatures. It does not
+  // affect execution.
+  bytes metadata = 5;
+
+  // AccountChanges are the changes applied to the sender's account before the calls run, in
+  // order. Their state changes are recorded on the root call.
+  repeated AccountAbstractionAccountChange account_changes = 6;
+
+  // CallPhases are the calls of the transaction as signed, grouped in phases, in order. Every
+  // signed call is listed, including the ones that never executed.
+  repeated AccountAbstractionCallPhase call_phases = 7;
+
+  // SenderAuth is the sender's authentication as signed, `authenticator (20) || data`, when the
+  // sender does not sign with its secp256k1 key: a Keystore actor (EIP-8130) using the P-256,
+  // WebAuthn or delegate authenticator. Empty when `v`, `r` and `s` hold the sender's signature.
+  bytes sender_auth = 8;
+}
+
+// AccountAbstractionCallPhase represents one entry of [AccountAbstractionTrxInput.call_phases].
+message AccountAbstractionCallPhase {
+  // Calls are the calls of this phase as signed, in order.
+  repeated AccountAbstractionCallInput calls = 1;
+}
+
+// AccountAbstractionCallInput represents one signed call of an [AccountAbstractionCallPhase].
+message AccountAbstractionCallInput {
+  // To is the account called.
+  bytes to = 1;
+
+  // Value is the amount of native token sent by the sender to `to` with the call.
+  BigInt value = 2;
+
+  // Data is the input of the call.
+  bytes data = 3;
+
+  // CallIndex is the [Call.index] of the child of the root call that executed this signed call.
+  // Call indexes start at 1, so 0 never names a call: it means the call never executed. That is
+  // the case of the calls after the one that reverted in the same phase, the calls of the phases
+  // skipped after it, and a call the protocol refused to dispatch.
+  uint32 call_index = 4;
+}
+
+// AccountAbstractionAccountChange represents one entry of
+// [AccountAbstractionTrxInput.account_changes]. Each field number is the on chain entry type
+// byte.
+message AccountAbstractionAccountChange {
+  oneof change {
+    // DelegationTarget sets or clears the EIP-7702 style delegation of the sender (entry type
+    // 0x01). The sender's code becomes `0xef0100 || delegation_target`, or is cleared when it is
+    // empty.
+    bytes delegation_target = 1;
+
+    // Create creates the sender's account in the Keystore (entry type 0x02, EIP-8130). It is the
+    // first entry when present.
+    AccountAbstractionAccountCreate create = 2;
+
+    // ConfigChange applies a signed batch of Keystore changes to the sender's account (entry type
+    // 0x03, EIP-8130).
+    AccountAbstractionConfigChange config_change = 3;
+  }
+}
+
+// AccountAbstractionAccountCreate represents a Keystore create entry: the sender is the account
+// derived from `user_salt`, `code` and `initial_actors`. The code is placed at the sender
+// without running and the initial actors are registered, both recorded on the root call.
+message AccountAbstractionAccountCreate {
+  // UserSalt is the salt chosen by the user for the address derivation. The on chain type is a
+  // 'bytes32'.
+  bytes user_salt = 1;
+
+  // Code is the runtime bytecode placed at the account address.
+  bytes code = 2;
+
+  // InitialActors are the actors authorized on the new account, in ascending `actor_id` order.
+  repeated AccountAbstractionInitialActor initial_actors = 3;
+}
+
+// AccountAbstractionInitialActor represents one actor registered by an
+// [AccountAbstractionAccountCreate].
+message AccountAbstractionInitialActor {
+  // ActorId identifies the actor's key, as derived by its authenticator. The on chain type is a
+  // 'bytes32'.
+  bytes actor_id = 1;
+
+  // Authenticator is the authenticator contract of the actor (`0x...01` for secp256k1).
+  bytes authenticator = 2;
+
+  // Scope is the actor's scope bit field, 0 for an unrestricted admin. The on chain type is a
+  // 'uint16'.
+  uint32 scope = 3;
+
+  // PolicyData is empty, or the 20 bytes manager address followed by the 32 bytes policy
+  // commitment.
+  bytes policy_data = 4;
+}
+
+// AccountAbstractionConfigChange represents a Keystore config change entry, one signed batch of
+// changes applied to the sender's account atomically. The resulting Keystore writes and logs are
+// recorded on the root call.
+message AccountAbstractionConfigChange {
+  // Channel is the replay domain the batch is bound to.
+  Channel channel = 1;
+
+  // Sequence is the channel sequence the batch consumes: `local_epoch (high 32 bits) ||
+  // local_sequence (low 32 bits)` on the local channel, a plain counter on the multichain one.
+  uint64 sequence = 2;
+
+  // Changes are the changes of the batch, in order.
+  repeated AccountAbstractionKeystoreChange changes = 3;
+
+  // Auth is the admin signature over the batch digest, `authenticator (20) || data`.
+  bytes auth = 4;
+
+  enum Channel {
+    // Local binds the batch to the chain it is applied on.
+    CHANNEL_LOCAL = 0;
+    // Multichain binds the batch to chain id 0, valid on any chain.
+    CHANNEL_MULTICHAIN = 1;
+  }
+}
+
+// AccountAbstractionKeystoreChange represents one change of an [AccountAbstractionConfigChange].
+message AccountAbstractionKeystoreChange {
+  Type type = 1;
+
+  // Payload is the ABI encoded argument of the change: `(bytes32 actorId, ActorConfig config,
+  // bytes policyData)` to authorize an actor, `(bytes32 actorId)` to revoke one, `(uint16
+  // unlockDelay)` to lock the account, and empty otherwise.
+  bytes payload = 2;
+
+  // Type values are the on chain change type bytes.
+  enum Type {
+    TYPE_AUTHORIZE_ACTOR = 0;
+    TYPE_REVOKE_ACTOR = 1;
+    TYPE_INCREMENT_LOCAL_EPOCH = 2;
+    TYPE_LOCK = 3;
+    TYPE_UNLOCK = 4;
+  }
+}
+
+// MorphTrxInput represents the extra fields of a Morph MorphTx transaction, a transaction type
+// that enables paying the gas fees with a registered ERC-20 token instead of the native token.
+//
+// Specified by https://docs.morph.network/docs/about-morph/morphtx
+message MorphTrxInput {
+  // Version of the MorphTx payload, 0 for the initial encoding, 1 for the encoding that added
+  // the 'reference' and 'memo' fields as well as support for paying the fees with the native token,
+  // and 2 for the encoding that adds an EIP-7702 authorization list, recorded in
+  // [TransactionTrace.set_code_authorizations].
+  //
+  // The on chain type is a 'uint8'.
+  uint32 version = 1;
+
+  // FeeTokenID is the identifier, in Morph's L2 token registry, of the ERC-20 token used to pay
+  // for the gas of this transaction. A value of 0 means the native token is used to pay the fees,
+  // which is possible only since version 1.
+  //
+  // The on chain type is a 'uint16'.
+  uint32 fee_token_id = 2;
+
+  // FeeLimit is the maximum amount of 'fee_token_id' token the sender authorizes to be spent on
+  // the fees of this transaction, L2 gas plus the L1 data fee. A value of 0 means no explicit limit,
+  // the sender's whole token balance is available. It must be 0 when 'fee_token_id' is 0.
+  BigInt fee_limit = 3;
+
+  // Reference is an arbitrary 32 bytes value attached to the transaction and meant to be indexed
+  // by consumers.
+  //
+  // Available since version 1 only and optional, will be empty when unset.
+  bytes reference = 4;
+
+  // Memo is an arbitrary value of at most 64 bytes attached to the transaction.
+  //
+  // Available since version 1 only and optional, will be empty when unset.
+  bytes memo = 5;
+}
+
+// MorphL1MessageTrxInput represents the extra fields of a Morph L1 message transaction, a transaction
+// queued on the L1 chain and later included by the sequencer in an L2 block.
+message MorphL1MessageTrxInput {
+  // QueueIndex is the position of this message in Morph's L1 message queue. The chain requires
+  // L1 messages to be included in strictly increasing queue index order, refer to
+  // [BlockHeader.morph_next_l1_msg_index] to know at which index the next block resumes.
+  uint64 queue_index = 1;
 }
 
 // AccessTuple represents a list of storage keys for a given contract's address and is used
-// for AccessList construction.
+// for `access_list` construction.
 message AccessTuple {
   bytes address = 1;
   repeated bytes storage_keys = 2;
@@ -636,6 +957,53 @@ message TransactionReceipt {
   // This will is populated only if `TransactionTrace.Type == TRX_TYPE_BLOB` which is possible only
   // if Cancun fork is active on the chain.
   optional BigInt blob_gas_price = 6;
+
+  // MorphTrxOutput holds the Morph specific values that were resolved while executing the
+  // transaction, mainly the L1 data fee and the oracle values used to charge the fee token.
+  //
+  // Morph specific, unset on all other chains.
+  optional MorphTrxOutput morph_trx_output = 7;
+
+  // AccountAbstractionTrxOutput holds the values recorded on the receipt of an account abstraction
+  // transaction.
+  //
+  // This is populated only if `TransactionTrace.Type == TRX_TYPE_ACCOUNT_ABSTRACTION`.
+  optional AccountAbstractionTrxOutput account_abstraction_trx_output = 8;
+}
+
+// AccountAbstractionTrxOutput represents the extra fields recorded on the receipt of an account
+// abstraction transaction (`TRX_TYPE_ACCOUNT_ABSTRACTION`).
+message AccountAbstractionTrxOutput {
+  // CommittedPhases is the number of phases that committed. When it is lower than the number of
+  // phases in [AccountAbstractionTrxInput.call_phases], phase `committed_phases` (zero-based)
+  // reverted and the phases after it were skipped.
+  uint64 committed_phases = 1;
+}
+
+// MorphTrxOutput represents the Morph specific fields recorded on the receipt of a transaction.
+message MorphTrxOutput {
+  // L1Fee is the fee, in the native token, paid to cover the cost of posting this transaction's
+  // data to the L1 chain. It is populated for every Morph transaction except L1 messages, which
+  // are prepaid on L1. For a MorphTx paying with a fee token, it is included in the token debit.
+  BigInt l1_fee = 1;
+
+  // FeeRate is the oracle rate used to convert the gas cost expressed in the native token into
+  // units of the transaction's fee token.
+  //
+  // This will is populated only if `TransactionTrace.Type == TRX_TYPE_MORPH` and
+  // [MorphTrxInput.fee_token_id] is not 0.
+  BigInt fee_rate = 2;
+
+  // TokenScale is the scaling factor of the transaction's fee token. Together with 'fee_rate', a
+  // native amount converts to `ceil(native_amount * token_scale / fee_rate)` token units. The fee is
+  // debited upfront for the gas limit plus the L1 fee, and the unused part is refunded through a
+  // separate conversion, which rounds down with a carried rounding credit once the upgrade that
+  // activates MorphTx version 2 is live. The net amount charged is therefore not a single
+  // conversion of the gas used.
+  //
+  // This will is populated only if `TransactionTrace.Type == TRX_TYPE_MORPH` and
+  // [MorphTrxInput.fee_token_id] is not 0.
+  BigInt token_scale = 3;
 }
 
 message Log {
@@ -663,7 +1031,7 @@ message Log {
   // that emitted them has not been reverted by the chain and when in this
   // position, the `blockIndex` is always populated correctly.
   //
-  // In the case of `calls` case, for `call` where `stateReverted == true`,
+  // In the case of `calls` case, for `call` where `state_reverted == true`,
   // the `blockIndex` value will always be 0.
   uint32 blockIndex = 6;
 
@@ -702,8 +1070,26 @@ message Call {
   BigInt value = 7;
   uint64 gas_limit = 8;
   uint64 gas_consumed = 9;
+
+  // ReturnData is the raw return data of the call.
+  //
+  // If the return data of the calls that ended before it in the same transaction adds up to more than
+  // 25 MiB, this call's return data is left empty. When a block would otherwise exceed 1 GiB, this
+  // budget is halved until the block fits. `return_data_truncated` is set to true whenever
+  // return data was left out. The root call is never truncated.
   bytes return_data = 13;
 
+  // ReturnDataTruncated is true when the call returned data but `return_data` was left
+  // empty to stay within the transaction's return data budget, see `return_data`.
+  bool return_data_truncated = 36;
+
+  // Input is the raw input data of the call.
+  //
+  // If the input of the calls that started before it in the same transaction adds up to more than
+  // 50 MiB, this call's input is cut to its first 4 bytes (the method selector). When a block would
+  // otherwise exceed 1 GiB, this budget is halved until the block fits. `input_truncated` is
+  // set to true whenever input was cut. The root call is never truncated.
+  //
   // Known Issues
   // - Version 3:
   //    When call is `CREATE` or `CREATE2`, this field is not populated. A couple of suggestions:
@@ -712,6 +1098,10 @@ message Call {
   //
   //    Fixed in `Version 4`, see https://docs.substreams.dev/reference-material/chains-and-endpoints/ethereum-data-model for information about block versions.
   bytes input = 14;
+
+  // InputTruncated is true when `input` was cut to its first 4 bytes to stay within the
+  // transaction's input budget, see `input`. An input of 4 bytes or less is never flagged.
+  bool input_truncated = 35;
 
   // Indicates whether the call executed code.
   //
@@ -726,7 +1116,22 @@ message Call {
   bool executed_code = 15;
   bool suicide = 16;
 
-  /* hex representation of the hash -> preimage */
+  // KeccakPreimages maps the hash of each KECCAK256 computed in this call (hex, no 0x) to
+  // the bytes that were hashed (hex, no 0x). Only preimages that explain a storage slot
+  // written by the same transaction (or system call) are kept:
+  //
+  // - the hash is a storage change key, or a storage change key is the hash plus less
+  //   than 2^64 (struct fields and array elements live at `keccak(p) + i`);
+  // - or the hash, or the hash plus such an offset, appears in another kept preimage as
+  //   a 32-byte-aligned word or as its last 32 bytes (nested mappings, a mapping inside
+  //   a struct or array element, `string`/`bytes` keys), following at most 16 levels.
+  //
+  // Preimages longer than 256 bytes, and hashes that never lead to a written storage slot
+  // (hashes used only to read storage, signatures, CREATE2 addresses, Merkle proofs), are
+  // not included. An entry stays on the call that computed the hash, which may differ
+  // from the call that wrote the storage slot.
+  //
+  // Note: not populated by the Monad tracer, the Monad execution layer does not emit keccak preimage events
   map<string, string> keccak_preimages = 20;
 
   // Known Issues
@@ -746,7 +1151,7 @@ message Call {
   // - Version 3:
   //    Some gas changes are not correctly tracked:
   //      1. Gas refunded due to data returned to the chain (occurs at the end of a transaction, before buyback).
-  //      2. Initial gas allocation (0 -> GasLimit) at the start of a call.
+  //      2. Initial gas allocation (0 -> `gas_limit`) at the start of a call.
   //      3. Final gas deduction (LeftOver -> 0) at the end of a call (if applicable).
   //    Fixed in `Version 4`, see https://docs.substreams.dev/reference-material/chains-and-endpoints/ethereum-data-model for information about block versions.
   repeated GasChange gas_changes = 28;
@@ -816,17 +1221,19 @@ message Call {
   //    1. The block's global ordinal when the call finished executing, refer to
   //     [Block] documentation for further information about ordinals and total ordering.
   //    2. The root call of the GENESIS block is always `0`. To fix it, you can set it as follows:
-  //     `rx.Calls[0].EndOrdinal = max.Uint64`.
+  //     `trx.Calls[0].EndOrdinal = max.Uint64`.
   //
   //    Fixed in `Version 4`, see https://docs.substreams.dev/reference-material/chains-and-endpoints/ethereum-data-model for information about block versions.
   uint64 end_ordinal = 32;
 
   // Known Issues
   // - Version 4:
-  //    AccountCreations are NOT SUPPORTED anymore. DO NOT rely on them.
+  //    `account_creations` are NOT SUPPORTED anymore. DO NOT rely on them.
   repeated AccountCreation account_creations = 33 [deprecated = true];
 
   // The identifier 34 is taken by 'address_delegates_to' field above.
+  // The identifier 35 is taken by 'input_truncated' field above.
+  // The identifier 36 is taken by 'return_data_truncated' field above.
 
   reserved 50; // repeated ERC20BalanceChange erc20_balance_changes = 50 [deprecated = true];
   reserved 51; // repeated ERC20TransferEvent erc20_transfer_events = 51 [deprecated = true];
@@ -921,7 +1328,7 @@ message BalanceChange {
     REASON_GENESIS_BALANCE = 6;
 
     // REASON_GAS_BUY is spent to purchase gas for executing a transaction.
-    // The transaction sender's balance is decreased by gasLimit * gasPrice at transaction start.
+    // The transaction sender's balance is decreased by `gas_limit * gas_price` at transaction start.
     // Note: This balance change persists even for failed transactions (see Block documentation).
     // See: https://github.com/ethereum/go-ethereum/blob/v1.16.4/core/state_transition.go#L306
     REASON_GAS_BUY = 7;
@@ -983,6 +1390,13 @@ message BalanceChange {
 
     // This reason is used only on Optimism chain for balance reverts.
     REASON_REVERT = 19;
+
+    // This reason is used only on Monad chain. The Monad execution layer does not report the reason
+    // for a balance change, only the pre and post-execution state per account. Because of Monad's
+    // parallel execution model, there is always exactly one balance change per modified address per
+    // transaction, representing the state change. Consumers should not expect granular per-operation
+    // entries (i.e. GAS_BUY, TRANSFER, GAS_REFUND, REWARD_TRANSACTION_FEE) because of this.
+    REASON_MONAD_TX_POST_STATE = 20;
   }
 
   // The block's global ordinal when the balance change was recorded, refer to [Block]
@@ -1149,7 +1563,7 @@ message GasChange {
     // See: https://github.com/ethereum/go-ethereum/blob/v1.16.4/core/vm/operations_acl.go#L283
     REASON_STATE_COLD_ACCESS = 20;
 
-    // REASON_TX_INITIAL_BALANCE is the initial gas balance for the transaction equal to the gasLimit.
+    // REASON_TX_INITIAL_BALANCE is the initial gas balance for the transaction equal to the `gas_limit`.
     // There is only one such gas change per transaction, representing the initial gas allocation.
     // See: https://github.com/ethereum/go-ethereum/blob/v1.16.4/core/state_transition.go#L300
     REASON_TX_INITIAL_BALANCE = 21;
@@ -1165,7 +1579,7 @@ message GasChange {
     // See: https://github.com/ethereum/go-ethereum/blob/v1.16.4/core/state_transition.go#L661
     REASON_TX_LEFT_OVER_RETURNED = 23;
 
-    // REASON_CALL_INITIAL_BALANCE is the initial gas balance for a call equal to the gasLimit of the call.
+    // REASON_CALL_INITIAL_BALANCE is the initial gas balance for a call equal to the `gas_limit` of the call.
     // There is only one such gas change per call.
     // See: https://github.com/ethereum/go-ethereum/blob/v1.16.4/core/vm/evm.go#L662
     REASON_CALL_INITIAL_BALANCE = 24;
@@ -1256,4 +1670,14 @@ message Withdrawal {
 
   // Amount is the value of the withdrawal in gwei (1 gwei = 1e9 wei)
   uint64 amount = 4;
+}
+
+// BoolOptional and BoolRequired are test messages used to verify the wire-encoding
+// difference between optional bool (state: true / false / nil) and plain bool
+message BoolOptional {
+  optional bool state = 1;
+}
+
+message BoolRequired {
+  bool state = 1;
 }
