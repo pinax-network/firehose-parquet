@@ -300,19 +300,10 @@ fn cases(encoding: &EncodeBytes, fork_step: bool) -> Vec<Case> {
             hypercore_blocks(),
         ),
     ];
-    for extended in [false, true] {
-        cases.push(Case::new(
-            ChainKind::Evm,
-            format!("evm extended={extended}"),
-            EvmBlockMapper::new(extended, fork_step, enc(), true),
-            vec![evm_block_with_every_table().encode_to_vec()],
-        ));
-    }
     cases.push(Case::new(
         ChainKind::Evm,
-        "evm raw v2",
-        EvmBlockMapper::new(true, fork_step, enc(), true)
-            .with_opt_in_tables(evm::schema::OptInTables::V2),
+        "evm",
+        EvmBlockMapper::new(fork_step, enc()),
         vec![evm_block_with_every_table().encode_to_vec()],
     ));
     for with_votes in [false, true] {
@@ -427,8 +418,6 @@ fn expected_table_count() -> usize {
         + near::schema::TABLE_NAMES.len()
         + sec::schema::TABLE_NAMES.len()
         + hypercore::schema::TABLE_NAMES.len()
-        + evm::schema::BASE_TABLE_NAMES.len()
-        + evm::schema::EXTENDED_TABLE_NAMES.len()
         + evm::schema::V2_TABLE_NAMES.len()
         + 2 * solana::schema::BASE_TABLE_NAMES.len()
         + 2 * solana::schema::WITH_VOTES_TABLE_NAMES.len();
@@ -751,7 +740,7 @@ fn values_above_i64_max_are_refused_in_long_columns_and_kept_in_decimal_columns(
         let header = block.header.as_mut().unwrap();
         header.nonce = u64::MAX;
         header.gas_used = gas_used;
-        let mut mapper = EvmBlockMapper::new(false, false, EncodeBytes::Hex, true);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
         mapper
             .map_block(
                 &block.encode_to_vec(),
@@ -914,17 +903,14 @@ fn invalid_identity_timestamps_leave_every_chain_mapper_unchanged() {
 }
 
 #[test]
-fn protected_dictionary_digest_preserves_existing_v1_evm_schema_identity() {
-    // A real interrupted Writing transaction already recorded this identity.
-    // Normalizing Parquet's assigned IPC IDs must not change the original
-    // zero-ID mapper schema hash or make that transaction unrecoverable.
+fn protected_dictionary_digest_pins_evm_schema_identity() {
+    // An interrupted Writing transaction records this hash before upload.
+    // Dictionary IPC ID normalization must preserve the mapper's identity.
+    let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
+    let schema = mapper.flush().unwrap()["transactions"].schema();
     assert_eq!(
-        firehose_parquet::writer::protected::schema_sha256(&evm::schema::transactions_schema(
-            false,
-            &EncodeBytes::Hex
-        ))
-        .unwrap(),
-        "44b18c11097fad9f240941e6c670cb01f04386d7a990a91ca644b935b01c2563"
+        firehose_parquet::writer::protected::schema_sha256(&schema).unwrap(),
+        "7ac50f7897dfffd62d45aca240207512ca6fc0dc4da9e982dae372b40def0aa3"
     );
 }
 

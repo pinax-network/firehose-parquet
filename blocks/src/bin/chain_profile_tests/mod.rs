@@ -1,13 +1,14 @@
 //! Equivalence of the `ChainKind`-based ingestion helpers with the
 //! `block_type` string helpers they replaced (#526).
 //!
-//! `legacy` holds verbatim copies of the origin/main `9372f99` functions from
+//! `legacy` is based on the origin/main `9372f99` functions from
 //! `blocks/src/bin/main.rs`; `legacy_inline` reproduces the inline setup and
 //! auto-detection decisions from `ingestion/{setup,runtime}.rs`. They are
 //! oracles only: every test compares the current helpers with them over
 //! requested types, endpoint metadata, cursor metadata and flag combinations.
 //! Tron, removed with Tron support (#747), is taken out of both, as each
-//! "Tron removed" comment marks.
+//! "Tron removed" comment marks. Raw EVM v2 is checked separately for
+//! its mandatory failed executions and four additional endpoint aliases.
 
 use crate::*;
 use firehose_parquet::networks::KNOWN_NETWORK_NAMES;
@@ -284,23 +285,10 @@ mod legacy {
             .find_map(|alias| infer_partitions_block_type(alias, endpoint_info))
     }
 
-    /// Resolve whether failed/reverted transactions are written (#494).
-    ///
-    /// - `--exclude-failed-transactions` always drops them.
-    /// - EVM writes them by default, with only their persistent state changes.
-    ///   `--include-failed-transactions` is a deprecated no-op there. A resumed EVM
-    ///   cursor that was written with failed transactions excluded (the default
-    ///   before #494) keeps excluding them, so one output does not mix both modes;
-    ///   `--cursor-override` opts out of that.
-    /// - Other chains exclude them unless `--include-failed-transactions` is set.
-    ///
-    /// Returns the effective value and the warnings to log.
+    /// The original failure policy is only checked on non-EVM chains.
     pub(crate) fn resolve_include_failed_transactions(
-        block_type: Option<&str>,
         include_flag: bool,
         exclude_flag: bool,
-        cursor_state: Option<&CursorState>,
-        cursor_override: bool,
     ) -> (bool, Vec<String>) {
         let mut warnings = Vec::new();
         if exclude_flag {
@@ -312,25 +300,7 @@ mod legacy {
             }
             return (false, warnings);
         }
-        if block_type != Some("evm") {
-            return (include_flag, warnings);
-        }
-        if include_flag {
-            warnings.push(
-                "--include-failed-transactions is deprecated and has no effect on EVM: failed transactions are included by default; use --exclude-failed-transactions to drop them"
-                    .to_string(),
-            );
-        }
-        if let Some(cursor_state) = cursor_state.filter(|_| !cursor_override) {
-            if !cursor_state.include_failed_transactions {
-                // The only departure from the verbatim copy: the validation
-                // follow-up replaced this message's stale --cursor-override
-                // advice. The decision logic under comparison is unchanged.
-                warnings.push(crate::EVM_FAILED_TRANSACTIONS_EXCLUDED_WARNING.to_string());
-                return (false, warnings);
-            }
-        }
-        (true, warnings)
+        (include_flag, warnings)
     }
 
     pub(crate) fn infer_partitions_block_type(
@@ -538,7 +508,6 @@ mod legacy_inline {
         without_extended: bool,
         include_failed: bool,
         exclude_failed: bool,
-        cursor_override: bool,
         dry_run: bool,
     ) -> SetupDecisions {
         let mut extended = !without_extended;
@@ -561,18 +530,23 @@ mod legacy_inline {
         let initial_block_type = if block_type != "auto" {
             Some(block_type)
         } else {
-            legacy::inferred_block_type_from_endpoint_info(endpoint_info)
+            legacy::inferred_block_type_from_endpoint_info(endpoint_info).or_else(|| {
+                // The four bare endpoint labels used by raw EVM workers can lack a family alias.
+                crate::endpoint_chain_names(endpoint_info)
+                    .any(|name| {
+                        matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "eth" | "base" | "bsc" | "unichain"
+                        )
+                    })
+                    .then_some("evm")
+            })
         };
         let failed_transactions_block_type = initial_block_type.map(str::to_string).or_else(|| {
             legacy::cursor_metadata_block_type(existing_cursor_state).map(str::to_string)
         });
-        let include_failed_transactions = legacy::resolve_include_failed_transactions(
-            failed_transactions_block_type.as_deref(),
-            include_failed,
-            exclude_failed,
-            existing_cursor_state,
-            cursor_override,
-        );
+        let include_failed_transactions =
+            legacy::resolve_include_failed_transactions(include_failed, exclude_failed);
         let initial_bytes_encoding =
             legacy::resolve_auto_encode_bytes(initial_block_type, endpoint_info);
         SetupDecisions {
@@ -775,7 +749,6 @@ fn pre_stream_setup_decisions_match_legacy_string_resolution() {
                         without_extended,
                         include_failed,
                         exclude_failed,
-                        cursor_override,
                         dry_run,
                     );
                     assert_eq!(
@@ -826,17 +799,32 @@ fn pre_stream_setup_decisions_match_legacy_string_resolution() {
                         expected.initial_block_type,
                         "{context}"
                     );
-                    assert_eq!(
-                        resolve_include_failed_transactions(
-                            failed_transactions,
-                            include_failed,
-                            exclude_failed,
-                            cursor_state,
-                            cursor_override,
-                        ),
-                        expected.include_failed_transactions,
-                        "{context}"
+                    let result = resolve_include_failed_transactions(
+                        failed_transactions,
+                        include_failed,
+                        exclude_failed,
+                        cursor_state,
+                        cursor_override,
                     );
+                    if failed_transactions == Some(ChainKind::Evm) {
+                        // EVM v2 rejects settings that used to produce a partial lake.
+                        if exclude_failed
+                            || (!cursor_override
+                                && cursor_state.is_some_and(|s| !s.include_failed_transactions))
+                        {
+                            assert!(result.is_err(), "{context}");
+                        } else {
+                            let (include, warnings) = result.unwrap();
+                            assert!(include, "{context}");
+                            assert_eq!(warnings.len(), usize::from(include_failed), "{context}");
+                        }
+                    } else {
+                        assert_eq!(
+                            result.unwrap(),
+                            expected.include_failed_transactions,
+                            "{context}"
+                        );
+                    }
                     assert_eq!(
                         resolve_auto_encode_bytes(initial, endpoint_info),
                         expected.initial_bytes_encoding,

@@ -164,6 +164,10 @@ pub const CARRIED_METADATA_PREFIX: &str = "firehose-parquet.";
 /// once.
 pub const MAX_CONCURRENT_DATES: u64 = 64;
 
+/// Writer family in Delta table metadata. A table name can be shared by
+/// families with different source positions.
+const BLOCK_TYPE_PROPERTY: &str = "fireparq.blockType";
+
 /// Table property (`metaData.configuration`): `false` turns OPTIMIZE off for
 /// the table, whatever `OPTIMIZE` and `OPTIMIZE_DATES` say. It is for a table
 /// whose data files only its own writer may add or remove: a derived table of
@@ -1079,8 +1083,16 @@ async fn maintain(
     report.set("version_before", json!(table.version()));
     // A table that turns OPTIMIZE off is never planned, whatever the settings
     // say, and its line says why nothing was compacted.
-    let optimize = match table.snapshot() {
-        Ok(snapshot) => table_optimize(snapshot.metadata().configuration()),
+    let (optimize, known_order) = match table.snapshot() {
+        Ok(snapshot) => {
+            let configuration = snapshot.metadata().configuration();
+            let family = configuration.get(BLOCK_TYPE_PROPERTY).map(String::as_str);
+            let schema = snapshot.schema();
+            let key = row_order::row_order_for_schema(name, family, |column| {
+                schema.field(column).is_some()
+            });
+            (table_optimize(configuration), key.is_some())
+        }
         Err(error) => {
             report.failed("open", &error);
             return Outcome::Maintained(report.finish(started));
@@ -1151,7 +1163,6 @@ async fn maintain(
     // a date that keeps failing (reported every run) holds back no other
     // ([`dates`]). A table with no known row order keeps its files out of
     // order: nothing to fail for, and nothing to repair them with.
-    let known_order = row_order::row_order_key(name).is_some();
     let mut planner = dates::Planner::new(plans, known_order, settings.repair_dates);
     if settings.dry_run {
         while let Some(plan) = planner.next() {

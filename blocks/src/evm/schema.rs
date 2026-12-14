@@ -1,18 +1,17 @@
+//! The mapper combines these payload schemas with positional and execution
+//! columns at flush. Flush an empty mapper to inspect complete table schemas.
+
 use arrow::datatypes::{DataType, Field, Schema};
 use firehose_parquet::encode::{bytes_data_type, BytesListColumn, EncodeBytes};
-use firehose_parquet::ingest::{
-    EvmOptInGroup, EVM_ACCOUNT_CREATION_TABLES, EVM_GAS_CHANGE_TABLES, EVM_KECCAK_PREIMAGE_TABLES,
-    EVM_RAW_V2_ADDITIONS, EVM_SYSTEM_NONCE_CHANGE_TABLES,
-};
 use firehose_parquet::traits::{
     canonical_fields_with_encoding, enum_data_type, push_fork_step_field,
 };
 
 // ==========================================================================
-// Standard tables (BASE detail level)
+// Block and transaction payload columns
 // ==========================================================================
 
-pub fn blocks_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn blocks_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -45,7 +44,7 @@ pub fn blocks_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema 
     Schema::new(fields)
 }
 
-pub fn transactions_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn transactions_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -82,7 +81,7 @@ pub fn transactions_schema(include_fork_step: bool, encoding: &EncodeBytes) -> S
     Schema::new(fields)
 }
 
-pub fn logs_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn logs_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -105,7 +104,7 @@ pub fn logs_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     Schema::new(fields)
 }
 
-pub fn withdrawals_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn withdrawals_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -119,7 +118,7 @@ pub fn withdrawals_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Sc
     Schema::new(fields)
 }
 
-pub fn access_lists_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn access_lists_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -134,7 +133,10 @@ pub fn access_lists_schema(include_fork_step: bool, encoding: &EncodeBytes) -> S
     Schema::new(fields)
 }
 
-pub fn set_code_authorizations_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn set_code_authorizations_schema(
+    include_fork_step: bool,
+    encoding: &EncodeBytes,
+) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -156,10 +158,10 @@ pub fn set_code_authorizations_schema(include_fork_step: bool, encoding: &Encode
 }
 
 // ==========================================================================
-// Extended tables (EXTENDED detail level only)
+// Execution payload columns
 // ==========================================================================
 
-pub fn calls_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn calls_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -191,7 +193,7 @@ pub fn calls_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     Schema::new(fields)
 }
 
-pub fn balance_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn balance_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -205,13 +207,13 @@ pub fn balance_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -
         Field::new("new_value", DataType::Utf8, false),
         Field::new("reason", enum_data_type(), false),
         Field::new("state_reverted", DataType::Boolean, false),
-        Field::new("persisted", DataType::Boolean, false),
+        Field::new("persisted", DataType::Boolean, true),
     ]);
     push_fork_step_field(&mut fields, include_fork_step);
     Schema::new(fields)
 }
 
-pub fn code_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn code_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -226,13 +228,13 @@ pub fn code_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> S
         Field::new("old_code", bd.clone(), false),
         Field::new("new_code", bd, false),
         Field::new("state_reverted", DataType::Boolean, false),
-        Field::new("persisted", DataType::Boolean, false),
+        Field::new("persisted", DataType::Boolean, true),
     ]);
     push_fork_step_field(&mut fields, include_fork_step);
     Schema::new(fields)
 }
 
-pub fn storage_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn storage_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -246,13 +248,13 @@ pub fn storage_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -
         Field::new("old_value", bd.clone(), false),
         Field::new("new_value", bd, false),
         Field::new("state_reverted", DataType::Boolean, false),
-        Field::new("persisted", DataType::Boolean, false),
+        Field::new("persisted", DataType::Boolean, true),
     ]);
     push_fork_step_field(&mut fields, include_fork_step);
     Schema::new(fields)
 }
 
-pub fn nonce_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn nonce_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -265,13 +267,13 @@ pub fn nonce_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> 
         Field::new("old_value", DataType::UInt64, false),
         Field::new("new_value", DataType::UInt64, false),
         Field::new("state_reverted", DataType::Boolean, false),
-        Field::new("persisted", DataType::Boolean, false),
+        Field::new("persisted", DataType::Boolean, true),
     ]);
     push_fork_step_field(&mut fields, include_fork_step);
     Schema::new(fields)
 }
 
-pub fn gas_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn gas_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -289,7 +291,7 @@ pub fn gas_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Sc
     Schema::new(fields)
 }
 
-pub fn account_creations_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn account_creations_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -300,7 +302,7 @@ pub fn account_creations_schema(include_fork_step: bool, encoding: &EncodeBytes)
         Field::new("ordinal", DataType::UInt64, false),
         Field::new("account", bd, false),
         Field::new("state_reverted", DataType::Boolean, false),
-        Field::new("persisted", DataType::Boolean, false),
+        Field::new("persisted", DataType::Boolean, true),
     ]);
     push_fork_step_field(&mut fields, include_fork_step);
     Schema::new(fields)
@@ -310,7 +312,7 @@ pub fn account_creations_schema(include_fork_step: bool, encoding: &EncodeBytes)
 // System tables (block-level events without tx_hash)
 // ==========================================================================
 
-pub fn system_calls_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn system_calls_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -340,7 +342,10 @@ pub fn system_calls_schema(include_fork_step: bool, encoding: &EncodeBytes) -> S
     Schema::new(fields)
 }
 
-pub fn system_balance_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn system_balance_changes_schema(
+    include_fork_step: bool,
+    encoding: &EncodeBytes,
+) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -356,7 +361,10 @@ pub fn system_balance_changes_schema(include_fork_step: bool, encoding: &EncodeB
     Schema::new(fields)
 }
 
-pub fn system_code_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn system_code_changes_schema(
+    include_fork_step: bool,
+    encoding: &EncodeBytes,
+) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -373,7 +381,10 @@ pub fn system_code_changes_schema(include_fork_step: bool, encoding: &EncodeByte
     Schema::new(fields)
 }
 
-pub fn system_storage_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn system_storage_changes_schema(
+    include_fork_step: bool,
+    encoding: &EncodeBytes,
+) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -389,7 +400,10 @@ pub fn system_storage_changes_schema(include_fork_step: bool, encoding: &EncodeB
     Schema::new(fields)
 }
 
-pub fn system_nonce_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn system_nonce_changes_schema(
+    include_fork_step: bool,
+    encoding: &EncodeBytes,
+) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -404,7 +418,7 @@ pub fn system_nonce_changes_schema(include_fork_step: bool, encoding: &EncodeByt
     Schema::new(fields)
 }
 
-pub fn system_gas_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn system_gas_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
         Field::new("block_number", DataType::UInt64, false),
@@ -418,7 +432,10 @@ pub fn system_gas_changes_schema(include_fork_step: bool, encoding: &EncodeBytes
     Schema::new(fields)
 }
 
-pub fn system_account_creations_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn system_account_creations_schema(
+    include_fork_step: bool,
+    encoding: &EncodeBytes,
+) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend(vec![
@@ -431,7 +448,7 @@ pub fn system_account_creations_schema(include_fork_step: bool, encoding: &Encod
     Schema::new(fields)
 }
 
-pub fn keccak_preimages_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn keccak_preimages_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend([
@@ -446,7 +463,10 @@ pub fn keccak_preimages_schema(include_fork_step: bool, encoding: &EncodeBytes) 
     Schema::new(fields)
 }
 
-pub fn system_keccak_preimages_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+pub(super) fn system_keccak_preimages_schema(
+    include_fork_step: bool,
+    encoding: &EncodeBytes,
+) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
     fields.extend([
@@ -461,84 +481,8 @@ pub fn system_keccak_preimages_schema(include_fork_step: bool, encoding: &Encode
     Schema::new(fields)
 }
 
-/// Standard table names (available at BASE detail level).
-pub const BASE_TABLE_NAMES: [&str; 6] = [
-    "blocks",
-    "transactions",
-    "logs",
-    "withdrawals",
-    "access_lists",
-    "set_code_authorizations",
-];
-
-/// Which opt-in groups of extended tables a mapper declares
-/// ([`firehose_parquet::ingest::EVM_OPT_IN_TABLES`]): `--with-gas-changes`,
-/// `--with-account-creations`, `--with-system-nonce-changes` and
-/// `--with-keccak-preimages`. The default selects none.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct OptInTables {
-    /// `gas_changes` and `system_gas_changes`.
-    pub gas_changes: bool,
-    /// `account_creations` and `system_account_creations`.
-    pub account_creations: bool,
-    /// `system_nonce_changes`.
-    pub system_nonce_changes: bool,
-    /// `keccak_preimages` and `system_keccak_preimages`.
-    pub keccak_preimages: bool,
-    /// Use the complete v2 schemas and retain every frame's execution evidence.
-    /// Selected as a single inventory with [`Self::V2`].
-    pub raw_v2: bool,
-}
-
-impl OptInTables {
-    /// The inventory of extended output by v1.6.0 or earlier.
-    pub const LEGACY: Self = Self {
-        gas_changes: true,
-        account_creations: true,
-        system_nonce_changes: true,
-        keccak_preimages: false,
-        raw_v2: false,
-    };
-
-    /// Every group, for the complete [`EXTENDED_TABLE_NAMES`] inventory.
-    pub const ALL: Self = Self {
-        keccak_preimages: true,
-        ..Self::LEGACY
-    };
-
-    /// Raw v2 is a dataset version, independent of the v1 table group flags.
-    pub const V2: Self = Self {
-        raw_v2: true,
-        ..Self::ALL
-    };
-
-    /// Each group with whether it is selected, in the order of
-    /// [`firehose_parquet::ingest::EVM_OPT_IN_TABLES`].
-    pub fn groups(self) -> [(EvmOptInGroup, bool); 4] {
-        [
-            (EVM_GAS_CHANGE_TABLES, self.gas_changes),
-            (EVM_ACCOUNT_CREATION_TABLES, self.account_creations),
-            (EVM_SYSTEM_NONCE_CHANGE_TABLES, self.system_nonce_changes),
-            (EVM_KECCAK_PREIMAGE_TABLES, self.keccak_preimages),
-        ]
-    }
-
-    /// Whether an extended mapper declares `table` for this dataset version.
-    pub fn declares(self, table: &str) -> bool {
-        if self.raw_v2 {
-            return V2_TABLE_NAMES.contains(&table);
-        }
-        EXTENDED_TABLE_NAMES.contains(&table)
-            && self
-                .groups()
-                .iter()
-                .all(|(group, selected)| *selected || !group.tables.contains(&table))
-    }
-}
-
-/// Extended table names (available at EXTENDED detail level), every
-/// [`OptInTables`] group included.
-pub const EXTENDED_TABLE_NAMES: [&str; 22] = [
+/// The complete raw EVM inventory. All 25 tables require Extended input.
+pub const V2_TABLE_NAMES: [&str; 25] = [
     "blocks",
     "transactions",
     "logs",
@@ -561,19 +505,7 @@ pub const EXTENDED_TABLE_NAMES: [&str; 22] = [
     "system_gas_changes",
     "system_account_creations",
     "system_keccak_preimages",
+    "uncles",
+    "call_logs",
+    "system_call_logs",
 ];
-
-/// The v2 mapper keeps the v1 table order and adds three execution tables.
-pub const V2_TABLE_NAMES: [&str; EXTENDED_TABLE_NAMES.len() + EVM_RAW_V2_ADDITIONS.len()] = {
-    let mut tables = [""; EXTENDED_TABLE_NAMES.len() + EVM_RAW_V2_ADDITIONS.len()];
-    let mut i = 0;
-    while i < EXTENDED_TABLE_NAMES.len() {
-        tables[i] = EXTENDED_TABLE_NAMES[i];
-        i += 1;
-    }
-    while i < tables.len() {
-        tables[i] = EVM_RAW_V2_ADDITIONS[i - EXTENDED_TABLE_NAMES.len()];
-        i += 1;
-    }
-    tables
-};

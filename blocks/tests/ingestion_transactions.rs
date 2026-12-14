@@ -639,101 +639,8 @@ async fn protected_origin_mode_and_override_changes_are_refused_before_blocks() 
     server.assert_drained();
 }
 
-/// The three legacy flags still declare exactly the extended inventory of
-/// v1.6.0 and earlier. Neither that inventory nor the default can acquire
-/// the preimage tables on resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn opt_in_tables_resume_only_with_the_settings_the_dataset_was_created_with() {
-    const FLAGS: [&str; 3] = [
-        "--with-gas-changes",
-        "--with-account-creations",
-        "--with-system-nonce-changes",
-    ];
-    const OPT_IN: [&str; 5] = [
-        "gas_changes",
-        "system_gas_changes",
-        "account_creations",
-        "system_account_creations",
-        "system_nonce_changes",
-    ];
-    for created_with in [true, false] {
-        let server = MockFirehose::start(
-            (100..103).map(|n| response(n, 3)).collect(),
-            vec![
-                Plan::complete("", 100, 101),
-                Plan::complete("fixture-101", 100, 102),
-            ],
-        )
-        .await;
-        let dir = tempfile::tempdir().unwrap();
-        let root = root(dir.path());
-        let build = |stop: u64, flags: &[&str]| {
-            let mut build = command(&server, dir.path(), 100, stop);
-            build.args(flags);
-            build
-        };
-        let created_flags: &[&str] = if created_with { &FLAGS } else { &[] };
-        success(build(102, created_flags)).await;
-        let declared: Vec<String> = authority(&root)["descriptor"]["tables"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect();
-        assert_eq!(declared.len(), if created_with { 20 } else { 15 });
-        for table in OPT_IN {
-            assert_eq!(declared.iter().any(|t| t == table), created_with, "{table}");
-            assert_eq!(root.join(table).exists(), created_with, "{table}");
-        }
-        let before = (authority(&root), parts(&root));
-
-        // A v1.6.0 writer's settings at a dataset with every table, and every
-        // flag at one without them.
-        let (flags, expected): (&[&str], _) = if created_with {
-            (
-                &FLAGS[..1],
-                "which build writes only with --with-account-creations \
-                 (WITH_ACCOUNT_CREATIONS=true) and --with-system-nonce-changes \
-                 (WITH_SYSTEM_NONCE_CHANGES=true); set them on every run of this dataset",
-            )
-        } else {
-            (
-                &FLAGS,
-                "run it without --with-gas-changes (WITH_GAS_CHANGES), \
-                 --with-account-creations (WITH_ACCOUNT_CREATIONS) and \
-                 --with-system-nonce-changes (WITH_SYSTEM_NONCE_CHANGES)",
-            )
-        };
-        let refused = run(build(103, flags)).await;
-        assert!(!refused.status.success(), "{}", logs(&refused));
-        assert!(logs(&refused).contains(expected), "{}", logs(&refused));
-        assert_eq!(server.calls(), 1);
-        assert_eq!((authority(&root), parts(&root)), before);
-
-        let mut add_preimages = build(103, created_flags);
-        add_preimages.arg("--with-keccak-preimages");
-        let refused = run(add_preimages).await;
-        assert!(!refused.status.success(), "{}", logs(&refused));
-        assert!(
-            logs(&refused)
-                .contains("run it without --with-keccak-preimages (WITH_KECCAK_PREIMAGES)"),
-            "{}",
-            logs(&refused)
-        );
-        assert_eq!(server.calls(), 1);
-        assert_eq!((authority(&root), parts(&root)), before);
-        for table in ["keccak_preimages", "system_keccak_preimages"] {
-            assert!(!root.join(table).exists(), "{table}");
-        }
-
-        success(build(103, created_flags)).await;
-        assert_eq!(block_numbers(&root), [100, 101, 102]);
-        server.assert_drained();
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn keccak_preimages_require_the_same_opt_in_on_resume() {
+async fn all_25_tables_are_bound_by_default_and_keccak_rows_resume() {
     let event = |number| {
         let mut response = response(number, 3);
         let mut call = eth::Call::default();
@@ -764,31 +671,124 @@ async fn keccak_preimages_require_the_same_opt_in_on_resume() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let root = root(dir.path());
-    let mut build = command(&server, dir.path(), 100, 102);
-    build.arg("--with-keccak-preimages");
-    success(build).await;
+    success(command(&server, dir.path(), 100, 102)).await;
     let before = (authority(&root), parts(&root));
-    assert_eq!(
-        before.0["descriptor"]["tables"].as_object().unwrap().len(),
-        17
-    );
-    let refused = run(command(&server, dir.path(), 100, 103)).await;
-    assert!(!refused.status.success(), "{}", logs(&refused));
-    assert!(
-        logs(&refused)
-            .contains("writes only with --with-keccak-preimages (WITH_KECCAK_PREIMAGES=true)"),
-        "{}",
-        logs(&refused)
-    );
-    assert_eq!(server.calls(), 1);
-    assert_eq!((authority(&root), parts(&root)), before);
-
+    let tables = before.0["descriptor"]["tables"].as_object().unwrap();
+    assert_eq!(tables.len(), 25);
+    for table in blocks::evm::schema::V2_TABLE_NAMES {
+        assert!(tables.contains_key(table), "{table}");
+    }
+    for flag in ["--without-extended", "--exclude-failed-transactions"] {
+        let mut partial = command(&server, dir.path(), 100, 103);
+        partial.arg(flag);
+        let refused = run(partial).await;
+        assert!(!refused.status.success(), "{}", logs(&refused));
+        assert!(logs(&refused).contains(flag), "{}", logs(&refused));
+        assert_eq!(server.calls(), 1);
+        assert_eq!((authority(&root), parts(&root)), before);
+    }
     let mut resume = command(&server, dir.path(), 100, 103);
-    resume.env("WITH_KECCAK_PREIMAGES", "true");
+    // Stale settings on an upgraded worker cannot select a different schema.
+    for key in [
+        "EVM_RAW_V2",
+        "WITH_KECCAK_PREIMAGES",
+        "WITH_ACCOUNT_CREATIONS",
+        "WITH_SYSTEM_NONCE_CHANGES",
+        "WITH_GAS_CHANGES",
+    ] {
+        resume.env(key, "false");
+    }
     success(resume).await;
     assert_eq!(block_numbers(&root), [100, 101, 102]);
     for table in ["keccak_preimages", "system_keccak_preimages"] {
         assert_eq!(table_block_numbers(&root, table), [100, 102], "{table}");
+    }
+    server.assert_drained();
+}
+
+/// Seed the protected inventory of a 1.x root without retaining a second
+/// mapper. Even if the common tables had identical digests, the inventory
+/// alone must stop an upgrade before requesting any blocks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn raw_v2_refuses_legacy_authority_before_streaming() {
+    use blocks::chain::ChainKind;
+    use firehose_parquet::{
+        config::Config,
+        dataset_lock::{DatasetOwnership, MutationScope},
+        encode::EncodeBytes,
+        ingest::{
+            declare_data_schemas, declare_inventory, BlockFamily, IngestionSession, MapperSemantics,
+        },
+        traits::BlockMapper,
+    };
+    let server = MockFirehose::start(vec![response(100, 3)], vec![]).await;
+    for with_optional in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path());
+        let config = Config {
+            output: root.clone(),
+            start_block: Some(100),
+            final_blocks_only: true,
+            ..Default::default()
+        };
+        let mut mapper = blocks::evm::mapper::EvmBlockMapper::new(false, EncodeBytes::Hex);
+        let mut legacy = mapper.flush().unwrap();
+        for name in ["uncles", "call_logs", "system_call_logs"] {
+            legacy.remove(name);
+        }
+        if !with_optional {
+            for name in [
+                "gas_changes",
+                "system_gas_changes",
+                "account_creations",
+                "system_account_creations",
+                "system_nonce_changes",
+                "keccak_preimages",
+                "system_keccak_preimages",
+            ] {
+                legacy.remove(name);
+            }
+        }
+        let names: Vec<_> = legacy.keys().map(String::as_str).collect();
+        assert_eq!(names.len(), if with_optional { 22 } else { 15 });
+        let delta_types = ChainKind::Evm.profile().delta_types();
+        let semantics = MapperSemantics {
+            chain: CHAIN.into(),
+            family: BlockFamily::Evm,
+            bytes_encoding: "hex".into(),
+            extended: true,
+            with_votes: false,
+            include_failed_transactions: true,
+            tables: declare_inventory(&legacy, &names, &delta_types).unwrap(),
+            data_schemas: declare_data_schemas(&legacy, &names, &delta_types).unwrap(),
+            delta_types,
+        };
+        let owner = DatasetOwnership::acquire(
+            "test",
+            vec![MutationScope::directory(root.to_string_lossy())],
+            None,
+        )
+        .await
+        .unwrap();
+        drop(
+            IngestionSession::open(&config, semantics, &owner, None, None)
+                .await
+                .unwrap(),
+        );
+        owner.release().await.unwrap();
+        let before = authority(&root);
+        let mut build = command(&server, dir.path(), 100, 101);
+        build.args(["--cursor", "none"]);
+        let refused = run(build).await;
+        assert!(!refused.status.success(), "{}", logs(&refused));
+        assert!(
+            logs(&refused).contains("fireparq 1.x"),
+            "{}",
+            logs(&refused)
+        );
+        assert_eq!(server.calls(), 0);
+        assert_eq!(authority(&root), before);
+        assert!(parts(&root).is_empty());
     }
     server.assert_drained();
 }
@@ -806,76 +806,16 @@ async fn raw_v2_rejects_a_wrong_protobuf_type_before_flushing() {
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let mut build = command(&server, dir.path(), 100, 102);
-    build.arg("--evm-raw-v2");
+    let build = command(&server, dir.path(), 100, 102);
     let refused = run(build).await;
     assert!(!refused.status.success(), "{}", logs(&refused));
     assert!(
-        logs(&refused).contains("--evm-raw-v2 requires sf.ethereum.type.v2.Block"),
+        logs(&refused).contains("raw EVM v2 requires sf.ethereum.type.v2.Block"),
         "{}",
         logs(&refused)
     );
     assert!(parts(&root(dir.path())).is_empty());
     server.assert_drained();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn raw_evm_versions_cannot_resume_each_other() {
-    for v2 in [true, false] {
-        let server = MockFirehose::start(
-            vec![response(100, 3), response(101, 3), response(102, 3)],
-            vec![
-                Plan::complete("", 100, 101),
-                Plan::complete("fixture-101", 100, 102),
-            ],
-        )
-        .await;
-        let dir = tempfile::tempdir().unwrap();
-        let root = root(dir.path());
-        // Even v1 with every optional table is incompatible with v2.
-        let build = |stop, version: bool| {
-            let mut child = command(&server, dir.path(), 100, stop);
-            if version {
-                child.arg("--evm-raw-v2");
-            } else {
-                child.args([
-                    "--with-gas-changes",
-                    "--with-account-creations",
-                    "--with-system-nonce-changes",
-                    "--with-keccak-preimages",
-                ]);
-            }
-            child
-        };
-        success(build(102, v2)).await;
-        let before = (authority(&root), parts(&root));
-        let tables = before.0["descriptor"]["tables"].as_object().unwrap();
-        assert_eq!(tables.len(), if v2 { 25 } else { 22 });
-        for table in ["uncles", "call_logs", "system_call_logs"] {
-            assert_eq!(tables.contains_key(table), v2);
-        }
-
-        let refused = run(build(103, !v2)).await;
-        assert!(!refused.status.success(), "{}", logs(&refused));
-        assert!(
-            logs(&refused).contains("--evm-raw-v2"),
-            "{}",
-            logs(&refused)
-        );
-        assert_eq!(server.calls(), 1);
-        assert_eq!((authority(&root), parts(&root)), before);
-
-        let mut resume = build(103, false);
-        if v2 {
-            resume
-                .env("EVM_RAW_V2", "true")
-                .env("WITHOUT_EXTENDED", "false")
-                .env("EXCLUDE_FAILED_TRANSACTIONS", "false");
-        }
-        success(resume).await;
-        assert_eq!(block_numbers(&root), [100, 101, 102]);
-        server.assert_drained();
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1823,7 +1763,7 @@ async fn summed_memory_flushes_cli_when_each_table_is_below_the_limit() {
     let events: Vec<_> = (100..103)
         .map(|height| response_with_sizing_payload(height, true))
         .collect();
-    let mut mapper = blocks::evm::mapper::EvmBlockMapper::new(false, false, EncodeBytes::Hex, true);
+    let mut mapper = blocks::evm::mapper::EvmBlockMapper::new(false, EncodeBytes::Hex);
     mapper
         .map_block(
             &events[0].block.as_ref().unwrap().value,

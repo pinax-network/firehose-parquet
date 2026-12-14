@@ -9,10 +9,7 @@
 //! Delta types of both sides (`schema_docs`); this pins what a read actually
 //! sees: a retained mainnet block is mapped and encoded as a build does, and
 //! the file is opened with delta-rs's Parquet, as derive opens it.
-use blocks::{
-    chain::ChainKind,
-    evm::{mapper::EvmBlockMapper, schema::OptInTables},
-};
+use blocks::{chain::ChainKind, evm::mapper::EvmBlockMapper};
 use firehose_parquet::{
     config::{BlockMetadata, Compression},
     encode::EncodeBytes,
@@ -25,16 +22,7 @@ use prost::bytes::Bytes;
 use serde_json::Value;
 
 #[test]
-fn a_part_of_build_holds_the_columns_derive_reads_in_the_types_it_requires() {
-    check_columns(OptInTables::ALL);
-}
-
-#[test]
 fn raw_v2_keeps_the_receipt_and_call_columns_used_by_core_and_protocols() {
-    check_columns(OptInTables::V2);
-}
-
-fn check_columns(inventory: OptInTables) {
     let block: &'static [u8] = include_bytes!("fixtures/evm-mainnet/block.pb");
     let metadata: Value =
         serde_json::from_str(include_str!("fixtures/evm-mainnet/metadata.json")).unwrap();
@@ -50,8 +38,7 @@ fn check_columns(inventory: OptInTables) {
         fork_step: None,
     };
     // An extended, final-only EVM lake: what derive requires of its source.
-    let mut mapper =
-        EvmBlockMapper::new(true, false, EncodeBytes::Hex, true).with_opt_in_tables(inventory);
+    let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
     mapper
         .map_block_bytes(
             Bytes::from_static(block),

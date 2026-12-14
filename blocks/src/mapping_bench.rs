@@ -82,7 +82,7 @@ fn bench_map_block() {
         );
     }
     for encoding in [EncodeBytes::Hex, EncodeBytes::Binary] {
-        let mut mapper = EvmBlockMapper::new(true, false, encoding.clone(), true);
+        let mut mapper = EvmBlockMapper::new(false, encoding.clone());
         bench(
             &format!("evm 200 txs x 10 logs {encoding:?}"),
             &mut mapper,

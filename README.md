@@ -19,7 +19,7 @@ into [daily balance history](#evm-core-tables) for account lookups.
 
 | `--block-type` | Example `--network` → endpoint | Tables, columns and types | Notes |
 |---|---|---|---|
-| `evm` | `mainnet` → `eth.firehose.pinax.network:443` | [EVM v1](docs/schemas/evm.md) · [Raw v2](docs/schemas/evm-v2.md) | [EVM v1 options](docs/chains/evm.md#opt-in-tables) or [raw v2](docs/chains/evm-v2.md) with all 25 tables in a new root |
+| `evm` | `mainnet` → `eth.firehose.pinax.network:443` | [Raw EVM v2 schema](docs/schemas/evm.md) | [Execution and joins](docs/chains/evm-v2.md) · [Source coverage](docs/chains/evm.md) |
 | `solana` | `solana-mainnet-beta` → `solana.firehose.pinax.network:443` | [Solana schema](docs/schemas/solana.md) | [Solana notes](docs/chains/solana.md). `--without-votes` drops `vote_transactions` |
 | `bitcoin` | `btc` → `bitcoin.firehose.pinax.network:443` | [Bitcoin schema](docs/schemas/bitcoin.md) | [Bitcoin notes](docs/chains/bitcoin.md) |
 | `beacon` | `mainnet-cl` → `eth-cl.firehose.pinax.network:443` | [Beacon schema](docs/schemas/beacon.md) | [Beacon notes](docs/chains/beacon.md) (fork coverage) |
@@ -40,11 +40,20 @@ tables.
 
 ## Raw EVM v2
 
-Use `--evm-raw-v2` on a new Extended dataset and on every resume. The
-[25-table schema](docs/schemas/evm-v2.md) adds complete uncle headers, transaction
-and system frame logs, and both Keccak preimage tables. It retains reverted
-changes and records whether each change persisted when that can be determined.
-Existing datasets keep their original inventory by default.
+**Starting with v2.0.0, every EVM build writes the same [25 raw tables](docs/schemas/evm.md).**
+The writer reads Extended Firehose blocks, including failed transactions,
+reverted changes, uncle headers, frame logs and both Keccak preimage maps.
+Use `persisted IS TRUE` to select changes classified as durable.
+
+When upgrading, give each network a **new empty root and its own cursor**.
+Rebuild the history you need from Extended blocks. Keep any process that
+still writes a v1 dataset pinned to its 1.x release. A v2 writer refuses
+to append to a v1 root.
+
+```sh
+fireparq build --network mainnet --start-block 26049570 --stop-block 26049580 \
+  --output ./output/mainnet-raw-v2
+```
 
 ```mermaid
 flowchart LR
@@ -200,7 +209,7 @@ fireparq build \
   --network mainnet \
   --start-block 20000000 \
   --stop-block 20001000 \
-  --output s3://eth-v1-datasets
+  --output s3://eth-v2-datasets
 ```
 
 Without `--stop-block`, `build` keeps following finalized blocks, and a restart
@@ -237,7 +246,7 @@ writer on the bucket fails with `bucket ownership is held`), and the
 `fireparq maintenance` job hourly beside it, with a weekly full VACUUM.
 
 ```bash
-OUTPUT=s3://eth-v1-datasets \
+OUTPUT=s3://eth-v2-datasets \
 FLUSH_INTERVAL_SECS=60 \
 METRICS_PORT=9102 \
 fireparq build --network mainnet

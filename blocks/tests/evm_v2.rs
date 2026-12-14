@@ -1,26 +1,22 @@
 //! Raw v2 at the mapper and Delta flush boundary. No endpoint required.
 use arrow::{
-    array::{Array, ArrayRef, BooleanArray, Decimal128Array, Int32Array, Int64Array, ListArray},
+    array::{Array, BooleanArray, Decimal128Array, Int32Array, Int64Array, ListArray},
     record_batch::RecordBatch,
-    row::{RowConverter, SortField},
 };
-use blocks::{
-    chain::ChainKind,
-    evm::{mapper::EvmBlockMapper, schema::OptInTables},
-};
+use blocks::{chain::ChainKind, evm::mapper::EvmBlockMapper};
 use firehose_parquet::{
     config::BlockMetadata,
     encode::EncodeBytes,
     traits::{BlockIdentity, BlockMapper, StreamEvent},
 };
 use firehose_protos::eth;
-use fireparq_maintenance::row_order::{row_order_for_schema, KeyPart, EVM_TABLES};
+use fireparq_maintenance::row_order::EVM_TABLES;
 use prost::Message;
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
-fn mapper(enc: EncodeBytes, fork: bool) -> EvmBlockMapper {
-    EvmBlockMapper::new(true, fork, enc, true).with_opt_in_tables(OptInTables::V2)
-}
+#[path = "common/evm_order.rs"]
+mod evm_order;
+use evm_order::assert_strict_order;
 
 fn column<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> &'a T {
     batch
@@ -39,37 +35,8 @@ fn verdicts(batch: &RecordBatch) -> Vec<Option<bool>> {
     column::<BooleanArray>(batch, "persisted").iter().collect()
 }
 
-/// The same key the maintenance repair uses must recover the exact source order.
-fn assert_strict_order(name: &str, batch: &RecordBatch) {
-    let key = row_order_for_schema(name, |col| batch.column_by_name(col).is_some()).unwrap();
-    let mut columns = vec![batch.column_by_name("block_num").unwrap().clone()];
-    for part in key {
-        let col = match part {
-            KeyPart::Column(name) => batch.column_by_name(name).unwrap().clone(),
-            KeyPart::IsSet(name) => {
-                let values = batch.column_by_name(name).unwrap();
-                Arc::new(BooleanArray::from_iter(
-                    (0..batch.num_rows()).map(|i| Some(values.is_valid(i))),
-                )) as ArrayRef
-            }
-        };
-        columns.push(col);
-    }
-    let order = RowConverter::new(
-        columns
-            .iter()
-            .map(|a| SortField::new(a.data_type().clone()))
-            .collect(),
-    )
-    .unwrap();
-    let rows = order.convert_columns(&columns).unwrap();
-    for i in 1..batch.num_rows() {
-        assert!(rows.row(i - 1) < rows.row(i), "{name} row {i}");
-    }
-}
-
 fn project(bytes: &[u8], enc: EncodeBytes, fork: bool) -> HashMap<String, RecordBatch> {
-    let mut m = mapper(enc, fork);
+    let mut m = EvmBlockMapper::new(fork, enc);
     let payload = eth::Block::decode(bytes).unwrap();
     let id = BlockIdentity {
         block_num: payload.number,
@@ -276,7 +243,7 @@ fn every_table_survives_delta_conversion_and_repeated_source_indexes() {
 
 #[test]
 fn rejects_base_and_bad_preimages_without_partial_rows() {
-    let mut mapper = mapper(EncodeBytes::Binary, false);
+    let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Binary);
     let id = BlockIdentity::default();
     let mut block = fixture();
     let event = StreamEvent::default();
@@ -287,15 +254,24 @@ fn rejects_base_and_bad_preimages_without_partial_rows() {
     assert!(mapper
         .map_block(&block.encode_to_vec(), &id, event)
         .is_err());
-    block.detail_level = 0;
-    block.system_calls[1]
-        .keccak_preimages
-        .insert("00".repeat(32), "abcd".into());
-    let err = mapper
-        .map_block(&block.encode_to_vec(), &id, event)
-        .unwrap_err();
-    assert!(format!("{err:#}").contains("digest does not match"));
-    assert_eq!(mapper.total_rows(), rows);
+    for system in [false, true] {
+        let mut invalid = fixture();
+        // The second frame is reverted, and the transaction failed. Neither
+        // condition exempts a preimage from validation.
+        let calls = if system {
+            &mut invalid.system_calls
+        } else {
+            &mut invalid.transaction_traces[0].calls
+        };
+        calls[1]
+            .keccak_preimages
+            .insert("00".repeat(32), "abcd".into());
+        let err = mapper
+            .map_block_bytes(invalid.encode_to_vec().into(), &id, event)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("digest does not match"));
+        assert_eq!(mapper.total_rows(), rows);
+    }
     assert_eq!(mapper.flush().unwrap()["blocks"].num_rows(), 1);
 }
 

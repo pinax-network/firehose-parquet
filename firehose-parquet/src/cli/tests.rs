@@ -952,7 +952,7 @@ fn test_build_help_does_not_mention_antelope_extended_behavior() {
     assert!(help.contains("fireparq build --network hypercore"));
     assert!(!help.contains("--api-key-envvar PINAX_API_KEY"));
     assert!(help.contains("--without-extended"));
-    assert!(help.contains("Disable extended detail tables for chains that support them"));
+    assert!(help.contains("EVM requires Extended blocks"));
     assert!(help.contains("--without-votes"));
     assert!(help.contains("Disable Solana `vote_transactions` output"));
     assert!(!help.contains("--extended [<EXTENDED>]"));

@@ -206,11 +206,6 @@ fn test_build_subcommand_parses_extended_and_block_type() {
     ]);
     if let Some(Commands::Build(build_args)) = cli.command {
         assert!(!build_args.without_extended);
-        assert!(!build_args.with_gas_changes);
-        assert!(!build_args.with_account_creations);
-        assert!(!build_args.with_system_nonce_changes);
-        assert!(!build_args.with_keccak_preimages);
-        assert!(!build_args.evm_raw_v2);
         assert!(!build_args.without_votes);
         assert_eq!(build_args.block_type, "evm");
     } else {
@@ -241,38 +236,22 @@ fn test_build_subcommand_accepts_disable_feature_flags() {
 }
 
 #[test]
-fn test_build_subcommand_accepts_the_opt_in_table_flags() {
-    let cli = Cli::parse_from([
-        "fireparq",
-        "build",
-        "--network",
-        "mainnet",
+fn build_rejects_removed_raw_evm_selectors() {
+    for flag in [
+        "--evm-raw-v2",
         "--with-gas-changes",
         "--with-account-creations",
         "--with-system-nonce-changes",
         "--with-keccak-preimages",
-    ]);
-    let Some(Commands::Build(build_args)) = cli.command else {
-        panic!("expected Commands::Build");
-    };
-    assert_eq!(opt_in_tables(&build_args), OptInTables::ALL);
-    let cli = Cli::parse_from([
-        "fireparq",
-        "build",
-        "--network",
-        "mainnet",
-        "--with-account-creations",
-    ]);
-    let Some(Commands::Build(build_args)) = cli.command else {
-        panic!("expected Commands::Build");
-    };
-    assert_eq!(
-        opt_in_tables(&build_args),
-        OptInTables {
-            account_creations: true,
-            ..OptInTables::default()
-        }
-    );
+    ] {
+        let err =
+            Cli::try_parse_from(["fireparq", "build", "--network", "mainnet", flag]).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{flag}"
+        );
+    }
 }
 
 #[test]
@@ -289,89 +268,44 @@ fn raw_v2_infers_only_the_four_bare_evm_aliases_when_family_is_unknown() {
     };
     for label in ["eth", "base", "bsc", "unichain"] {
         for endpoint in [info(label, &[]), info("custom", &[label])] {
-            assert_eq!(inferred_build_family(&endpoint, false), None);
-            assert_eq!(inferred_build_family(&endpoint, true), Some(ChainKind::Evm));
+            assert_eq!(inferred_build_family(&endpoint), Some(ChainKind::Evm));
         }
     }
-    assert_eq!(inferred_build_family(&info("base-other", &[]), true), None);
+    assert_eq!(inferred_build_family(&info("base-other", &[])), None);
     assert_eq!(
-        inferred_build_family(&info("base", &["solana"]), true),
+        inferred_build_family(&info("base", &["solana"])),
         Some(ChainKind::Solana)
     );
 }
 
 #[test]
-fn raw_v2_is_a_complete_evm_only_inventory() {
-    let args = ["fireparq", "build", "--network", "mainnet", "--evm-raw-v2"];
-    let Some(Commands::Build(build)) = Cli::parse_from(args).command else {
-        panic!("expected Commands::Build");
-    };
-    assert_eq!(opt_in_tables(&build), OptInTables::V2);
-    assert!(opt_in_tables(&build)
-        .groups()
-        .iter()
-        .all(|(_, enabled)| *enabled));
-    validate_raw_v2(&build, None).unwrap();
+fn explicit_evm_checks_the_endpoint_even_before_opening_a_backfill() {
+    validate_evm_endpoint(Some(ChainKind::Evm), None).unwrap();
     for kind in ChainKind::ALL {
         assert_eq!(
-            validate_raw_v2(&build, Some(kind)).is_ok(),
+            validate_evm_endpoint(Some(ChainKind::Evm), Some(kind)).is_ok(),
             kind == ChainKind::Evm
         );
-    }
-    for conflict in ["--without-extended", "--exclude-failed-transactions"] {
-        let Some(Commands::Build(conflicting)) =
-            Cli::parse_from(args.into_iter().chain([conflict])).command
-        else {
-            panic!("expected Commands::Build");
-        };
-        let error = validate_raw_v2(&conflicting, None).unwrap_err();
-        assert!(error.to_string().contains(conflict), "{error}");
+        validate_evm_endpoint(None, Some(kind)).unwrap();
     }
 }
 
 #[test]
-fn test_opt_in_table_flags_warn_only_where_they_have_no_effect() {
-    let warnings = [
-        "--with-gas-changes had no effect because gas_changes and system_gas_changes are \
-             EVM extended tables",
-        "--with-account-creations had no effect because account_creations and \
-             system_account_creations are EVM extended tables",
-        "--with-system-nonce-changes had no effect because system_nonce_changes is an EVM \
-             extended table",
-        "--with-keccak-preimages had no effect because keccak_preimages and \
-             system_keccak_preimages are EVM extended tables",
-    ];
-    let none: Vec<String> = Vec::new();
-    assert_eq!(
-        opt_in_tables_warnings(Some(ChainKind::Evm), true, OptInTables::ALL),
-        none
-    );
-    // Dry-run `auto` warns once the family is detected.
-    assert_eq!(opt_in_tables_warnings(None, true, OptInTables::ALL), none);
-    for kind in ChainKind::ALL {
-        for extended in [false, true] {
-            assert_eq!(
-                opt_in_tables_warnings(Some(kind), extended, OptInTables::default()),
-                none
-            );
-            if kind != ChainKind::Evm || !extended {
-                assert_eq!(
-                    opt_in_tables_warnings(Some(kind), extended, OptInTables::ALL),
-                    warnings,
-                    "{kind} extended={extended}"
-                );
-                assert_eq!(
-                    opt_in_tables_warnings(
-                        Some(kind),
-                        extended,
-                        OptInTables {
-                            system_nonce_changes: true,
-                            ..OptInTables::default()
-                        }
-                    ),
-                    [warnings[2]],
-                    "{kind} extended={extended}"
-                );
+fn only_evm_forbids_reduced_detail_or_filtering_failures() {
+    for conflict in ["--without-extended", "--exclude-failed-transactions"] {
+        let Some(Commands::Build(build)) =
+            Cli::parse_from(["fireparq", "build", "--network", "mainnet", conflict]).command
+        else {
+            panic!("expected Commands::Build");
+        };
+        validate_evm_build(&build, None).unwrap();
+        for kind in ChainKind::ALL {
+            let result = validate_evm_build(&build, Some(kind));
+            if kind == ChainKind::Evm {
+                let err = result.unwrap_err();
+                assert!(err.to_string().contains(conflict), "{err}");
+            } else {
+                result.unwrap();
             }
         }
     }
@@ -752,8 +686,8 @@ fn test_output_is_the_only_layout_control_and_help_documents_chain() {
     for snippet in [
         "Used exactly as given",
         "`{chain}` expands to the endpoint's chain_name",
-        "--output 's3://datasets/v1/{chain}'",
-        "--output s3://eth-v1-datasets",
+        "--output 's3://datasets/v2/{chain}'",
+        "--output s3://eth-v2-datasets",
     ] {
         assert!(build.contains(snippet), "{snippet}: {build}");
     }

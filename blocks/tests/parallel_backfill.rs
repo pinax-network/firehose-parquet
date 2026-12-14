@@ -499,17 +499,11 @@ async fn lanes_fill_one_dataset_in_parallel_and_seal_into_an_ordinary_one() {
         "has not started",
     )
     .await;
-    // The plan binds the default, without the opt-in EVM tables: a lane with
-    // one of their flags is refused, and the refusal names the flag.
-    for flag in [
-        "--with-gas-changes",
-        "--with-account-creations",
-        "--with-system-nonce-changes",
-        "--with-keccak-preimages",
-    ] {
+    // A lane cannot opt out of full EVM execution.
+    for flag in ["--without-extended", "--exclude-failed-transactions"] {
         let mut lane = fixture.lane(LANES[1]);
         lane.arg(flag);
-        refused(lane, &format!("run it without {flag}")).await;
+        refused(lane, flag).await;
     }
 
     // The last two lanes run at the same time, into the same tables.
@@ -608,9 +602,9 @@ async fn lanes_fill_one_dataset_in_parallel_and_seal_into_an_ordinary_one() {
     // The sealed dataset is an ordinary one: its start is the backfill's, a
     // lane or any other start is refused, and the same range is complete.
     refused(fixture.lane(LANES[1]), "original start").await;
-    let mut gas_changes = fixture.lane((FIRST, STOP));
-    gas_changes.arg("--with-gas-changes");
-    refused(gas_changes, "run it without --with-gas-changes").await;
+    let mut filtered = fixture.lane((FIRST, STOP));
+    filtered.arg("--exclude-failed-transactions");
+    refused(filtered, "raw EVM v2").await;
     succeed(fixture.lane((FIRST, STOP))).await;
 
     // An ordinary build extends it from the stored cursor, under the

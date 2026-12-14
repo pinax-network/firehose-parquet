@@ -1,4 +1,4 @@
-//! Typed columns shared by v2 tables and by extensions to v1 tables.
+//! Typed columns for raw EVM execution data.
 //! Keep field order, Arrow arrays and flush sizing tied to one declaration.
 
 use arrow::array::{

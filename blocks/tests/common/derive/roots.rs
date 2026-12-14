@@ -195,16 +195,13 @@ pub struct Build {
     /// per table per block; more puts several blocks in a part (a flush that
     /// spans midnight still writes one part per date).
     pub flush_blocks: u64,
-    /// `--exclude-failed-transactions`: the lake holds no transaction that
-    /// did not succeed, and none of its logs or calls.
-    pub exclude_failed_transactions: bool,
     /// `--start-block`; none: the first block handed to the build. A lake is
     /// bound to the start of its first build, so a build that extends a lake
     /// with only its new blocks names the lake's first block here
     /// ([`Build::starting_at`]).
     pub start_block: Option<u64>,
     /// Further arguments of `fireparq build`, for example
-    /// `--without-extended` (no `calls` table) or `--final-blocks-only=false`
+    /// `--final-blocks-only=false`
     /// (a non-final lake, which `fireparq derive` refuses).
     pub args: Vec<String>,
 }
@@ -214,7 +211,6 @@ impl Default for Build {
         Self {
             chain: "derive-test".to_owned(),
             flush_blocks: 1,
-            exclude_failed_transactions: false,
             start_block: None,
             args: Vec::new(),
         }
@@ -228,12 +224,6 @@ impl Build {
             chain: chain.to_owned(),
             ..Self::default()
         }
-    }
-
-    /// The same build with `--exclude-failed-transactions`.
-    pub fn excluding_failed(mut self) -> Self {
-        self.exclude_failed_transactions = true;
-        self
     }
 
     /// The same build with `--flush-blocks blocks`.
@@ -296,9 +286,6 @@ pub async fn build_payloads(root: &Root, cwd: &Path, payloads: &[Vec<u8>], how: 
     args.extend(["--start-block", &start, "--stop-block", &stop]);
     args.extend(["--flush-blocks", &flush, "--stream-idle-timeout-secs", "0"]);
     args.extend(["--output", &url]);
-    if how.exclude_failed_transactions {
-        args.push("--exclude-failed-transactions");
-    }
     args.extend(how.args.iter().map(String::as_str));
     let output = output_of(fireparq(cwd, &args, &root.env()), "fireparq build").await;
     assert!(
@@ -315,4 +302,42 @@ pub async fn build_payloads(root: &Root, cwd: &Path, payloads: &[Vec<u8>], how: 
 pub async fn build(root: &Root, cwd: &Path, blocks: &[eth::Block], how: &Build) {
     let payloads: Vec<Vec<u8>> = blocks.iter().map(payload).collect();
     build_payloads(root, cwd, &payloads, how).await;
+}
+
+/// Simulate an invalid source date after a successful build. The writer rejects
+/// non-Extended blocks, so exercise derive's independent check by replacing
+/// only the target block's detail level in a tagged, ordered file.
+pub async fn inject_base_detail(root: &Root, day: &str, number: i64) {
+    use deltalake_core::arrow::array::{Int64Array, RecordBatch, StringArray};
+    use fireparq_derive::testing::{date, FileSpec, Lake};
+
+    let day = date(day);
+    let lake = Lake::new(root.dir());
+    let rows = lake.rows("blocks", day).await;
+    let numbers = rows
+        .column_by_name("block_num")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    let index = rows.schema().index_of("detail_level").unwrap();
+    let levels = rows
+        .column(index)
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(numbers.iter().filter(|n| *n == Some(number)).count(), 1);
+    let mut columns = rows.columns().to_vec();
+    columns[index] = Arc::new(StringArray::from_iter(numbers.iter().zip(levels).map(
+        |(n, level)| {
+            if n == Some(number) {
+                Some("BASE")
+            } else {
+                level
+            }
+        },
+    )));
+    let changed = RecordBatch::try_new(rows.schema(), columns).unwrap();
+    lake.replace("blocks", day, vec![FileSpec::tagged(day, changed)])
+        .await;
 }

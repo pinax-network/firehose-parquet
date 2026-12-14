@@ -6,7 +6,7 @@
 # checkpoint and log cleanup, and a weekly full VACUUM with the enforced 168 h
 # retention. See docs/delta-maintenance.md and docs/design/delta-lake.md §9.
 #
-# Placeholders: the namespace `lake`, the bucket `eth-v1-datasets`, the
+# Placeholders: the namespace `lake`, the bucket `eth-v2-datasets`, the
 # endpoint `https://rgw.example.internal` and the Secret `delta-maintenance-s3`.
 #
 # 1. Credentials: an RGW (S3) user for maintenance only, limited to Get, Put,
@@ -46,7 +46,7 @@ metadata:
   name: delta-maintenance-settings
   namespace: lake
 data:
-  LAKE_BUCKET: eth-v1-datasets
+  LAKE_BUCKET: eth-v2-datasets
   # Every table of the network's block type (docs/schemas/evm.md for EVM).
   # A HyperCore network has twelve (docs/schemas/hypercore.md):
   # blocks,fills,outcome_fills,liquidations,transfers,bridge_transfers,
@@ -57,7 +57,8 @@ data:
     calls,balance_changes,code_changes,storage_changes,nonce_changes,gas_changes,
     account_creations,system_calls,system_balance_changes,system_code_changes,
     system_storage_changes,system_nonce_changes,system_gas_changes,
-    system_account_creations,keccak_preimages,system_keccak_preimages
+    system_account_creations,keccak_preimages,system_keccak_preimages,
+    uncles,call_logs,system_call_logs
   S3_ENDPOINT: https://rgw.example.internal
   AWS_REGION: us-east-1
   AWS_ALLOW_HTTP: "false"

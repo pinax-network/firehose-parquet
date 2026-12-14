@@ -15,11 +15,11 @@ Non-final output (`--final-blocks-only=false`) is described in [Non-final stream
 | Area | Common flags |
 |---|---|
 | Connection | `--network <NETWORK>` or `--endpoint <ENDPOINT>` |
-| Raw EVM v2 | `--evm-raw-v2` (`EVM_RAW_V2=true`) selects [all 25 tables](chains/evm-v2.md) on creation and resume. It requires Extended data and includes failed transactions. The individual EVM table flags below apply to v1. |
+| Raw EVM v2 | Every EVM build writes [all 25 tables](chains/evm-v2.md) from Extended blocks, including failed transactions. Start a separate root when upgrading. Continue using 1.x for a v1 root. |
 | Range | `--start-block <START_BLOCK>` (default: the endpoint's first streamable block, or the network's data origin when later, such as HyperCore's 846903317; [start and stop blocks](cursor-and-resume.md#start-and-stop-blocks)), `--stop-block <STOP_BLOCK>` (exclusive; omit it for live mode) |
 | Resume | Rerun the same original range; output authority selects progress and repairs the bound optional cursor mirror (`--cursor`, default `_fireparq/cursor.parquet` in the dataset root, or `none`) |
 | Output | `--output <OUTPUT>` (`OUTPUT`, default `.`; an explicit `s3://bucket/prefix` for S3): the dataset root, used exactly as given, with an opt-in `{chain}` placeholder for the endpoint's chain name, for example `--output 's3://datasets/{chain}'` ([dataset layout](output-layout.md#output-directory-layout)); every table is a Delta table at `<table>/`, with its data files in `<table>/date=YYYY-MM-DD/`; `--compression <COMPRESSION>` (default `zstd`) |
-| Chain | `--block-type <BLOCK_TYPE>` (default `auto`), plus chain-specific toggles like `--without-extended` or `--without-votes` only when needed; on every EVM dataset that has their tables, `--with-gas-changes` (`WITH_GAS_CHANGES`), `--with-account-creations` (`WITH_ACCOUNT_CREATIONS`), `--with-keccak-preimages` (`WITH_KECCAK_PREIMAGES`) and `--with-system-nonce-changes` (`WITH_SYSTEM_NONCE_CHANGES`) ([opt-in tables](chains/evm.md#opt-in-tables)) |
+| Chain | `--block-type <BLOCK_TYPE>` defaults to `auto`. Use `--without-votes` for Solana when needed. EVM rejects `--without-extended` and `--exclude-failed-transactions`. |
 | Runtime | `--final-blocks-only[=true\|false]` (default `true`), `--dry-run` (decode and map without writing), `--flush-bytes <FLUSH_BYTES>` (compressed file target, `0` disables), `--flush-memory-bytes <FLUSH_MEMORY_BYTES>` (summed mapper estimate), optional `--flush-rows` / `--flush-blocks` / `--flush-interval-secs` / `--flush-idle-secs` (`0` disables rows, interval and idle; the interval applies at the chain head only, [details](#flush-interval-and-catch-up)) |
 | Flush concurrency | `--flush-encode-concurrency` (`FLUSH_ENCODE_CONCURRENCY`, default `2`), `--flush-publish-concurrency` (`FLUSH_PUBLISH_CONCURRENCY`, default `4`, also the local I/O threads), `--flush-inflight-bytes` (`FLUSH_INFLIGHT_BYTES`, default 256 MiB): bounded table work inside each flush ([details](#flush-concurrency)) |
 | Parallel backfill | `--lane-commit-flushes` (`LANE_COMMIT_FLUSHES`, default `64`, 1-256): flushes a [backfill lane](parallel-backfill.md#how-it-works) commits to the Delta logs together; every other `build` commits each flush |
@@ -420,13 +420,13 @@ failed, was refused or fell behind, and 2 for a configuration error (one
 is clap's usage error on stderr instead).
 
 ```bash
-DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
+DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core
 fireparq derive core --source /lake/mainnet --output /lake/mainnet-core \
   --tables erc20_transfers --max-seconds 0
 # After deriving per-block balances
 fireparq derive daily --source /lake/mainnet --output /lake/mainnet-core \
   --tables erc20_balances_daily,native_balances_daily --max-dates 7
-DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets \
+DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets \
   fireparq derive protocols
 ```
 
@@ -482,16 +482,16 @@ Displays the metadata of a single Parquet file, such as a table's data file, a D
 fireparq inspect ./output/mainnet/blocks/date=2026-01-15/part-v1-<...>.parquet
 
 # Resolve a shorthand key against S3_BUCKET when no local path matches
-S3_BUCKET=eth-v1-datasets fireparq inspect _fireparq/cursor.parquet
+S3_BUCKET=eth-v2-datasets fireparq inspect _fireparq/cursor.parquet
 
 # Inspect a data file of an S3 table
-fireparq inspect s3://eth-v1-datasets/blocks/date=2026-01-15/part-v1-<...>.parquet
+fireparq inspect s3://eth-v2-datasets/blocks/date=2026-01-15/part-v1-<...>.parquet
 
 # Show only schema fields, including explicit nullability
-fireparq inspect s3://eth-v1-datasets/_fireparq/cursor.parquet --schema-only
+fireparq inspect s3://eth-v2-datasets/_fireparq/cursor.parquet --schema-only
 
 # Emit machine-readable schema JSON for a single parquet artifact
-fireparq inspect s3://eth-v1-datasets/_fireparq/cursor.parquet --schema-only --json
+fireparq inspect s3://eth-v2-datasets/_fireparq/cursor.parquet --schema-only --json
 ```
 
 Lookup order: explicit `s3://...` URIs win, existing local paths win over shorthand S3 resolution, and only missing relative paths fall back to `s3://<S3_BUCKET>/<path>`.
@@ -514,8 +514,8 @@ Timestamp reversals (a block whose `timestamp` is earlier than the previous bloc
 
 ```bash
 fireparq validate ./output/mainnet/blocks
-S3_BUCKET=eth-v1-datasets fireparq validate blocks
-fireparq validate s3://eth-v1-datasets/blocks
+S3_BUCKET=eth-v2-datasets fireparq validate blocks
+fireparq validate s3://eth-v2-datasets/blocks
 
 # Solana: allow skipped slots (normal chain behavior, not data corruption)
 fireparq validate s3://solana-mainnet-beta/blocks --allow-gaps
@@ -564,17 +564,18 @@ fireparq recovery status ./output/mainnet
 fireparq recovery recover ./output/mainnet
 
 # Release one exact S3 owner after provider-confirmed request quiescence
-fireparq recovery release s3://eth-v1-datasets \
+fireparq recovery release s3://eth-v2-datasets \
   --expected-owner <owner-uuid-from-status> \
   --expected-generation <generation-from-status> \
   --stopped-writer-evidence <reference> \
   --provider-quiescence-evidence <reference>
 
 # Bind a stopped dataset, copied with `aws s3 sync`, to its new root
-fireparq recovery rebind s3://eth-v2-datasets --from s3://eth-v1-datasets
+# A rebind preserves the schema. A v1 to v2 migration requires a new build.
+fireparq recovery rebind s3://eth-v2-copy --from s3://eth-v2-datasets
 
 # Bind a stopped dataset whose bucket was renamed in place to its new name
-fireparq recovery rebind s3://eth-v1-datasets --from s3://eth --renamed
+fireparq recovery rebind s3://eth-v2-datasets --from s3://eth --renamed
 ```
 
 | Subcommand | Behavior |

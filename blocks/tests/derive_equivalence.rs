@@ -19,8 +19,7 @@
 //!   case of the rules with its values asserted, by name the version-3 root
 //!   ordinal, the creation transaction, the NULL-data transfer and the
 //!   zero-topic log; the `candidates` and `rejected` counts of every `date`
-//!   line; the same rows from a lake built with
-//!   `--exclude-failed-transactions`;
+//!   line, including rejected candidates from failed transactions;
 //! - the same synthetic chain with both roots in a bucket of the loopback S3
 //!   server.
 
@@ -529,13 +528,6 @@ fn the_oracle_counts_the_rules_blocks_as_worked_out_by_hand() {
     // Empty: nothing.
     assert_eq!(counts(ERC20, 1_010).0, 0);
     assert_eq!(counts(NATIVE, 1_010).0, 0);
-    // A lake without the unsuccessful transactions has none of their
-    // candidates, and the same rows.
-    let without = oracle.counts_without_failed(ERC20, 1_000, 1_000);
-    assert_eq!((without.candidates, without.rows), (20, 7));
-    assert_eq!(without.rejected["tx_status"], 0);
-    let without = oracle.counts_without_failed(NATIVE, 1_005, 1_005);
-    assert_eq!((without.candidates, without.rows), (0, 0));
 }
 
 /// The transaction `index` of `block`.
@@ -641,11 +633,7 @@ async fn rules(how: Build) -> (Scratch, Run) {
             "{run:?}"
         );
     }
-    if how.exclude_failed_transactions {
-        assert_date_counts(&run, |t, lo, hi| oracle.counts_without_failed(t, lo, hi));
-    } else {
-        assert_date_counts(&run, |t, lo, hi| oracle.counts(t, lo, hi));
-    }
+    assert_date_counts(&run, |t, lo, hi| oracle.counts(t, lo, hi));
 
     let erc20 = DerivedTable::open(&dir.core(), ERC20).await;
     let native = DerivedTable::open(&dir.core(), NATIVE).await;
@@ -956,24 +944,19 @@ async fn the_rules_derive_every_case_of_the_synthetic_chain_with_its_values() {
         .await
         .rows()
         .await;
-    let failed = transactions.one(&[("block_num", json!(1_000)), ("index", json!(tx::FAILED))]);
-    assert_eq!(failed["status"], "FAILED", "{failed}");
+    for (index, status) in [
+        (tx::FAILED, "FAILED"),
+        (tx::REVERTED, "REVERTED"),
+        (tx::UNKNOWN, "UNKNOWN"),
+    ] {
+        let transaction = transactions.one(&[("block_num", json!(1_000)), ("index", json!(index))]);
+        assert_eq!(transaction["status"], status, "{transaction}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lake_without_failed_transactions_derives_the_same_rows() {
-    let (dir, _) = rules(Build::default().excluding_failed()).await;
-    let transactions = DerivedTable::open(&dir.lake(), "transactions")
-        .await
-        .rows()
-        .await;
-    assert!(
-        transactions
-            .column("status")
-            .iter()
-            .all(|status| status == "SUCCEEDED"),
-        "the lake holds no unsuccessful transaction"
-    );
+async fn a_multi_block_flush_derives_the_same_rows_and_rejects() {
+    rules(Build::default().flushing_every(8)).await;
 }
 
 /// The same chain with the lake and the derived root as two prefixes of a
