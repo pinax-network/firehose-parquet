@@ -78,7 +78,7 @@ use fireparq_maintenance::is_missing_table;
 use object_store::path::Path as ObjectPath;
 use serde_json::Value;
 
-use crate::scan::{Pushdown, Rows, BATCH_ROWS};
+use crate::scan::{keccak, Pushdown, Rows, BATCH_ROWS};
 use crate::table::{Output, Table, TableFile};
 use crate::tables::{inputs, ColumnType, Family, SourceColumn, SourceTable, TableSpec};
 
@@ -924,6 +924,12 @@ impl Source {
         {
             needed.extend(crate::scan::native::TABLES.map(|table| table.name));
         }
+        if tables
+            .iter()
+            .any(|s| keccak::needed(s, inputs_store.is_some()))
+        {
+            needed.push(keccak::TABLE.name);
+        }
         Self {
             stream: None,
             inner: Arc::new(Inner {
@@ -1050,7 +1056,35 @@ impl Source {
                 self.table(table.name)?;
             }
         }
+        if keccak::needed(spec, self.inner.inputs_store.is_some()) {
+            self.has_keccak()?;
+        }
         Ok(())
+    }
+
+    pub(crate) fn has_keccak(&self) -> Result<bool, SourceError> {
+        use firehose_parquet::delta::DESCRIPTOR_PROPERTY;
+        let name = keccak::TABLE.name;
+        let table = match self.table(name) {
+            Err(SourceError::Missing { .. }) => return Ok(false),
+            other => other?,
+        };
+        let blocks = self.table(BLOCKS.name)?;
+        let reference = blocks
+            .snapshot()
+            .map_err(|e| snapshot_error(BLOCKS.name, e))?;
+        let snapshot = table.snapshot().map_err(|e| snapshot_error(name, e))?;
+        for property in [CHAIN_PROPERTY, BLOCK_TYPE_PROPERTY, DESCRIPTOR_PROPERTY] {
+            let expected = reference.metadata().configuration().get(property);
+            if expected.is_none() || expected != snapshot.metadata().configuration().get(property) {
+                return Err(SourceError::failed(
+                    name,
+                    "checking stream identity",
+                    property,
+                ));
+            }
+        }
+        Ok(true)
     }
 
     /// Rule 11: reads what was committed to `table` since its handle was
@@ -1265,11 +1299,19 @@ impl Source {
             .await
             .map_err(|error| SourceError::failed(table, "listing its log", error))?;
         if !exists {
+            // The raw group is optional only on lakes without either log.
+            if table == keccak::TABLE.name && self.has_log("system_keccak_preimages").await? {
+                return Err(SourceError::failed(
+                    table,
+                    "opening its log",
+                    "incomplete Keccak inventory",
+                ));
+            }
             return Err(missing());
         }
         match open_table(log_store).await {
             Ok(handle) => Ok(Arc::new(handle)),
-            Err(error) if is_missing_table(&error) => Err(missing()),
+            Err(error) if table != keccak::TABLE.name && is_missing_table(&error) => Err(missing()),
             Err(error) => Err(SourceError::failed(table, "loading its log", error)),
         }
     }

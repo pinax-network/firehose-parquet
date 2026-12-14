@@ -53,6 +53,7 @@ flowchart LR
     blocks["Final Extended blocks<br/>checked against the lake"] --> erc["erc20_balances"]
     blocks --> nat["native_balances"]
     blocks -. "capture once" .-> inputs["Private balance_inputs"]
+    preimages["Raw keccak_preimages when present"] -. "check at capture" .-> inputs
     inputs -. "call frames + Keccak" .-> erc
     changes["Raw balance changes + system calls"] --> reduce["Native replay"]
     inputs -. "sparse corrections" .-> reduce
@@ -89,8 +90,10 @@ All other fields are `string`. Addresses and hashes use lowercase `0x` hex.
 `fireparq derive core` writes the transfers and, with `--balances-endpoint`,
 the per-block observations. For Parquet-only balance runs, first capture
 `balance_inputs` with `fireparq derive inputs`. Then use `--balance-inputs`
-and name either or both balance tables. The existing lake and all six public
-schemas stay unchanged. `fireparq derive daily` reads each balance table
+and name either or both balance tables. When the lake includes the transaction
+`keccak_preimages` table, ERC-20 reads its maps and stores only a checksum
+in the private preimage column. Older lakes retain inline replay evidence.
+The six public Core schemas stay unchanged. `fireparq derive daily` reads each balance table
 independently, keeping the last observation for each completed UTC day.
 Equal closes share one row. For example, if an account closes at 200 units
 on November 1 and again on November 3, with no activity on November 2,

@@ -91,6 +91,7 @@ impl Inputs {
         &mut self,
         block: Block<'_>,
         mut raw: Option<BTreeMap<String, String>>,
+        keccak: Option<&[crate::tables::erc_inputs::RawPreimage]>,
         specs: &[TableSpec],
     ) -> Result<Vec<Result<RecordBatch, String>>, ScanError> {
         let mismatch = || {
@@ -138,6 +139,7 @@ impl Inputs {
                     blob("erc20_frames"),
                     blob("keccak_preimages"),
                     blob("erc20_digest"),
+                    keccak,
                 ),
                 _ => Err("invalid balance input selection".into()),
             })

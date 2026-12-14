@@ -16,7 +16,7 @@ pub(crate) static SPEC: TableSpec = TableSpec {
     name: "balance_inputs",
     tier: Tier::Inputs,
     family: Family::Evm,
-    decoder_version: 1,
+    decoder_version: 2,
     description: "Private Extended inputs for Parquet balance replay.",
     key: &["block_num"],
     columns: &[
@@ -57,7 +57,7 @@ pub(crate) static SPEC: TableSpec = TableSpec {
             "keccak_preimages",
             ColumnType::Binary,
             "Extended.calls.keccak_preimages",
-            "Call-scoped preimages for token storage resolution.",
+            "Digest of the raw preimages or inline evidence on legacy lakes.",
         ),
         column(
             "erc20_digest",
@@ -124,7 +124,12 @@ impl Block<'_> {
         hash.finalize().into()
     }
 
-    pub(crate) fn capture(self, bytes: &[u8], raw: Native) -> Result<RecordBatch, String> {
+    pub(crate) fn capture(
+        self,
+        bytes: &[u8],
+        raw: Native,
+        keccak: Option<&[erc_inputs::RawPreimage]>,
+    ) -> Result<RecordBatch, String> {
         let mut original = balances::project(
             bytes,
             self.chain,
@@ -140,7 +145,7 @@ impl Block<'_> {
         let corrections = corrections(&raw, &native)?;
         let native_digest = self.digest(&NATIVE, &[&baseline, &corrections], &native);
         self.native(raw, &corrections, &native_digest)?;
-        let packed = erc_inputs::pack(bytes)?;
+        let packed = erc_inputs::pack_with_raw(bytes, keccak)?;
         let version = packed.producer_version;
         let len = bytes.len() as i64;
         let digest = self.digest(
@@ -154,7 +159,14 @@ impl Block<'_> {
             &erc,
         );
         // Prove the compact representation suffices before sealing the date.
-        self.erc20(version, len, &packed.frames, &packed.preimages, &digest)?;
+        self.erc20(
+            version,
+            len,
+            &packed.frames,
+            &packed.preimages,
+            &digest,
+            keccak,
+        )?;
         let binary = |data: &[u8]| Arc::new(BinaryArray::from_vec(vec![data]));
         RecordBatch::try_new(
             SPEC.file_schema(),
@@ -222,13 +234,14 @@ impl Block<'_> {
         frames: &[u8],
         preimages: &[u8],
         digest: &[u8],
+        keccak: Option<&[erc_inputs::RawPreimage]>,
     ) -> Result<RecordBatch, String> {
         let invalid = || format!("ERC-20 balance replay mismatch at block {}", self.number);
         let size = usize::try_from(len)
             .ok()
             .filter(|v| *v > 0)
             .ok_or_else(invalid)?;
-        let bytes = erc_inputs::unpack(version, frames, preimages)?;
+        let bytes = erc_inputs::unpack_with_raw(version, frames, preimages, keccak)?;
         let batch = balances::project_sized(
             &bytes,
             size,
@@ -378,7 +391,7 @@ mod tests {
             id: &format!("0x{}", "01".repeat(32)),
             ..BLOCK
         };
-        let batch = block.capture(&original, Native::new()).unwrap();
+        let batch = block.capture(&original, Native::new(), None).unwrap();
         let blob = |name| {
             batch
                 .column_by_name(name)
@@ -394,13 +407,13 @@ mod tests {
         let size = original.len() as i64;
         assert_eq!(
             block
-                .erc20(5, size, frames, &[], digest)
+                .erc20(5, size, frames, &[], digest, None)
                 .unwrap()
                 .num_rows(),
             0
         );
-        assert!(block.erc20(5, size + 1, frames, &[], digest).is_err());
-        assert!(block.erc20(5, size, frames, &[7], digest).is_err());
-        assert!(block.erc20(5, size, frames, &[], &[0; 32]).is_err());
+        assert!(block.erc20(5, size + 1, frames, &[], digest, None).is_err());
+        assert!(block.erc20(5, size, frames, &[7], digest, None).is_err());
+        assert!(block.erc20(5, size, frames, &[], &[0; 32], None).is_err());
     }
 }

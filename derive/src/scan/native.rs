@@ -82,19 +82,7 @@ pub(super) struct Native {
 
 impl Native {
     pub(super) fn new(source: &Source, step: Step, batch_rows: usize) -> Result<Self, ScanError> {
-        let cursor = |table: SourceTable| -> Result<_, ScanError> {
-            Ok(Cursor {
-                rows: Rows::new(
-                    source.object_store(table.name)?,
-                    table,
-                    Pushdown::none(),
-                    source.date_files(table.name, step.date)?,
-                    (step.after, step.through),
-                    batch_rows,
-                ),
-                pending: None,
-            })
-        };
+        let cursor = |table| Cursor::new(source, table, step, batch_rows);
         let [transactions, system, calls] = TABLES;
         Ok(Self {
             calls: cursor(calls)?,
@@ -132,12 +120,7 @@ impl Native {
             return Err(ScanError::Extended("incomplete native block range".into()));
         }
         for cursor in [&mut self.calls, &mut self.system, &mut self.transactions] {
-            if cursor.pending.is_some() || cursor.rows.next().await?.is_some() {
-                return Err(ScanError::Extended(format!(
-                    "unmatched rows in {}",
-                    cursor.rows.table.name
-                )));
-            }
+            cursor.finish().await?;
         }
         Ok(())
     }
@@ -145,13 +128,52 @@ impl Native {
 
 /// Each input holds at most one batch. A block can span several batches,
 /// or have no rows at all in any of the three streams.
-struct Cursor {
+pub(super) struct Cursor {
     rows: Rows,
     pending: Option<(RecordBatch, usize)>,
 }
 
 impl Cursor {
+    pub(super) fn new(
+        source: &Source,
+        table: SourceTable,
+        step: Step,
+        batch_rows: usize,
+    ) -> Result<Self, ScanError> {
+        Ok(Self {
+            rows: Rows::new(
+                source.object_store(table.name)?,
+                table,
+                Pushdown::none(),
+                source.date_files(table.name, step.date)?,
+                (step.after, step.through),
+                batch_rows,
+            ),
+            pending: None,
+        })
+    }
+
+    pub(super) async fn finish(&mut self) -> Result<(), ScanError> {
+        if self.pending.is_some() || self.rows.next().await?.is_some() {
+            return Err(ScanError::Extended(format!(
+                "unmatched rows in {}",
+                self.rows.table.name
+            )));
+        }
+        Ok(())
+    }
+
     async fn read(&mut self, block: &mut Block<'_>) -> Result<(), ScanError> {
+        let table = self.rows.table;
+        self.read_rows(block.number, |batch, range| block.take(table, batch, range))
+            .await
+    }
+
+    pub(super) async fn read_rows(
+        &mut self,
+        number: i64,
+        mut take: impl FnMut(&RecordBatch, Range<usize>) -> Result<(), ScanError>,
+    ) -> Result<(), ScanError> {
         let table = self.rows.table;
         loop {
             if self.pending.is_none() {
@@ -175,12 +197,15 @@ impl Cursor {
             let (batch, start) = self.pending.as_mut().expect("loaded a batch");
             let numbers = column::<Int64Array>(batch, NUMBER.name)?;
             // Rows has already checked that block_num never goes backwards.
-            if numbers.value(*start) < block.number {
-                return Err(block.invalid(table, "unmatched earlier block"));
+            if numbers.value(*start) < number {
+                return Err(ScanError::Extended(format!(
+                    "{} at block {number}: unmatched earlier block",
+                    table.name
+                )));
             }
-            let end = *start + numbers.values()[*start..].partition_point(|n| *n == block.number);
+            let end = *start + numbers.values()[*start..].partition_point(|n| *n == number);
             if end > *start {
-                block.take(table, batch, *start..end)?;
+                take(batch, *start..end)?;
                 *start = end;
             }
             if end < batch.num_rows() {
@@ -191,11 +216,14 @@ impl Cursor {
     }
 }
 
-fn column<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T, ScanError> {
+pub(super) fn column<'a, T: Array + 'static>(
+    batch: &'a RecordBatch,
+    name: &str,
+) -> Result<&'a T, ScanError> {
     batch
         .column_by_name(name)
         .and_then(|c| c.as_any().downcast_ref())
-        .ok_or_else(|| ScanError::Internal(format!("missing native projection field {name}")))
+        .ok_or_else(|| ScanError::Internal(format!("missing balance projection field {name}")))
 }
 
 fn amount(text: &str) -> bool {

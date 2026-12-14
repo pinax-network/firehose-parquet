@@ -13,7 +13,7 @@ use firehose_parquet::traits::BlockIdentity;
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
 
-use super::{inputs::Inputs, native::Native};
+use super::{inputs::Inputs, keccak, native::Native};
 use super::{Counters, Rows, ScanError, Sink, Source, Step, TableSpec};
 use crate::source::{Problem, SourceError, EXTENDED};
 use crate::tables::{balances::project, inputs::Block, Derivation};
@@ -89,6 +89,11 @@ pub(super) async fn read<S: Sink>(
         .map(|table| Inputs::new(&table, specs, step))
         .transpose()?;
     let replay = inputs.is_some();
+    let mut preimages = if specs.iter().any(|s| keccak::needed(s, replay)) && source.has_keccak()? {
+        Some(keccak::Reader::new(source, step, lake.batch_rows)?)
+    } else {
+        None
+    };
     let mut native = specs
         .iter()
         .any(|spec| spec.reads_native_changes(replay))
@@ -181,6 +186,10 @@ pub(super) async fn read<S: Sink>(
                     Some(reader) => Some(reader.block(number, hash, micros).await?),
                     None => None,
                 };
+                let keccak = match preimages.as_mut() {
+                    Some(reader) => Some(reader.block(block).await?),
+                    None => None,
+                };
                 // A projection that refused an earlier block is out for
                 // this date. Keep reading only for the remaining writers.
                 active.clear();
@@ -191,7 +200,9 @@ pub(super) async fn read<S: Sink>(
                         .filter_map(|(spec, error)| error.is_none().then_some(*spec)),
                 );
                 let mut outputs = if let Some(input) = inputs.as_mut() {
-                    input.project(block, raw, &active).await?
+                    input
+                        .project(block, raw, keccak.as_deref(), &active)
+                        .await?
                 } else {
                     let (id, bytes) = rx.next().await.ok_or_else(|| {
                         ScanError::Extended(format!("stream ended before block {number}"))
@@ -211,7 +222,7 @@ pub(super) async fn read<S: Sink>(
                         return Err(mismatch());
                     }
                     if capture {
-                        vec![block.capture(&bytes, raw.expect("native inputs"))]
+                        vec![block.capture(&bytes, raw.expect("native inputs"), keccak.as_deref())]
                     } else {
                         project(&bytes, chain, number, hash, micros, &active)
                             .map_err(ScanError::Extended)?
@@ -250,6 +261,9 @@ pub(super) async fn read<S: Sink>(
             .into());
         }
         if let Some(reader) = native.as_mut() {
+            reader.finish().await?;
+        }
+        if let Some(reader) = preimages.as_mut() {
             reader.finish().await?;
         }
         if let Some(input) = inputs.as_mut() {

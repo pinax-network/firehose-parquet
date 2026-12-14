@@ -298,3 +298,170 @@ async fn signed_s3_replay_reads_a_separate_prefix_and_preserves_raw_objects() {
     assert_eq!(server.objects("private/mainnet/balance_inputs/"), saved);
     assert!(server.objects("core/balance_inputs/").is_empty());
 }
+
+/// Model a lake with the optional raw table independently of the version
+/// of the build CLI in this workspace. Keep all the original call indexes.
+#[tokio::test(flavor = "multi_thread")]
+async fn public_preimages_are_pinned_for_token_capture_and_replay_only() {
+    use std::sync::Arc;
+
+    use deltalake_core::arrow::array::{
+        ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray,
+    };
+    use deltalake_core::kernel::{DataType, StructField};
+    use firehose_parquet::delta::{
+        create_table, DeltaIdentity, BLOCK_TYPE_PROPERTY, CHAIN_PROPERTY, DESCRIPTOR_PROPERTY,
+    };
+    use fireparq_derive::testing::{date, FileSpec, Lake};
+
+    const TABLE: &str = "keccak_preimages";
+    let dir = Scratch::new();
+    let inputs = dir.root("private");
+    let payloads = payloads();
+    build_payloads(
+        &dir.lake(),
+        dir.path(),
+        &payloads,
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    let lake = Lake::new(dir.lake().dir());
+    let blocks = lake.open("blocks").await;
+    let properties = blocks.snapshot().unwrap().metadata().configuration();
+    let identity = DeltaIdentity {
+        descriptor: properties[DESCRIPTOR_PROPERTY].clone(),
+        chain: properties[CHAIN_PROPERTY].clone(),
+        block_type: properties[BLOCK_TYPE_PROPERTY].clone(),
+        lane: None,
+    };
+    let columns = [
+        ("block_num", DataType::LONG),
+        ("block_number", DataType::LONG),
+        ("block_id", DataType::STRING),
+        ("timestamp", DataType::TIMESTAMP),
+        ("tx_index", DataType::LONG),
+        ("call_index", DataType::LONG),
+        ("hash", DataType::STRING),
+        ("preimage", DataType::STRING),
+        ("date", DataType::DATE),
+    ];
+    create_table(
+        lake.store().log_store(TABLE).unwrap(),
+        TABLE,
+        columns
+            .iter()
+            .map(|(name, ty)| StructField::new(*name, ty.clone(), false))
+            .collect(),
+        &identity,
+    )
+    .await
+    .unwrap();
+    let block = chain::decode(&payloads[0]);
+    let mut rows = Vec::new();
+    for tx in &block.transaction_traces {
+        for call in &tx.calls {
+            for (key, value) in &call.keccak_preimages {
+                rows.push((
+                    i64::from(tx.index),
+                    i64::from(call.index),
+                    format!("0x{key}"),
+                    format!("0x{value}"),
+                ));
+            }
+        }
+    }
+    rows.sort_unstable();
+    let n = rows.len();
+    assert!(n > 1);
+    let height = || Arc::new(Int64Array::from(vec![FIRST; n])) as ArrayRef;
+    let hash = firehose_parquet::encode::encode_hex(&block.hash);
+    let data = RecordBatch::try_from_iter([
+        ("block_num", height()),
+        ("block_number", height()),
+        (
+            "block_id",
+            Arc::new(StringArray::from(vec![hash.as_str(); n])),
+        ),
+        (
+            "timestamp",
+            Arc::new(
+                TimestampMicrosecondArray::from(vec![1_790_280_203_000_000; n])
+                    .with_timezone("UTC"),
+            ),
+        ),
+        (
+            "tx_index",
+            Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.0))),
+        ),
+        (
+            "call_index",
+            Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.1))),
+        ),
+        (
+            "hash",
+            Arc::new(StringArray::from_iter_values(rows.iter().map(|r| &r.2))),
+        ),
+        (
+            "preimage",
+            Arc::new(StringArray::from_iter_values(rows.iter().map(|r| &r.3))),
+        ),
+    ])
+    .unwrap();
+    let day = date(DAY);
+    // A declared but empty table cannot fall back to private preimages.
+    let server = Firehose::start("mainnet", &payloads);
+    let refused = capture(&dir, &inputs, &server).await;
+    assert_eq!(refused.status, Some(1), "{refused:?}");
+    assert!(refused.stdout.contains("raw Keccak"), "{refused:?}");
+    assert!(refused.of("date").is_empty());
+    lake.append(
+        TABLE,
+        vec![FileSpec::part(day, data.clone()).row_groups(23)],
+    )
+    .await;
+    capture(&dir, &inputs, &server).await.assert_ok();
+    drop(server);
+
+    let good = dir.root("public");
+    derive_core(
+        dir.path(),
+        &dir.lake(),
+        &good,
+        &[
+            "--balance-inputs",
+            &inputs.url(),
+            "--tables",
+            "erc20_balances",
+        ],
+        &[],
+    )
+    .await
+    .assert_ok();
+    assert_eq!(
+        DerivedTable::open(&good, "erc20_balances")
+            .await
+            .records_of(DAY),
+        276
+    );
+
+    // Even one missing entry breaks the digest on offline replay.
+    lake.replace(TABLE, day, vec![FileSpec::part(day, data.slice(1, n - 1))])
+        .await;
+    let refused = replay(&dir, &inputs, "erc20_balances").await;
+    assert_eq!(refused.status, Some(1), "{refused:?}");
+    assert!(refused.stdout.contains("raw Keccak"), "{refused:?}");
+    assert!(refused.of("date").is_empty());
+
+    // A negative call index must also fail before publishing any token date.
+    // A native-only run reads neither the table nor its columns.
+    let mut bad = data.columns().to_vec();
+    bad[5] = Arc::new(Int64Array::from(vec![-1; n]));
+    let bad = RecordBatch::try_new(data.schema(), bad).unwrap();
+    lake.replace(TABLE, day, vec![FileSpec::part(day, bad)])
+        .await;
+    let refused = replay(&dir, &inputs, "erc20_balances").await;
+    assert_eq!(refused.status, Some(1), "{refused:?}");
+    assert!(refused.stdout.contains(TABLE), "{refused:?}");
+    assert!(refused.of("date").is_empty());
+    replay(&dir, &inputs, "native_balances").await.assert_ok();
+}

@@ -38,7 +38,7 @@ differences between them.
 |---|---|---|---|---|
 | `erc20_transfers` | 1 | `(block_num, block_index)` | ERC-20 `Transfer(address,address,uint256)` receipt log of a successful transaction | `logs`, joined to `transactions` |
 | `native_transfers` | 1 | `(block_num, tx_index, call_index)` | `CALL` or `CREATE` of a successful transaction that moved a non-zero value and whose effects were kept, root calls included | `calls`, joined to `transactions` |
-| `erc20_balances` | 1 | `(block_num, contract_address, address)` | Inferred token balance of a holder at block end | `blocks` and Extended Firehose traces |
+| `erc20_balances` | 2 | `(block_num, contract_address, address)` | Inferred token balance of a holder at block end | `blocks` and Extended Firehose traces |
 | `native_balances` | 1 | `(block_num, address)` | Final persisted native balance of an affected account | `blocks` and Extended Firehose traces |
 | `erc20_balances_daily` | 1 | `(address, contract_address, valid_from)` | Interval of equal ERC-20 closes for a holder and token | `erc20_balances` |
 | `native_balances_daily` | 1 | `(address, valid_from)` | Interval of equal native closes for an account | `native_balances` |
@@ -91,8 +91,8 @@ fireparq derive core --source s3://eth-v1-datasets --output s3://eth-core-v1-dat
 
 Use the network's final Extended Firehose endpoint. The normal
 [Pinax credentials](authentication.md) are selected by destination.
-The lake omits details such as call-frame Keccak preimages that the
-projections need. The job reads original protobuf bytes for the lake's
+Raw tables alone omit details such as frame-local logs and original message
+lengths. The job reads original protobuf bytes for the lake's
 pinned range and checks each block's number, hash and time against the lake.
 Missing blocks, base detail, a different fork or a truncated stream fail
 the step without committing it. The two tables share one stream whenever
@@ -109,10 +109,10 @@ remainder, in 200 ms increments. Older ranges where all three times
 already agree retain their original precision. Balance rows always use
 the lake timestamp.
 
-The [pinned upstream code](https://github.com/pinax-network/substreams-evm-balances/tree/df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4)
+The [pinned upstream code](https://github.com/pinax-network/substreams-evm-balances/tree/2e30091816d1d9b01732bb2ce540aaf376b896d0)
 provides both rules. `native_balances::project` (0.7.12) resolves persisted
 changes including gas effects of failed transactions, block rewards and
-withdrawals. `erc20_balances::run_sized` (0.7.6) infers balances from
+withdrawals. `erc20_balances::run_sized` (0.7.7) infers balances from
 transfers and persisted storage, using the delivered block size. It omits
 uncertain observations. Neither table sums transfers.
 
@@ -153,7 +153,9 @@ flowchart TD
     capture --> inputs["Private balance_inputs<br/>one row per block"]
     changes --> native["Final persisted change by account"]
     inputs -->|"Corrections + digest"| native
-    inputs -->|"Frames, preimages, version, original length"| token["ERC-20 projection"]
+    maps["Shared raw keccak_preimages when present"] --> capture
+    maps --> token["ERC-20 projection"]
+    inputs -->|"Frames, Keccak digest or inline data, version, original length"| token
     blocks --> check["Match lake block and verify result"]
     native --> check
     token --> check
@@ -189,7 +191,14 @@ object missing from an already committed snapshot. Restore the exact
 private object from backup or capture into a fresh private root and switch
 after checking its coverage. Leave the original Delta log intact.
 
-**Private schema.** Version 1 of `balance_inputs` has one non-null row per
+**Decoder upgrade.** ERC-20 v0.7.7 checks the complete transfer and approval
+arguments, call flags and checkpoint preimages. The per-block ERC-20 decoder
+advances to version 2 and rebuilds by date. The native decoder stays at 1.
+Capture version 2 inputs before replay. A version 1 capture cannot prove it
+retained all the evidence required by the new rules. Use a fresh private
+prefix and verify its coverage before switching readers.
+
+**Private schema.** Version 2 of `balance_inputs` has one non-null row per
 block, keyed by `block_num` and partitioned by UTC `date`. Files contain at
 most 256 blocks with at most 16 per row group.
 
@@ -200,7 +209,7 @@ most 256 blocks with at most 16 per row group.
 | `native_digest` | binary | SHA-256 over block identity, raw reduction, corrections and expected native rows |
 | `producer_version`, `encoded_length` | long | Extended producer version and delivered block protobuf byte count |
 | `erc20_frames` | binary | Reduced EVM protobuf preserving projection-specific call structure, writes, logs and ordering |
-| `keccak_preimages` | binary | Verified 32- and 64-byte preimages used for storage inference, keyed by call position |
+| `keccak_preimages` | binary | SHA-256 of the shared raw transaction maps, or inline call-scoped evidence on a lake without those tables |
 | `erc20_digest` | binary | SHA-256 over block identity, ERC-20 inputs and expected token rows |
 
 Native replay reads the three raw change and system tables, selects the
@@ -210,8 +219,18 @@ retained. This accounts for cases such as failed-transaction gas effects
 where the raw persistence flag alone is insufficient. Native-only reads
 skip the ERC-20 payload. Token-only reads skip the native source tables.
 
-The token capture keeps the subset of Keccak evidence needed by the pinned
-projection. It reconstructs the call-scoped maps and runs the same Rust
+**Shared Keccak maps.** On a lake with the [raw Keccak tables](https://github.com/pinax-network/firehose-parquet/pull/774),
+capture compares every `keccak_preimages` entry with the Extended payload,
+including empty inputs and calls unrelated to token activity. The private
+column stores a 32-byte digest per block, including blocks with no pairs.
+Replay restores maps by block identity, transaction index and call index.
+Missing, extra, duplicated or changed entries fail the check. The projection
+does not vote on system calls or require their preimages. Native-only replay
+does not scan either Keccak table.
+
+On older lakes without the tables, capture retains the inline 32- and
+64-byte evidence needed by the pinned projection. This includes checkpoint
+array roots. Both paths reconstruct the call-scoped maps and run the same Rust
 projection with the **original** delivered length. A mismatch with the
 projection of the original block prevents capture. The digests detect
 drift or corruption on replay. Restrict writes to trusted capture workers.

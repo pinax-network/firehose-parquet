@@ -1,4 +1,4 @@
-//! Private replay material for the ERC20 projection pinned at df854c56.
+//! Replay material for the ERC20 projection pinned at 2e300918.
 //!
 //! This is a projection, never a replacement Extended block. The caller must
 //! pass the ORIGINAL delivered length to run_sized and certify the output at
@@ -9,6 +9,9 @@ use std::collections::BTreeSet;
 use firehose_protos::sf::ethereum::r#type::v2 as eth;
 use prost::Message;
 use tiny_keccak::{Hasher, Keccak};
+
+mod shared;
+pub(crate) use shared::RawPreimage;
 
 pub(crate) struct Packed {
     pub(crate) producer_version: i64,
@@ -46,12 +49,20 @@ fn decode(bytes: &[u8]) -> Result<eth::Block, String> {
     Ok(block)
 }
 
-pub(crate) fn pack(bytes: &[u8]) -> Result<Packed, String> {
+#[cfg(test)]
+fn pack(bytes: &[u8]) -> Result<Packed, String> {
+    pack_with_raw(bytes, None)
+}
+
+pub(crate) fn pack_with_raw(bytes: &[u8], raw: Option<&[RawPreimage]>) -> Result<Packed, String> {
     let mut block = decode(bytes)?;
-    let mut preimages = Vec::new();
+    let mut preimages = match raw {
+        Some(rows) => shared::capture(&block, rows)?.to_vec(),
+        None => Vec::new(),
+    };
     let mut frame = 0_u32;
     for tx in &mut block.transaction_traces {
-        let reads = read_holders(tx);
+        let reads = raw.is_none().then(|| read_holders(tx));
         let failed_auth = tx.status != SUCCEEDED
             && tx.r#type == eth::transaction_trace::Type::TrxTypeSetCode as i32;
         // infer::cut_possible tests the total lengths *within* a transaction.
@@ -62,8 +73,8 @@ pub(crate) fn pack(bytes: &[u8]) -> Result<Packed, String> {
         let long_out =
             block.ver >= 5 && internal().map(|c| c.return_data.len()).sum::<usize>() > (25 << 19);
         for c in &mut tx.calls {
-            if tx.status == SUCCEEDED {
-                extract(frame, c, &reads, &mut preimages)?;
+            if let Some(reads) = reads.as_ref().filter(|_| tx.status == SUCCEEDED) {
+                extract(frame, c, reads, &mut preimages)?;
             }
             c.keccak_preimages.clear();
             frame = frame.checked_add(1).ok_or("too many ERC20 calls")?;
@@ -145,9 +156,7 @@ fn removals(changes: &mut Vec<eth::CodeChange>) {
 
 fn compact_call(c: &mut eth::Call, failed_auth: bool, long_in: bool, long_out: bool) {
     c.gas_consumed = 0;
-    c.executed_code = false;
     c.address_delegates_to = None;
-    c.status_reverted = false;
     c.failure_reason.clear();
     ordinals(&mut c.balance_changes);
     // Failed SetCode persistence and its self-authorization retry inspect
@@ -164,9 +173,15 @@ fn compact_call(c: &mut eth::Call, failed_auth: bool, long_in: bool, long_out: b
         log.block_index = 0;
     }
     if c.depth == 0 || !long_in {
-        // mint/burn, destruction, withdraw, and both reads are the only
-        // argument consumers. For balanceOf, 36 and >36 differ on dirty ABI.
+        // Keep one byte past each exact transfer ABI to distinguish trailing
+        // data. Paired transfers and approvals always have writes.
         let cap = match c.input.get(..4) {
+            Some([0xa9, 0x05, 0x9c, 0xbb] | [0x09, 0x5e, 0xa7, 0xb3])
+                if !c.storage_changes.is_empty() =>
+            {
+                69
+            }
+            Some([0x23, 0xb8, 0x72, 0xdd]) if !c.storage_changes.is_empty() => 101,
             Some([0x40, 0xc1, 0x0f, 0x19] | [0x9d, 0xc2, 0x9f, 0xac]) => 68,
             Some(
                 [0xf3, 0xbd, 0xc2, 0x28]
@@ -254,8 +269,14 @@ fn extract(
         let scan_only = key.bytes().any(|b| b.is_ascii_uppercase());
         let write = !scan_only && wanted.contains(&hash);
         let read = if data.len() == 32 {
+            // MiniMe checkpoints use keccak(length_key) + old_length.
+            // The hash itself need not occur in the storage writes.
+            let checkpoint = !scan_only && wanted.contains(data.as_slice());
             // Solady: holder || eight zeros || nonzero seed.
             if data[..20] == [0; 20] || data[20..28] != [0; 8] || data[28..] == [0; 4] {
+                if checkpoint {
+                    verified.push((scan_only, data, hash, true));
+                }
                 continue;
             }
             if write {
@@ -263,7 +284,7 @@ fn extract(
                 slot[28..].copy_from_slice(&data[28..]);
                 nested.insert(slot);
             }
-            reads.contains(&data[..20])
+            checkpoint || reads.contains(&data[..20])
         } else {
             let solidity = data[..12] == [0; 12];
             let vyper = data[..24] == [0; 24] && data[32..44] == [0; 12];
@@ -292,7 +313,17 @@ fn extract(
     Ok(())
 }
 
-pub(crate) fn unpack(version: i64, frames: &[u8], preimages: &[u8]) -> Result<Vec<u8>, String> {
+#[cfg(test)]
+fn unpack(version: i64, frames: &[u8], preimages: &[u8]) -> Result<Vec<u8>, String> {
+    unpack_with_raw(version, frames, preimages, None)
+}
+
+pub(crate) fn unpack_with_raw(
+    version: i64,
+    frames: &[u8],
+    preimages: &[u8],
+    raw: Option<&[RawPreimage]>,
+) -> Result<Vec<u8>, String> {
     let mut block = decode(frames)?;
     if version != i64::from(block.ver) || preimages.len() > MAX_BYTES {
         return Err("invalid ERC20 input version or size".into());
@@ -306,6 +337,18 @@ pub(crate) fn unpack(version: i64, frames: &[u8], preimages: &[u8]) -> Result<Ve
     {
         return Err("embedded ERC20 preimage map".into());
     }
+    if let Some(rows) = raw {
+        shared::restore(&mut block, rows, preimages)?;
+    } else {
+        restore_inline(&mut block, preimages)?;
+    }
+    if block.encoded_len() > MAX_BYTES {
+        return Err("oversized ERC20 replay block".into());
+    }
+    Ok(block.encode_to_vec())
+}
+
+fn restore_inline(block: &mut eth::Block, preimages: &[u8]) -> Result<(), String> {
     // Walk both sorted streams once. A repeated call index in a later
     // transaction must never recover the earlier call's preimages.
     let mut calls = block
@@ -353,10 +396,7 @@ pub(crate) fn unpack(version: i64, frames: &[u8], preimages: &[u8]) -> Result<Ve
             return Err("duplicate ERC20 preimage key".into());
         }
     }
-    if block.encoded_len() > MAX_BYTES {
-        return Err("oversized ERC20 replay block".into());
-    }
-    Ok(block.encode_to_vec())
+    Ok(())
 }
 
 #[cfg(test)]

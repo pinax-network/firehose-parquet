@@ -157,3 +157,89 @@ fn invalid_input_and_malformed_or_unscoped_preimages_fail_closed() {
     record(&mut b.transaction_traces[0].calls[0], &[1; 32]);
     assert!(unpack(5, &b.encode_to_vec(), &[]).is_err());
 }
+
+#[test]
+fn shared_raw_maps_are_complete_order_independent_and_cannot_be_replaced_by_inline_data() {
+    let mut b = block();
+    let mut raw = Vec::new();
+    for (i, data) in [vec![], vec![1; 77], vec![2; 64]].into_iter().enumerate() {
+        let mut call = eth::Call {
+            index: 1,
+            ..Default::default()
+        };
+        let key = record(&mut call, &data);
+        b.transaction_traces.push(tx(i as u32, vec![call]));
+        raw.push(RawPreimage {
+            tx_index: i as u32,
+            call_index: 1,
+            hash: format!("0x{}", ::hex::encode(key)),
+            preimage: format!("0x{}", ::hex::encode(data)),
+        });
+    }
+    let bytes = b.encode_to_vec();
+    let p = pack_with_raw(&bytes, Some(&raw)).unwrap();
+    assert_eq!(p.preimages.len(), 32);
+    raw.reverse();
+    let replay = |rows| unpack_with_raw(p.producer_version, &p.frames, &p.preimages, rows);
+    let restored = decode(&replay(Some(&raw)).unwrap()).unwrap();
+    for (a, b) in restored
+        .transaction_traces
+        .iter()
+        .zip(&b.transaction_traces)
+    {
+        assert_eq!(a.calls[0].keccak_preimages, b.calls[0].keccak_preimages);
+    }
+    assert!(replay(None).is_err());
+    assert!(replay(Some(&raw[1..])).is_err());
+    assert!(pack_with_raw(&bytes, Some(&raw[1..])).is_err());
+    let mut invalid = raw.clone();
+    invalid[0].call_index = 2;
+    assert!(pack_with_raw(&bytes, Some(&invalid)).is_err());
+    invalid[0].call_index = 1;
+    invalid[0].preimage.push_str("01");
+    assert!(replay(Some(&invalid)).is_err());
+    assert!(pack_with_raw(&bytes, Some(&invalid)).is_err());
+    raw.push(raw[0].clone());
+    assert!(pack_with_raw(&bytes, Some(&raw)).is_err());
+}
+
+#[test]
+fn empty_shared_maps_still_bind_the_lake_inventory() {
+    let bytes = block().encode_to_vec();
+    let p = pack_with_raw(&bytes, Some(&[])).unwrap();
+    assert_eq!(p.preimages.len(), 32);
+    assert!(unpack_with_raw(5, &p.frames, &p.preimages, None).is_err());
+    assert!(unpack_with_raw(5, &p.frames, &[], Some(&[])).is_err());
+}
+
+#[test]
+fn legacy_inputs_preserve_transfer_abi_bounds_and_checkpoint_roots() {
+    for (selector, len) in [
+        ([0xa9, 0x05, 0x9c, 0xbb], 68),
+        ([0x23, 0xb8, 0x72, 0xdd], 100),
+        ([0x09, 0x5e, 0xa7, 0xb3], 68),
+    ] {
+        for excess in [0, 8] {
+            let mut c = eth::Call {
+                executed_code: true,
+                status_reverted: true,
+                ..Default::default()
+            };
+            let mut input = selector.to_vec();
+            input.resize(len + excess, 1);
+            c.input = input.into();
+            let key = record(&mut c, &[7; 32]);
+            c.storage_changes.push(eth::StorageChange {
+                key: vec![7; 32].into(),
+                ..Default::default()
+            });
+            let mut b = block();
+            b.transaction_traces.push(tx(1, vec![c]));
+            let restored = restore(&pack(&b.encode_to_vec()).unwrap());
+            let frame = &restored.transaction_traces[0].calls[0];
+            assert_eq!(frame.input.len(), len + usize::from(excess > 0));
+            assert!(frame.executed_code && frame.status_reverted);
+            assert!(frame.keccak_preimages.contains_key(&::hex::encode(key)));
+        }
+    }
+}

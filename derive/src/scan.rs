@@ -56,6 +56,7 @@
 
 pub(crate) mod balances;
 mod inputs;
+pub(crate) mod keccak;
 pub(crate) mod native;
 
 use std::cmp::Ordering;
@@ -512,7 +513,11 @@ impl Order {
                         .map(|(column, last)| column[row].cmp(last))
                         .find(|order| order.is_ne())
                         == Some(Ordering::Greater));
-            if self.started && !after && !(block == self.block && native::unordered(self.table)) {
+            if self.started
+                && !after
+                && !(block == self.block
+                    && (native::unordered(self.table) || self.table == keccak::TABLE.name))
+            {
                 let position = |block: i64, values: Vec<i64>| Position {
                     block,
                     key: self.key.iter().copied().zip(values).collect(),
@@ -945,6 +950,13 @@ pub async fn derive_all<S: Sink>(
         for table in native::TABLES {
             source.refresh_table(table.name).await?;
         }
+    }
+    if specs
+        .iter()
+        .any(|s| keccak::needed(s, source.inputs().is_some()))
+        && source.has_keccak()?
+    {
+        source.refresh_table(keccak::TABLE.name).await?;
     }
     // Every table again, also one whose rows failed before the file was
     // missed: the files it is read from now are other files.
