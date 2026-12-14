@@ -40,7 +40,7 @@ differences between them.
 |---|---|---|---|---|
 | `erc20_transfers` | 1 | `(block_num, block_index)` | ERC-20 `Transfer(address,address,uint256)` receipt log of a successful transaction | `logs`, joined to `transactions` |
 | `native_transfers` | 1 | `(block_num, tx_index, call_index)` | `CALL` or `CREATE` of a successful transaction that moved a non-zero value and whose effects were kept, root calls included | `calls`, joined to `transactions` |
-| `erc20_balances` | 1 | `(block_num, contract_address, address)` | Inferred token balance of a holder at block end | `blocks` and Extended Firehose traces |
+| `erc20_balances` | 2 | `(block_num, contract_address, address)` | Inferred token balance of a holder at block end | `blocks` and Extended Firehose traces |
 | `native_balances` | 1 | `(block_num, address)` | Final persisted native balance of an affected account | `blocks` and Extended Firehose traces |
 | `erc20_balances_daily` | 1 | `(address, contract_address, valid_from)` | Interval of equal ERC-20 closes for a holder and token | `erc20_balances` |
 | `native_balances_daily` | 1 | `(address, valid_from)` | Interval of equal native closes for an account | `native_balances` |
@@ -111,12 +111,18 @@ remainder, in 200 ms increments. Older ranges where all three times
 already agree retain their original precision. Balance rows always use
 the lake timestamp.
 
-The [pinned upstream code](https://github.com/pinax-network/substreams-evm-balances/tree/df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4)
+The [pinned upstream code](https://github.com/pinax-network/substreams-evm-balances/tree/2e30091816d1d9b01732bb2ce540aaf376b896d0)
 provides both rules. `native_balances::project` (0.7.12) resolves persisted
 changes including gas effects of failed transactions, block rewards and
-withdrawals. `erc20_balances::run_sized` (0.7.6) infers balances from
+withdrawals. `erc20_balances::run_sized` (0.7.7) infers balances from
 transfers and persisted storage, using the delivered block size. It omits
 uncertain observations. Neither table sums transfers.
+
+The ERC-20 decoder at revision 2 uses paired storage evidence for B-20,
+checkpoint appends and some packed balances. The upgrade replaces
+`erc20_balances` one date at a time, starting at the head. Allow the
+backfill to finish before rebuilding `erc20_balances_daily` from the new
+input revision. Native balances and both transfer tables stay at revision 1.
 
 `amount` is the absolute end-of-block value in raw units as an exact
 unsigned decimal string. An observed zero is a row. A missing row says

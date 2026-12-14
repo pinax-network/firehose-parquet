@@ -16,6 +16,12 @@ empty when the release is cut.
 
 ## Fixes
 
+- Recover additional ERC-20 observations with the paired storage checks in
+  [substreams-evm-balances #186](https://github.com/pinax-network/substreams-evm-balances/pull/186).
+  Decoder revision 2 rebuilds `erc20_balances` by date. Plan a rebuild of
+  `erc20_balances_daily` once the per-block history is consistent. The
+  native decoder and all public column layouts stay unchanged.
+
 ## Performance
 
 ## Internal
