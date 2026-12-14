@@ -515,18 +515,15 @@ fn all_encodings() -> [EncodeBytes; 4] {
     ]
 }
 
-/// Every mapper option combination, as `(options, legacy positional args)`.
-/// `opt_in_tables` always selects every group (`--with-gas-changes`,
-/// `--with-account-creations`, `--with-system-nonce-changes`): the inventory
-/// every EVM dataset had before the settings existed, so the pinned digests
-/// below still hold it byte for byte.
-fn option_matrix() -> Vec<MapperOptions> {
+/// Every mapper option combination for one selection of EVM table groups.
+/// Historical pins use the original twenty-table Extended inventory.
+fn option_matrix(opt_in_tables: OptInTables) -> Vec<MapperOptions> {
     let mut options = Vec::new();
     for encode_bytes in all_encodings() {
         for bits in 0..32_u8 {
             options.push(MapperOptions {
                 extended: bits & 1 != 0,
-                opt_in_tables: OptInTables::ALL,
+                opt_in_tables,
                 with_votes: bits & 2 != 0,
                 include_fork_step: bits & 4 != 0,
                 encode_bytes: encode_bytes.clone(),
@@ -628,8 +625,11 @@ fn inventory_lines_with(
     lines
 }
 
-fn schema_digest(project: impl Fn(ChainKind, &str, &Schema) -> Option<Schema>) -> String {
-    schema_digest_where(|_| true, |_| true, project)
+fn schema_digest(
+    opt_in_tables: OptInTables,
+    project: impl Fn(ChainKind, &str, &Schema) -> Option<Schema>,
+) -> String {
+    schema_digest_where(opt_in_tables, |_| true, |_| true, project)
 }
 
 /// The families that existed when the historical digests were pinned, less
@@ -640,6 +640,7 @@ fn pre_sec_family(kind: ChainKind) -> bool {
 }
 
 fn schema_digest_where(
+    opt_in_tables: OptInTables,
     include_family: impl Fn(ChainKind) -> bool,
     include: impl Fn(&MapperOptions) -> bool,
     project: impl Fn(ChainKind, &str, &Schema) -> Option<Schema>,
@@ -649,7 +650,7 @@ fn schema_digest_where(
         .into_iter()
         .filter(|kind| include_family(*kind))
     {
-        for options in option_matrix()
+        for options in option_matrix(opt_in_tables)
             .into_iter()
             .filter(|options| include(options))
         {
@@ -673,7 +674,7 @@ fn schema_digest_where(
 #[test]
 fn create_mapper_matches_the_legacy_constructor_dispatch_for_every_option() {
     for kind in ChainKind::ALL {
-        for options in option_matrix() {
+        for options in option_matrix(OptInTables::ALL) {
             let mut current = kind.create_mapper(options.clone());
             let mut previous = legacy::create_mapper(
                 kind.label(),
@@ -709,10 +710,16 @@ fn create_mapper_matches_the_legacy_constructor_dispatch_for_every_option() {
 /// change.
 #[test]
 fn every_mapper_schema_matches_the_pinned_digest() {
-    assert_eq!(
-        schema_digest(|_, _, schema| Some(schema.clone())),
-        CURRENT_SCHEMA_DIGEST
-    );
+    for (tables, expected) in [
+        (OptInTables::LEGACY, CURRENT_SCHEMA_DIGEST),
+        (OptInTables::ALL, WITH_KECCAK_SCHEMA_DIGEST),
+    ] {
+        assert_eq!(
+            schema_digest(tables, |_, _, schema| Some(schema.clone())),
+            expected,
+            "{tables:?}"
+        );
+    }
 }
 
 /// The final-only half of the matrix (`--final-blocks-only=true`, no
@@ -726,6 +733,7 @@ fn every_mapper_schema_matches_the_pinned_digest() {
 fn final_only_schemas_match_the_pinned_pre_stream_ordinal_digest() {
     assert_eq!(
         schema_digest_where(
+            OptInTables::LEGACY,
             pre_sec_family,
             |options| !options.include_fork_step,
             |_, _, schema| Some(schema.clone())
@@ -743,7 +751,12 @@ fn final_only_schemas_match_the_pinned_pre_stream_ordinal_digest() {
 #[test]
 fn removing_appended_audit_columns_restores_the_pre_550_schemas() {
     assert_eq!(
-        schema_digest_where(pre_sec_family, |_| true, without_appended_columns),
+        schema_digest_where(
+            OptInTables::LEGACY,
+            pre_sec_family,
+            |_| true,
+            without_appended_columns
+        ),
         PRE_550_SCHEMA_DIGEST_WITHOUT_RESTRUCTURED
     );
 }
@@ -757,6 +770,7 @@ fn removing_appended_audit_columns_restores_the_pre_550_schemas() {
 fn hypercore_schemas_match_the_pinned_digest() {
     assert_eq!(
         schema_digest_where(
+            OptInTables::LEGACY,
             |kind| kind == ChainKind::Hypercore,
             |options| options.encode_bytes == EncodeBytes::Hex,
             |_, _, schema| Some(schema.clone())
@@ -929,15 +943,21 @@ fn decimal_columns_name_unsigned_columns_of_their_family() {
 /// change of a Delta column type, and record that change.
 #[test]
 fn every_delta_data_schema_matches_the_pinned_digest() {
-    assert_eq!(
-        schema_digest(|kind, table, schema| Some(
-            kind.profile()
-                .delta_types()
-                .data_schema(table, schema)
-                .unwrap()
-        )),
-        DELTA_DATA_SCHEMA_DIGEST
-    );
+    for (tables, expected) in [
+        (OptInTables::LEGACY, DELTA_DATA_SCHEMA_DIGEST),
+        (OptInTables::ALL, WITH_KECCAK_DELTA_DATA_SCHEMA_DIGEST),
+    ] {
+        assert_eq!(
+            schema_digest(tables, |kind, table, schema| Some(
+                kind.profile()
+                    .delta_types()
+                    .data_schema(table, schema)
+                    .unwrap()
+            )),
+            expected,
+            "{tables:?}"
+        );
+    }
 }
 
 /// Adding a family must leave every other family's schemas unchanged (#711).
@@ -949,6 +969,7 @@ fn every_delta_data_schema_matches_the_pinned_digest() {
 fn pre_sec_families_reproduce_their_pre_sec_digests() {
     assert_eq!(
         schema_digest_where(
+            OptInTables::LEGACY,
             pre_sec_family,
             |_| true,
             |_, _, schema| Some(schema.clone())
@@ -958,6 +979,7 @@ fn pre_sec_families_reproduce_their_pre_sec_digests() {
     );
     assert_eq!(
         schema_digest_where(
+            OptInTables::LEGACY,
             pre_sec_family,
             |_| true,
             |kind, table, schema| Some(
@@ -996,6 +1018,7 @@ fn each_later_family_reproduces_its_own_pinned_digests() {
     ] {
         assert_eq!(
             schema_digest_where(
+                OptInTables::LEGACY,
                 |kind| kind == family,
                 |_| true,
                 |_, _, schema| Some(schema.clone())
@@ -1005,6 +1028,7 @@ fn each_later_family_reproduces_its_own_pinned_digests() {
         );
         assert_eq!(
             schema_digest_where(
+                OptInTables::LEGACY,
                 |kind| kind == family,
                 |_| true,
                 |kind, table, schema| Some(
@@ -1040,11 +1064,12 @@ fn without_opt_in_tables_only_their_evm_tables_leave_the_inventory() {
             system_nonce_changes: false,
             ..OptInTables::ALL
         },
+        OptInTables::LEGACY,
         OptInTables::default(),
     ];
     for kind in ChainKind::ALL {
         let types = kind.profile().delta_types();
-        for options in option_matrix() {
+        for options in option_matrix(OptInTables::ALL) {
             let inventory = |opt_in_tables: OptInTables| {
                 let mut mapper = kind.create_mapper(MapperOptions {
                     opt_in_tables,
@@ -1080,6 +1105,13 @@ fn without_opt_in_tables_only_their_evm_tables_leave_the_inventory() {
         }
     }
 }
+
+// The full inventory adds only the two opt-in Keccak tables. Check both
+// representations alongside the original pins in every option combination.
+const WITH_KECCAK_SCHEMA_DIGEST: &str =
+    "002af914a24f14cc26e0664ac4b232d6aead37d54affaad722740b48a3d46001";
+const WITH_KECCAK_DELTA_DATA_SCHEMA_DIGEST: &str =
+    "baa01ed1d7d073de7b618cf2d782c29e0a6def806b86ce4981ae226872af5ad9";
 
 // Re-pinned when Tron was removed (#747): every value below but
 // `HYPERCORE_SCHEMA_DIGEST` (hex only, unchanged) is the same loop on origin/main

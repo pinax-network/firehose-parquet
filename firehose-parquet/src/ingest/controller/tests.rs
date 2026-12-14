@@ -1087,16 +1087,35 @@ fn a_stream_differing_only_by_opt_in_tables_names_the_settings() {
          --with-system-nonce-changes (WITH_SYSTEM_NONCE_CHANGES)"
     );
 
-    // A dataset with every table (extended output by v1.6.0 or earlier),
-    // resumed with only `--with-gas-changes`.
-    let all = with_groups(&EVM_OPT_IN_TABLES);
+    // Extended output by v1.6.0 or earlier had all three legacy groups.
+    let legacy = with_groups(&[
+        EVM_GAS_CHANGE_TABLES,
+        EVM_ACCOUNT_CREATION_TABLES,
+        EVM_SYSTEM_NONCE_CHANGE_TABLES,
+    ]);
     assert_eq!(
-        refusal(&all, &gas),
+        refusal(&legacy, &gas),
         "this dataset has the EVM tables account_creations, system_account_creations and \
          system_nonce_changes, which build writes only with --with-account-creations \
          (WITH_ACCOUNT_CREATIONS=true) and --with-system-nonce-changes \
          (WITH_SYSTEM_NONCE_CHANGES=true); set them on every run of this dataset"
     );
+    let all = with_groups(&EVM_OPT_IN_TABLES);
+    assert_eq!(
+        refusal(&legacy, &all),
+        "this dataset has no EVM tables keccak_preimages and system_keccak_preimages; \
+         run it without --with-keccak-preimages (WITH_KECCAK_PREIMAGES)"
+    );
+    assert_eq!(
+        refusal(&all, &legacy),
+        "this dataset has the EVM tables keccak_preimages and system_keccak_preimages, \
+         which build writes only with --with-keccak-preimages (WITH_KECCAK_PREIMAGES=true); \
+         set it on every run of this dataset"
+    );
+    let mut partial = all.clone();
+    partial.tables.remove("system_keccak_preimages");
+    assert_eq!(refusal(&partial, &legacy), STREAM_MISMATCH);
+    assert_eq!(refusal(&all, &partial), STREAM_MISMATCH);
     // One group missing and another in excess.
     let accounts = with_groups(&[EVM_ACCOUNT_CREATION_TABLES]);
     assert_eq!(

@@ -191,6 +191,16 @@ fn chain_notes(kind: ChainKind) -> &'static [&'static str] {
 const TABLE_DESCRIPTIONS: &[(ChainKind, &str, &str)] = &[
     (
         ChainKind::Evm,
+        "keccak_preimages",
+        "Keccak hash and input bytes recorded by the producer, ordered by transaction, call and hash.",
+    ),
+    (
+        ChainKind::Evm,
+        "system_keccak_preimages",
+        "Keccak pairs in system calls, ordered by position in the block's system calls and hash. Join with system_calls on block identity and begin_ordinal.",
+    ),
+    (
+        ChainKind::Evm,
         "system_calls",
         "System table: block-level events without `tx_hash`.",
     ),
@@ -1817,7 +1827,7 @@ struct Toggles {
 impl Toggles {
     /// Every table: `--without-extended` and `--without-votes` unset, and
     /// `--with-gas-changes`, `--with-account-creations` and
-    /// `--with-system-nonce-changes` set.
+    /// `--with-system-nonce-changes` and `--with-keccak-preimages` set.
     fn defaults(kind: ChainKind) -> Self {
         Self {
             extended: true,
@@ -1843,10 +1853,11 @@ impl Toggles {
 
 /// Every selection of the opt-in EVM table groups.
 fn opt_in_selections() -> impl Iterator<Item = OptInTables> {
-    (0..8_u8).map(|bits| OptInTables {
+    (0..16_u8).map(|bits| OptInTables {
         gas_changes: bits & 1 != 0,
         account_creations: bits & 2 != 0,
         system_nonce_changes: bits & 4 != 0,
+        keccak_preimages: bits & 8 != 0,
     })
 }
 
@@ -2495,8 +2506,8 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
          struct fields the same way. Nullable refers to the column itself.\n\
          - Conditional tables are marked: EVM extended tables are omitted with \
          `--without-extended`, and the EVM extended tables marked off by default are \
-         written only with their flag (`--with-gas-changes`, `--with-account-creations` or \
-         `--with-system-nonce-changes`); Solana `vote_transactions` is omitted with \
+         written only with their flag (`--with-gas-changes`, `--with-account-creations`, \
+         `--with-system-nonce-changes` or `--with-keccak-preimages`); Solana `vote_transactions` is omitted with \
          `--without-votes`. Every \
          other table is always part of the mapper's output; a table only gets files for \
          flushes in which it has rows.\n\n\

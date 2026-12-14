@@ -1,7 +1,7 @@
 use arrow::datatypes::{DataType, Field, Schema};
 use firehose_parquet::encode::{bytes_data_type, BytesListColumn, EncodeBytes};
 use firehose_parquet::ingest::{
-    EvmOptInGroup, EVM_ACCOUNT_CREATION_TABLES, EVM_GAS_CHANGE_TABLES,
+    EvmOptInGroup, EVM_ACCOUNT_CREATION_TABLES, EVM_GAS_CHANGE_TABLES, EVM_KECCAK_PREIMAGE_TABLES,
     EVM_SYSTEM_NONCE_CHANGE_TABLES,
 };
 use firehose_parquet::traits::{
@@ -431,6 +431,36 @@ pub fn system_account_creations_schema(include_fork_step: bool, encoding: &Encod
     Schema::new(fields)
 }
 
+pub fn keccak_preimages_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+    let bd = bytes_data_type(encoding);
+    let mut fields = canonical_fields_with_encoding(encoding);
+    fields.extend([
+        Field::new("block_number", DataType::UInt64, false),
+        Field::new("tx_hash", bd.clone(), false),
+        Field::new("tx_index", DataType::UInt32, false),
+        Field::new("call_index", DataType::UInt32, false),
+        Field::new("hash", bd.clone(), false),
+        Field::new("preimage", bd, false),
+    ]);
+    push_fork_step_field(&mut fields, include_fork_step);
+    Schema::new(fields)
+}
+
+pub fn system_keccak_preimages_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
+    let bd = bytes_data_type(encoding);
+    let mut fields = canonical_fields_with_encoding(encoding);
+    fields.extend([
+        Field::new("block_number", DataType::UInt64, false),
+        Field::new("system_call_index", DataType::UInt32, false),
+        Field::new("call_index", DataType::UInt32, false),
+        Field::new("begin_ordinal", DataType::UInt64, false),
+        Field::new("hash", bd.clone(), false),
+        Field::new("preimage", bd, false),
+    ]);
+    push_fork_step_field(&mut fields, include_fork_step);
+    Schema::new(fields)
+}
+
 /// Standard table names (available at BASE detail level).
 pub const BASE_TABLE_NAMES: [&str; 6] = [
     "blocks",
@@ -443,8 +473,8 @@ pub const BASE_TABLE_NAMES: [&str; 6] = [
 
 /// Which opt-in groups of extended tables a mapper declares
 /// ([`firehose_parquet::ingest::EVM_OPT_IN_TABLES`]): `--with-gas-changes`,
-/// `--with-account-creations` and `--with-system-nonce-changes`. Current EVM
-/// Firehose blocks fill none of these tables. The default selects none.
+/// `--with-account-creations`, `--with-system-nonce-changes` and
+/// `--with-keccak-preimages`. The default selects none.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct OptInTables {
     /// `gas_changes` and `system_gas_changes`.
@@ -453,24 +483,33 @@ pub struct OptInTables {
     pub account_creations: bool,
     /// `system_nonce_changes`.
     pub system_nonce_changes: bool,
+    /// `keccak_preimages` and `system_keccak_preimages`.
+    pub keccak_preimages: bool,
 }
 
 impl OptInTables {
-    /// Every group: the inventory of extended output by v1.6.0 or earlier,
-    /// [`EXTENDED_TABLE_NAMES`].
-    pub const ALL: Self = Self {
+    /// The inventory of extended output by v1.6.0 or earlier.
+    pub const LEGACY: Self = Self {
         gas_changes: true,
         account_creations: true,
         system_nonce_changes: true,
+        keccak_preimages: false,
+    };
+
+    /// Every group, for the complete [`EXTENDED_TABLE_NAMES`] inventory.
+    pub const ALL: Self = Self {
+        keccak_preimages: true,
+        ..Self::LEGACY
     };
 
     /// Each group with whether it is selected, in the order of
     /// [`firehose_parquet::ingest::EVM_OPT_IN_TABLES`].
-    pub fn groups(self) -> [(EvmOptInGroup, bool); 3] {
+    pub fn groups(self) -> [(EvmOptInGroup, bool); 4] {
         [
             (EVM_GAS_CHANGE_TABLES, self.gas_changes),
             (EVM_ACCOUNT_CREATION_TABLES, self.account_creations),
             (EVM_SYSTEM_NONCE_CHANGE_TABLES, self.system_nonce_changes),
+            (EVM_KECCAK_PREIMAGE_TABLES, self.keccak_preimages),
         ]
     }
 
@@ -485,7 +524,7 @@ impl OptInTables {
 
 /// Extended table names (available at EXTENDED detail level), every
 /// [`OptInTables`] group included.
-pub const EXTENDED_TABLE_NAMES: [&str; 20] = [
+pub const EXTENDED_TABLE_NAMES: [&str; 22] = [
     "blocks",
     "transactions",
     "logs",
@@ -499,6 +538,7 @@ pub const EXTENDED_TABLE_NAMES: [&str; 20] = [
     "nonce_changes",
     "gas_changes",
     "account_creations",
+    "keccak_preimages",
     "system_calls",
     "system_balance_changes",
     "system_code_changes",
@@ -506,4 +546,5 @@ pub const EXTENDED_TABLE_NAMES: [&str; 20] = [
     "system_nonce_changes",
     "system_gas_changes",
     "system_account_creations",
+    "system_keccak_preimages",
 ];

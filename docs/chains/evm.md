@@ -13,6 +13,7 @@ For a failed or reverted transaction, `fireparq` writes:
 | `transactions` | the transaction, with `status` `FAILED` or `REVERTED` |
 | `logs` | none observed: the mapper writes whatever receipt logs Firehose gives, and none has been seen for a failed transaction (Ethereum, Base and BSC samples). That is the data, not a rule `fireparq` enforces: filter on `transactions.status`, as the [derived tables](../derived-tables.md) do |
 | `calls` | every call (`status_failed` / `state_reverted` tell you what happened) |
+| `keccak_preimages` | all recorded pairs, including those from reverted calls, with `--with-keccak-preimages` |
 | `gas_changes` | every gas change (the gas was consumed and paid for), with `--with-gas-changes` |
 | `balance_changes` | root-call changes with reason `GAS_BUY`, `GAS_REFUND`, `REWARD_TRANSACTION_FEE`, or `INCREASE_MINT` (OP Stack deposits keep their mint when they fail) |
 | `nonce_changes` | the sender's nonce increment (the root call's earliest nonce change), plus one per accepted EIP-7702 authorization |
@@ -94,11 +95,12 @@ when the upstream source omits `Log.index` at a lower detail level.
 
 ## Opt-in tables
 
-Five extended tables are written only with a flag, off by default, because
-current EVM Firehose blocks never fill them:
+Extended ingestion offers four optional groups. The Keccak tables can be
+large. The other five tables are usually empty on current producers.
 
-| Tables | Flag | Why current blocks have none |
+| Tables | Flag | Details |
 |---|---|---|
+| `keccak_preimages`, `system_keccak_preimages` | `--with-keccak-preimages` (`WITH_KECCAK_PREIMAGES=true`) | [Keccak preimages](#keccak-preimages) |
 | `gas_changes`, `system_gas_changes` | `--with-gas-changes` (`WITH_GAS_CHANGES=true`) | [Gas-change tables](#gas-change-tables) |
 | `account_creations`, `system_account_creations` | `--with-account-creations` (`WITH_ACCOUNT_CREATIONS=true`) | [Account-creation tables](#account-creation-tables) |
 | `system_nonce_changes` | `--with-system-nonce-changes` (`WITH_SYSTEM_NONCE_CHANGES=true`) | [System nonce changes](#system-nonce-changes) |
@@ -111,7 +113,7 @@ dataset on every run:
 
 | Dataset | Run with | Otherwise `build` refuses to start with |
 |---|---|---|
-| Created with extended output by v1.5.1 or earlier | all three flags | `this dataset has the EVM tables ..., which build writes only with ...; set them on every run of this dataset` |
+| Created with extended output by v1.5.1 or earlier | gas changes, account creations and system nonce changes | `this dataset has the EVM tables ..., which build writes only with ...; set them on every run of this dataset` |
 | Created with extended output by v1.6.0 | `--with-account-creations` and `--with-system-nonce-changes`, plus `--with-gas-changes` if it was created with it | the same, naming each missing flag |
 | Created by a later version | the flags it was created with | the same for a missing flag, or `this dataset has no EVM tables ...; run it without ...` for one it was not created with |
 
@@ -120,11 +122,47 @@ upgrading, set the flags on the writer of every dataset that has the tables,
 and on the remaining lanes of a [parallel backfill](../parallel-backfill.md)
 opened by an earlier version. With them, the tables, schemas and digests are
 those of v1.6.0, so the dataset resumes as it is. There is no command yet to
-retire the tables from an existing dataset: they stay empty Delta tables, and
-deleting one breaks the dataset, because `build` refuses a declared table that
+retire tables from an existing dataset. Deleting one breaks the dataset, because `build` refuses a declared table that
 is missing once rows were accepted. The maintenance job skips a table in
 `LAKE_TABLES` that does not exist, so one `LAKE_TABLES` list serves every kind
 of dataset.
+
+### Keccak preimages
+
+Enable `--with-keccak-preimages` on a **new Extended dataset** and all its
+backfill lanes. Both tables retain every recorded hash and input byte string
+of each included call, regardless of contract, revert status, input length
+or whether the call wrote storage. The default EVM transaction selection
+includes failed transactions. A missing entry means only that the producer
+supplied none. Some producers retain only hashes relevant to writes.
+
+- Join `keccak_preimages` to `calls` on block identity, `tx_index` and
+  `call_index`. A hash can appear in many calls. Within a call, rows sort
+  by the 32-byte hash. The empty input is `0x`.
+- Join `system_keccak_preimages` to `system_calls` on block identity,
+  `call_index` and `begin_ordinal`. The zero-based `system_call_index`
+  follows the system call vector because call indices can restart.
+- Both tables follow the [Substreams raw schema](https://github.com/pinax-network/substreams-raw-blocks/blob/6c12d93a922dbd32ec64d98aa0cb4d6f503a1de3/proto/evm.proto)
+  with Parquet's canonical block columns and lowercase hex encoding. Invalid
+  hex, wrong hash lengths or duplicate normalized hashes within one call
+  fail ingestion. The writer preserves the supplied bytes without attempting
+  to infer absent keys or reclassify a hash as a storage slot.
+
+For example, find hashed inputs computed by a particular transaction call
+on a final stream.
+
+```sql
+SELECT p.tx_hash, p.call_index, c.address, p.hash, p.preimage
+FROM keccak_preimages p
+JOIN calls c USING (block_num, block_id, tx_index, call_index)
+WHERE p.block_num = 26610421 AND p.tx_index = 94
+ORDER BY p.call_index, p.hash
+```
+
+An existing root keeps its original inventory. To include historical
+preimages, replay the original Extended data into a fresh prefix, which can
+use the same bucket. Keep the old root until the new coverage is verified.
+A replay of blocks that never recorded preimages cannot supply them.
 
 ### Gas-change tables
 

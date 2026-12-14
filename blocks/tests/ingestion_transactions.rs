@@ -639,12 +639,9 @@ async fn protected_origin_mode_and_override_changes_are_refused_before_blocks() 
     server.assert_drained();
 }
 
-/// The EVM tables of `--with-gas-changes`, `--with-account-creations` and
-/// `--with-system-nonce-changes` are opt-in. A dataset that has them (the
-/// three flags declare exactly the inventory of every extended EVM dataset of
-/// v1.6.0 or earlier) resumes only with every flag, and one without them
-/// refuses each. Each refusal names the flags and comes before any Blocks
-/// request, with nothing changed.
+/// The three legacy flags still declare exactly the extended inventory of
+/// v1.6.0 and earlier. Neither that inventory nor the default can acquire
+/// the preimage tables on resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opt_in_tables_resume_only_with_the_settings_the_dataset_was_created_with() {
     const FLAGS: [&str; 3] = [
@@ -713,10 +710,87 @@ async fn opt_in_tables_resume_only_with_the_settings_the_dataset_was_created_wit
         assert_eq!(server.calls(), 1);
         assert_eq!((authority(&root), parts(&root)), before);
 
+        let mut add_preimages = build(103, created_flags);
+        add_preimages.arg("--with-keccak-preimages");
+        let refused = run(add_preimages).await;
+        assert!(!refused.status.success(), "{}", logs(&refused));
+        assert!(
+            logs(&refused)
+                .contains("run it without --with-keccak-preimages (WITH_KECCAK_PREIMAGES)"),
+            "{}",
+            logs(&refused)
+        );
+        assert_eq!(server.calls(), 1);
+        assert_eq!((authority(&root), parts(&root)), before);
+        for table in ["keccak_preimages", "system_keccak_preimages"] {
+            assert!(!root.join(table).exists(), "{table}");
+        }
+
         success(build(103, created_flags)).await;
         assert_eq!(block_numbers(&root), [100, 101, 102]);
         server.assert_drained();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keccak_preimages_require_the_same_opt_in_on_resume() {
+    let event = |number| {
+        let mut response = response(number, 3);
+        let mut call = eth::Call::default();
+        call.keccak_preimages.insert(
+            "290decd9548b62a8d60345a988386fc84ba6bc95484008f6362f93160ef3e563".into(),
+            "00".repeat(32),
+        );
+        let block = eth::Block {
+            number,
+            transaction_traces: vec![eth::TransactionTrace {
+                status: eth::TransactionTraceStatus::Succeeded as i32,
+                calls: vec![call.clone()],
+                ..Default::default()
+            }],
+            system_calls: vec![call],
+            ..Default::default()
+        };
+        response.block.as_mut().unwrap().value = block.encode_to_vec();
+        response
+    };
+    let server = MockFirehose::start(
+        vec![event(100), response(101, 3), event(102)],
+        vec![
+            Plan::complete("", 100, 101),
+            Plan::complete("fixture-101", 100, 102),
+        ],
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = root(dir.path());
+    let mut build = command(&server, dir.path(), 100, 102);
+    build.arg("--with-keccak-preimages");
+    success(build).await;
+    let before = (authority(&root), parts(&root));
+    assert_eq!(
+        before.0["descriptor"]["tables"].as_object().unwrap().len(),
+        17
+    );
+    let refused = run(command(&server, dir.path(), 100, 103)).await;
+    assert!(!refused.status.success(), "{}", logs(&refused));
+    assert!(
+        logs(&refused)
+            .contains("writes only with --with-keccak-preimages (WITH_KECCAK_PREIMAGES=true)"),
+        "{}",
+        logs(&refused)
+    );
+    assert_eq!(server.calls(), 1);
+    assert_eq!((authority(&root), parts(&root)), before);
+
+    let mut resume = command(&server, dir.path(), 100, 103);
+    resume.env("WITH_KECCAK_PREIMAGES", "true");
+    success(resume).await;
+    assert_eq!(block_numbers(&root), [100, 101, 102]);
+    for table in ["keccak_preimages", "system_keccak_preimages"] {
+        assert_eq!(table_block_numbers(&root, table), [100, 102], "{table}");
+    }
+    server.assert_drained();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

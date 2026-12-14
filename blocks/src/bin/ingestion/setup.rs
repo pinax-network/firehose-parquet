@@ -331,6 +331,7 @@ impl IngestionSetup {
             with_gas_changes = args.with_gas_changes,
             with_account_creations = args.with_account_creations,
             with_system_nonce_changes = args.with_system_nonce_changes,
+            with_keccak_preimages = args.with_keccak_preimages,
             with_votes,
             bytes_encoding = %initial_bytes_encoding_label,
             include_failed_transactions,

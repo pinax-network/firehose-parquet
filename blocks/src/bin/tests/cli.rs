@@ -209,6 +209,7 @@ fn test_build_subcommand_parses_extended_and_block_type() {
         assert!(!build_args.with_gas_changes);
         assert!(!build_args.with_account_creations);
         assert!(!build_args.with_system_nonce_changes);
+        assert!(!build_args.with_keccak_preimages);
         assert!(!build_args.without_votes);
         assert_eq!(build_args.block_type, "evm");
     } else {
@@ -248,6 +249,7 @@ fn test_build_subcommand_accepts_the_opt_in_table_flags() {
         "--with-gas-changes",
         "--with-account-creations",
         "--with-system-nonce-changes",
+        "--with-keccak-preimages",
     ]);
     let Some(Commands::Build(build_args)) = cli.command else {
         panic!("expected Commands::Build");
@@ -281,6 +283,8 @@ fn test_opt_in_table_flags_warn_only_where_they_have_no_effect() {
              system_account_creations are EVM extended tables",
         "--with-system-nonce-changes had no effect because system_nonce_changes is an EVM \
              extended table",
+        "--with-keccak-preimages had no effect because keccak_preimages and \
+             system_keccak_preimages are EVM extended tables",
     ];
     let none: Vec<String> = Vec::new();
     assert_eq!(
