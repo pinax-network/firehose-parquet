@@ -5,7 +5,7 @@ separate roots. The raw lake stays read-only.
 
 | Job | Output root | Tables |
 |---|---|---|
-| `fireparq derive core` | Core | Two transfer tables, plus two per-block balance tables when an Extended Firehose endpoint is configured (#745) |
+| `fireparq derive core` | Core | Two transfer tables by default. Select either or both per-block balance tables to read raw v2 Parquet (#745) |
 | `fireparq derive daily` | Same Core root | Two [daily balance tables](#daily-balance-intervals) derived from the corresponding per-block observations |
 | `fireparq derive protocols` | Protocols | [One table per DEX event signature](#the-protocols-tiers-tables) (#762) |
 
@@ -18,7 +18,7 @@ log entry, and the next run continues from committed progress.
 fireparq derive core [OPTIONS]
 fireparq derive daily [OPTIONS]
 fireparq derive protocols [OPTIONS]
-DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core --balances-endpoint https://eth.firehose.pinax.network:443
+DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core --tables erc20_transfers,native_transfers,erc20_balances,native_balances
 DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive daily
 DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets fireparq derive protocols
 ```
@@ -40,8 +40,8 @@ differences between them.
 |---|---|---|---|---|
 | `erc20_transfers` | 1 | `(block_num, block_index)` | ERC-20 `Transfer(address,address,uint256)` receipt log of a successful transaction | `logs`, joined to `transactions` |
 | `native_transfers` | 1 | `(block_num, tx_index, call_index)` | `CALL` or `CREATE` of a successful transaction that moved a non-zero value and whose effects were kept, root calls included | `calls`, joined to `transactions` |
-| `erc20_balances` | 2 | `(block_num, contract_address, address)` | Inferred token balance of a holder at block end | `blocks` and Extended Firehose traces |
-| `native_balances` | 1 | `(block_num, address)` | Final persisted native balance of an affected account | `blocks` and Extended Firehose traces |
+| `erc20_balances` | 2 | `(block_num, contract_address, address)` | Inferred token balance of a holder at block end | Raw v2 tables or a checked Extended stream |
+| `native_balances` | 1 | `(block_num, address)` | Final persisted native balance of an affected account | Raw v2 tables or a checked Extended stream |
 | `erc20_balances_daily` | 1 | `(address, contract_address, valid_from)` | Interval of equal ERC-20 closes for a holder and token | `erc20_balances` |
 | `native_balances_daily` | 1 | `(address, valid_from)` | Interval of equal native closes for an account | `native_balances` |
 
@@ -81,25 +81,49 @@ Ethereum's 2026-11-28, 621,377 of 4,198,408 ERC-20 candidates were rejected by
 
 ### Core balance observations
 
-By default the lake supplies both transfer tables. Set
-`--balances-endpoint` (`DERIVE_BALANCES_ENDPOINT`) to enable all four tables
-of `derive core`, or run just the balance pair alongside the transfer job.
+Use an explicit table list to derive one or both balances from a finalized
+[raw v2 lake](chains/evm-v2.md). Leave `DERIVE_BALANCES_ENDPOINT` unset.
+No Firehose connection, private capture table or RPC is needed.
 
 ```sh
-fireparq derive core --source s3://eth-v2-datasets --output s3://eth-core-v1-datasets \
-  --tables erc20_balances,native_balances \
-  --balances-endpoint https://eth.firehose.pinax.network:443 --concurrency 1
+fireparq derive core --source "$PWD/raw-v2" --output "$PWD/core" \
+  --tables native_balances,erc20_balances --concurrency 1
 ```
 
-Use the network's final Extended Firehose endpoint. The normal
-[Pinax credentials](authentication.md) are selected by destination.
-The lake omits details such as call-frame Keccak preimages that the
-projections need. The job reads original protobuf bytes for the lake's
-pinned range and checks each block's number, hash and time against the lake.
-Missing blocks, base detail, a different fork or a truncated stream fail
-the step without committing it. The two tables share one stream whenever
-their ranges agree. A refusal by one projection leaves the other free to
-commit. No RPC calls or token lists are needed.
+Without a table list or endpoint, Core still derives transfers only.
+Naming both balances together lets the two projections share a block
+read when their ranges agree. For a separate native job, use
+`--tables native_balances`. It skips Keccak and the ERC-20 storage
+values, but still reads effect ordinals to classify failed transactions.
+
+The reader pins the Delta `blocks` frontier and streams each required
+table in block order. It joins by block identity, original transaction
+and call positions, and `system_call_index`. The same producer call
+index can occur in different system frames. The reader checks identities,
+list positions, transaction and call counts, and each Keccak digest. It
+reconstructs the fields consumed by the pinned Substreams modules one
+block at a time. The ERC-20 projection uses the original
+`blocks.payload_length` to evaluate truncation. Native recomputes
+persistence from the traces, including effects of failed transactions.
+
+Raw v2 normalizes Keccak keys. The reader restores lowercase hex keys,
+so the original text spelling cannot be recovered. The writer must have
+captured all required tables and failed transactions. A missing required
+table, incompatible column or inconsistent frame fails the affected read.
+Projection refusals apply per balance table. This includes the current
+upstream checks on zero-call traces. Review source gaps and decoder
+refusals before migrating readers.
+
+For an independent comparison, use another output root and add
+`--balances-endpoint` or set `DERIVE_BALANCES_ENDPOINT`. That selects
+the original final Extended Firehose stream with [provider credentials](authentication.md).
+The job checks its block numbers, hashes and times against the pinned lake.
+With this option and no table list, Core derives transfers and both
+balances. There is no automatic fallback to the network.
+
+The [four-network parity report](audit/raw-v2-balances/README.md) lists
+the exact sample windows, Substreams package revisions and SQL for
+checking per-block counts and digests.
 
 On BSC and Base the Extended payload can carry a whole-second header
 while the Firehose metadata and lake include milliseconds. When the
@@ -132,7 +156,8 @@ by `address` and, for ERC-20, `contract_address`, then order by
 
 Add these tables to the existing core bucket's write, read and maintenance
 policies and catalog inventory before enabling the job. An initial backfill
-replays historical blocks over the network and can incur provider charges.
+reads historical raw data. An explicit Firehose endpoint can also incur
+provider charges.
 Use `--max-dates 0` to follow only the head and measure a full date before
 increasing concurrency. The time budget is checked between dates. The
 transfer timing measurements below do not cover replay.
@@ -786,7 +811,7 @@ date limits, file boundaries and progress.
 | `--source` | `DERIVE_SOURCE` | required | The raw lake, only read: `s3://<bucket>[/<prefix>]` or an absolute local directory |
 | `--output` | `DERIVE_OUTPUT` | required | The derived tables' own root: never the source, inside it or above it |
 | `--tables` | `DERIVE_TABLES` | every table of the job the source can feed | Comma-separated tables of the job. A named table the source cannot feed fails; under the default, it is skipped. A table of the other job is a `config_error` |
-| `--balances-endpoint` | `DERIVE_BALANCES_ENDPOINT` | unset | Firehose gRPC URL for [core balances](#core-balance-observations). Naming a balance table requires this option. |
+| `--balances-endpoint` | `DERIVE_BALANCES_ENDPOINT` | unset | Firehose gRPC URL for [core balances](#core-balance-observations). Leave unset to derive named balance tables from raw v2 Parquet. |
 | `--max-seconds` | `DERIVE_MAX_SECONDS` | `600` | Seconds after which no date is started; the dates in flight finish (`0`: no limit) |
 | `--max-dates` | `DERIVE_MAX_DATES` | no cap | Dates a table backfills, rebuilds or refills per run (`0`: none, the run only follows the newest blocks; a refill left is the `table` line's `refill_pending`) |
 | `--concurrency` | `DERIVE_CONCURRENCY` | `2` | Dates of a backfill batch derived at once; heads, refills and seals run one date at a time (with one 2026 date in flight, runs peaked at 0.8 to 1.44 GB on Base, Ethereum and BSC; with two BSC dates at 1.60 GB) |

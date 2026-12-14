@@ -19,6 +19,12 @@ test-support = ["firehose-parquet/test-support"]
 erc20-balances = { git = "https://github.com/pinax-network/substreams-evm-balances", rev = "2e30091816d1d9b01732bb2ce540aaf376b896d0" }
 native-balances = { git = "https://github.com/pinax-network/substreams-evm-balances", rev = "2e30091816d1d9b01732bb2ce540aaf376b896d0" }
 hex = "0.4"
+firehose-protos = { path = "../firehose-protos" }
+prost.workspace = true
+prost-types.workspace = true
+# Reconstruct uint256 observations and verify frame-local preimages.
+num-bigint = "0.5"
+tiny-keccak = { version = "2", features = ["keccak"] }
 anyhow.workspace = true
 # Fingerprint the sealed input files represented by a daily snapshot.
 sha2.workspace = true
@@ -46,18 +52,9 @@ futures = "0.3"
 tokio.workspace = true
 
 [dev-dependencies]
-firehose-protos = { path = "../firehose-protos" }
-prost.workspace = true
-prost-types.workspace = true
 # The object store of the source tests, which records every request and can
 # deny a prefix (`object_store::ObjectStore` is an `async_trait`).
 async-trait = "0.1"
 # FakeClock and MemoryLog.
 firehose-parquet = { path = "../firehose-parquet", features = ["test-support"] }
-# The independent oracle of tables/uint256.rs, as in blocks/src/evm/decimal.rs.
-# Tests only: the conversion itself uses no big-integer crate.
-num-bigint = "0.5"
-# keccak256, to hold each event's `topic0` to its signature
-# (tables/protocols/tests.rs). Tests only: a run compares the constants.
-tiny-keccak = { version = "2", features = ["keccak"] }
 tempfile = "3"

@@ -362,9 +362,11 @@ the example CronJobs.
 ### `derive` — derived tables
 
 Each tier has its own output root. `core` derives ERC-20 and native transfers
-from the lake. Add `--balances-endpoint` (`DERIVE_BALANCES_ENDPOINT`) for
-`erc20_balances` and `native_balances`. These [balance projections](derived-tables.md#core-balance-observations)
-also stream final Extended blocks and check them against the pinned lake.
+from the lake. Use `--tables erc20_balances,native_balances` to derive
+[per-block balances](derived-tables.md#core-balance-observations) directly
+from raw v2 Parquet. Leave `DERIVE_BALANCES_ENDPOINT` unset. An explicit
+`--balances-endpoint` or `DERIVE_BALANCES_ENDPOINT` selects a final Extended
+Firehose stream checked against the same lake.
 `protocols` writes one table per [DEX event signature](schemas/evm-protocols.md) across 13
 protocol packages. Both work the newest blocks first, then history, newest
 date first, a bounded amount per run.

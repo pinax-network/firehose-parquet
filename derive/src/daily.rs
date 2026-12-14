@@ -229,7 +229,7 @@ pub(super) async fn execute(config: &Config, rt: &Runtime<'_>, log: &Logger, sta
         "output":config.output.to_string(),"source":config.source.to_string(),"max_dates":config.max_dates,
         "max_seconds":config.max_seconds.unwrap_or(0),"file_rows":config.file_rows,"version":env!("CARGO_PKG_VERSION")}));
     let mut status = 0;
-    match Source::new(config.source_store.clone(), &config.tables)
+    match Source::open(config.source_store.clone(), &config.tables, false)
         .refresh()
         .await
     {

@@ -22,7 +22,7 @@ The reference for each chain family lists every table `fireparq build` writes an
 
 | Tier | Command | Derived from | Tables | Reference |
 |---|---|---|---|---|
-| EVM core | `fireparq derive core` | a lake of `--block-type evm` ([evm.md](evm.md)) plus Extended Firehose blocks for balances | 4 | [evm-core.md](evm-core.md) |
+| EVM core | `fireparq derive core` | a lake of `--block-type evm` ([evm.md](evm.md)) including raw v2 traces for balances | 4 | [evm-core.md](evm-core.md) |
 | EVM core | `fireparq derive daily` | Core balance observations and finalized lake coverage | 2 | [evm-core.md](evm-core.md) |
 | EVM protocols | `fireparq derive protocols` | a lake of `--block-type evm` ([evm.md](evm.md)) | 80 | [evm-protocols.md](evm-protocols.md) |
 

@@ -2531,7 +2531,7 @@ fn render_derived_index(derived: &[DerivedReference], out: &mut String) {
             reference.title(),
             reference.tables.len(),
             extra = if reference.tier == Tier::Core {
-                " plus Extended Firehose blocks for balances"
+                " including raw v2 traces for balances"
             } else {
                 ""
             },
@@ -2951,7 +2951,7 @@ fn render_derived(reference: &DerivedReference) -> String {
         );
     }
     if reference.tier == Tier::Core {
-        out.push_str("- The balance tables require `--balances-endpoint`. `Extended.*` denotes the upstream projection of the original Extended block. Its number, hash and time must match the lake. A missing observation says nothing about the balance. An observed zero is a row.\n");
+        out.push_str("- Select balances with `--tables` and leave `DERIVE_BALANCES_ENDPOINT` unset to read raw v2 Parquet. `Extended.*` denotes the upstream projection from these traces or the optional `--balances-endpoint` stream. Both paths check block number, hash and time against the lake. A missing observation says nothing about the balance. An observed zero is a row.\n");
     }
     // Which canonical columns the tables have, when they all have the same.
     let canonical = |spec: &TableSpec| -> Vec<&'static str> {
@@ -3007,7 +3007,7 @@ fn render_derived(reference: &DerivedReference) -> String {
             key_tuple(spec.key),
             spec.columns.len() + 1,
             if spec.needs_extended_stream() {
-                "`blocks` and Extended Firehose blocks".to_owned()
+                "Raw v2 Parquet or a checked Extended stream".to_owned()
             } else {
                 code_list(&spec.sources().map(|source| source.name).collect::<Vec<_>>())
             },
@@ -3494,6 +3494,13 @@ mod tests {
         use fireparq_derive::tables::ColumnType;
         match ty {
             ColumnType::Long => DataType::Int64,
+            ColumnType::Integer => DataType::Int32,
+            ColumnType::Decimal20 => DataType::Decimal128(20, 0),
+            ColumnType::Strings => DataType::List(std::sync::Arc::new(Field::new(
+                "element",
+                DataType::Utf8,
+                true,
+            ))),
             ColumnType::String => DataType::Utf8,
             ColumnType::Boolean => DataType::Boolean,
             ColumnType::Timestamp => firehose_parquet::traits::timestamp_micros_utc_type(),
@@ -4018,7 +4025,7 @@ mod tests {
         assert_eq!(index[chains..derived].matches("| `evm` |").count(), 1);
         let row = at(
             "| EVM core | `fireparq derive core` | a lake of `--block-type evm` \
-             ([evm.md](evm.md)) plus Extended Firehose blocks for balances | 4 | [evm-core.md](evm-core.md) |\n",
+             ([evm.md](evm.md)) including raw v2 traces for balances | 4 | [evm-core.md](evm-core.md) |\n",
         );
         assert!(derived < row && row < conventions);
         let protocols = at(

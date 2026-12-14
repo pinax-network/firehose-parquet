@@ -62,6 +62,12 @@ pub use decode::{Counters, DecodeError, Decoder, RowRef, Transactions, Tx};
 /// writes it as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnType {
+    /// Raw EVM enumerations, including the producer's numeric codes.
+    Integer,
+    /// A raw unsigned 64-bit nonce, stored losslessly by the EVM writer.
+    Decimal20,
+    /// Raw EVM log topics in frame order.
+    Strings,
     /// `long`: a 64-bit signed integer.
     Long,
     /// `string`. Byte values are `0x` and lowercase hex ([`hex`]).
@@ -87,6 +93,11 @@ impl ColumnType {
     pub fn delta(self) -> DataType {
         match self {
             ColumnType::Long => DataType::LONG,
+            ColumnType::Integer => DataType::INTEGER,
+            ColumnType::Decimal20 => DataType::decimal(20, 0).expect("decimal(20,0)"),
+            ColumnType::Strings => {
+                DataType::Array(Box::new(ArrayType::new(DataType::STRING, true)))
+            }
             ColumnType::String => DataType::STRING,
             ColumnType::Boolean => DataType::BOOLEAN,
             ColumnType::Array(item) => {
@@ -111,6 +122,11 @@ impl ColumnType {
     pub fn arrow(self) -> ArrowType {
         match self {
             ColumnType::Long => ArrowType::Int64,
+            ColumnType::Integer => ArrowType::Int32,
+            ColumnType::Decimal20 => ArrowType::Decimal128(20, 0),
+            ColumnType::Strings => {
+                ArrowType::List(Arc::new(Field::new("element", ArrowType::Utf8, true)))
+            }
             ColumnType::String => ArrowType::Utf8,
             ColumnType::Boolean => ArrowType::Boolean,
             ColumnType::Array(item) => ArrowType::List(Arc::new(Field::new(
@@ -464,7 +480,7 @@ pub struct TableSpec {
 }
 
 impl TableSpec {
-    /// These projections require the original protobuf alongside the lake.
+    /// Balance projections consume Extended traces, from raw v2 or a stream.
     pub fn needs_extended_stream(&self) -> bool {
         matches!(
             self.derivation,

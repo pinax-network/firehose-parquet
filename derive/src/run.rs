@@ -1307,7 +1307,7 @@ pub(crate) async fn execute(
         .map(|spec| Work::new(faults.spec(spec), faults.rule(spec.name)))
         .collect();
     let specs: Vec<&TableSpec> = works.iter().map(|work| &work.spec).collect();
-    let mut source = Source::new(config.source_store.clone(), &specs);
+    let mut source = Source::open(config.source_store.clone(), &specs, config.stream.is_none());
     source.stream = config.stream.clone();
     let mut run = Run {
         config,

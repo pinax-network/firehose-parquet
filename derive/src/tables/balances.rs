@@ -1,8 +1,7 @@
-//! End-of-block balance observations from the original Extended protobuf.
+//! End-of-block balances from a final Extended block or its raw v2 projection.
 //!
 //! The lake's `blocks` row binds the input to the exact block and time.
-//! The pinned upstream projections resolve persistence and inference from
-//! the complete traces, including data absent from the lake's flat tables.
+//! Both paths use the same pinned projections and original delivered length.
 
 use std::sync::Arc;
 
@@ -183,6 +182,18 @@ pub(crate) fn project(
     micros: i64,
     specs: &[TableSpec],
 ) -> Result<Vec<Result<RecordBatch, String>>, String> {
+    project_sized(bytes, bytes.len(), chain, number, id, micros, specs)
+}
+
+pub(crate) fn project_sized(
+    bytes: &[u8],
+    payload_length: usize,
+    chain: &str,
+    number: i64,
+    id: &str,
+    micros: i64,
+    specs: &[TableSpec],
+) -> Result<Vec<Result<RecordBatch, String>>, String> {
     let block = erc20_balances::decode_block(bytes)
         .map_err(|_| format!("cannot decode Extended block {number}"))?;
     // sf.ethereum.type.v2.Block.DetailLevel.DETAILLEVEL_EXTENDED = 0.
@@ -241,7 +252,7 @@ pub(crate) fn project(
                 Derivation::Erc20Balances => {
                     // The delivered length bounds upstream's detection of truncated call data.
                     let events =
-                        erc20_balances::run_sized(&block, bytes.len()).map_err(|_| refused())?;
+                        erc20_balances::run_sized(&block, payload_length).map_err(|_| refused())?;
                     let rows = events
                         .balances
                         .into_iter()

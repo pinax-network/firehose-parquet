@@ -11,8 +11,8 @@ protected transaction, and a restart finishes an interrupted one exactly once
 before it streams again. DuckDB (`delta_scan`) and Polars (`scan_delta`) read
 the tables directly, and `fireparq maintenance`, the same binary, compacts,
 vacuums and checkpoints them beside the writer. `fireparq derive` derives
-ERC-20 and native transfers and DEX events from an EVM lake. It also uses
-Extended Firehose blocks to observe balances, then turns those observations
+ERC-20 and native transfers and DEX events from an EVM lake. It also derives
+balances directly from raw v2 Parquet and turns those observations
 into [daily balance history](#evm-core-tables) for account lookups.
 
 ## Supported chains
@@ -80,7 +80,7 @@ at the close of a UTC day. Click a table name for its full schema and rules.
 flowchart LR
     logs["Logs + transactions"] --> ercTx["erc20_transfers"]
     calls["Calls + transactions"] --> natTx["native_transfers"]
-    blocks["Final Extended blocks<br/>checked against the lake"] --> erc["erc20_balances"]
+    blocks["Raw v2 Parquet<br/>transactions, frames and effects"] --> erc["erc20_balances"]
     blocks --> nat["native_balances"]
     erc --> ercD["erc20_balances_daily"]
     nat --> natD["native_balances_daily"]
@@ -111,8 +111,17 @@ All other fields are `string`. Addresses and hashes use lowercase `0x` hex.
 
 ### Reading a closing balance
 
-`fireparq derive core` writes the transfers and, with `--balances-endpoint`,
-the per-block observations. `fireparq derive daily` reads each balance table
+Run the [balance projections](docs/derived-tables.md#core-balance-observations)
+on a finalized raw v2 root with `DERIVE_BALANCES_ENDPOINT` unset.
+
+```sh
+fireparq derive core --source "$PWD/raw-v2" --output "$PWD/core" \
+  --tables native_balances,erc20_balances
+```
+
+The default Core job still writes transfers. An explicit `--balances-endpoint`
+selects direct Extended replay for comparison.
+`fireparq derive daily` reads each balance table
 independently, keeping the last observation for each completed UTC day.
 Equal closes share one row. For example, if an account closes at 200 units
 on November 1 and again on November 3, with no activity on November 2,
