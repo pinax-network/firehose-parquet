@@ -5,7 +5,7 @@
 # docs/derived-tables.md, and docs/delta-maintenance.md ("Tables of another
 # writer").
 #
-# Placeholders: the namespace `lake`, the lake's bucket `eth-v1-datasets`
+# Placeholders: the namespace `lake`, the lake's bucket `eth-v2-datasets`
 # (its writer and maintenance are deploy/examples/delta-maintenance-cronjob.yaml),
 # the derived root's bucket `eth-core-v1-datasets`, the endpoint
 # `https://rgw.example.internal`, and the Secrets `derive-core-s3` and
@@ -13,7 +13,7 @@
 #
 # 1. Credentials (docs/derived-tables.md, "The S3 user"), never the lake
 #    writer's:
-#    - derive-core-s3, for derive: Get and List on `eth-v1-datasets` (the
+#    - derive-core-s3, for derive: Get and List on `eth-v2-datasets` (the
 #      source is only read; nothing derive sends there writes), and Get, Put,
 #      Delete and List on `eth-core-v1-datasets`. One set of keys serves both
 #      roots. Its own user is the tightest. The lake maintenance's user also
@@ -102,7 +102,7 @@ metadata:
 data:
   # The lake `fireparq build` writes (only read) and the derived tables' own
   # root: never the lake, inside it or above it.
-  DERIVE_SOURCE: s3://eth-v1-datasets
+  DERIVE_SOURCE: s3://eth-v2-datasets
   DERIVE_OUTPUT: s3://eth-core-v1-datasets
   # The endpoint of both roots, https only. derive refuses an S3_ENDPOINT or
   # AWS_ENDPOINT_URL that differs from it.

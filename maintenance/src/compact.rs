@@ -721,9 +721,16 @@ impl Compaction<'_> {
         file_schema: &SchemaRef,
         writer: &mut PartitionWriter,
     ) -> DeltaResult<u64> {
-        let Some(key) =
-            row_order_for_schema(self.name, |column| file_schema.index_of(column).is_ok())
-        else {
+        let family = self
+            .table
+            .snapshot()?
+            .metadata()
+            .configuration()
+            .get(crate::BLOCK_TYPE_PROPERTY)
+            .map(String::as_str);
+        let Some(key) = row_order_for_schema(self.name, family, |column| {
+            file_schema.index_of(column).is_ok()
+        }) else {
             return Err(generic(format!(
                 "{}: no row order is known for this table, so it is not repaired",
                 self.name
@@ -783,11 +790,19 @@ impl Compaction<'_> {
                     continue;
                 }
                 let builder = ParquetRecordBatchStreamBuilder::new(self.reader(file)).await?;
-                let schema = builder.parquet_schema();
-                if !(0..schema.num_columns()).any(|index| schema.column(index).name() == BLOCK_NUM)
+                // Check the physical file before schema alignment can supply
+                // null columns for a missing position.
+                if row_order_for_schema(self.name, family, |column| {
+                    builder.schema().index_of(column).is_ok()
+                })
+                .is_none()
                 {
-                    return Err(generic(format!("{}: no block_num column", file.path)));
+                    return Err(generic(format!(
+                        "{}: missing a column of the row-order key for {}",
+                        file.path, self.name
+                    )));
                 }
+                let schema = builder.parquet_schema();
                 let mask = ProjectionMask::columns(schema, [BLOCK_NUM]);
                 let filter = ArrowPredicateFn::new(mask, move |batch: RecordBatch| {
                     in_blocks(batch.column(0), low, high)

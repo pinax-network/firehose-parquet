@@ -41,6 +41,7 @@ use std::path::Path;
 use common::derive::chain::{created, token, tx, zero_address};
 use common::derive::oracle::{columns_of, key_of, under_debug_rule, ERC20_COLUMNS};
 use common::derive::read::{log_actions, DerivedTable};
+use common::derive::roots::inject_base_detail;
 use common::derive::{
     assert_rows, build, derive_core, maintenance, Build, Oracle, ProtoChain, Root, Rows, Run,
     Scratch, SmallLake, ERC20, NATIVE, TABLES, U256_MAX,
@@ -53,7 +54,6 @@ use deltalake_core::parquet::file::properties::ReaderProperties;
 use deltalake_core::parquet::file::reader::{FileReader, SerializedFileReader};
 use deltalake_core::parquet::file::serialized_reader::ReadOptionsBuilder;
 use deltalake_core::parquet::file::statistics::Statistics;
-use firehose_protos::eth;
 use num_bigint::{BigInt, BigUint};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1625,13 +1625,12 @@ async fn the_example_queries_of_derived_tables_md_return_what_the_text_says() {
     assert_eq!(reading.len(), 1, "{reading:?}");
 
     // A root whose tables hold nothing yet: the first run refuses its open
-    // date (a block served at `BASE` detail), and both tables are created
+    // date (one corrupted detail level), and both tables are created
     // with no progress record and no file.
     let (empty_lake, empty) = (dir.root("empty-lake"), dir.root("empty-core"));
-    let mut base = chain.blocks(1_000..=1_005);
-    base[5].detail_level = eth::block::DetailLevel::DetaillevelBase as i32;
     let how = Build::default().flushing_every(6);
-    build(&empty_lake, dir.path(), &base, &how).await;
+    build(&empty_lake, dir.path(), &chain.blocks(1_000..=1_005), &how).await;
+    inject_base_detail(&empty_lake, &chain.day(2), 1_005).await;
     let refused = derive_core(dir.path(), &empty_lake, &empty, &[], &[]).await;
     assert_eq!(refused.status, Some(1), "{refused:?}");
     assert!(refused.of("date").is_empty(), "{refused:?}");

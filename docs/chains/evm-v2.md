@@ -1,25 +1,29 @@
 # Raw EVM v2
 
-The [v2 schema](../schemas/evm-v2.md) contains 25 Delta tables in one
-independent raw dataset per network. Use it to inspect execution, including
-failed attempts, or reconstruct the arrays a decoder received. The
-[default v1 mapper](evm.md) keeps its original table selection and filters.
+Starting with v2.0.0, `fireparq build` writes the [25-table schema](../schemas/evm.md)
+for every EVM network. It records failed attempts as well as successful
+execution. See [EVM source coverage](evm.md) for tables that can be empty.
 
 ## Create and resume
 
-Select `--evm-raw-v2` or `EVM_RAW_V2=true` on **every** invocation. For
-example, this bounded local build reads ten Ethereum mainnet blocks.
+This command reads ten Ethereum mainnet blocks. Repeating it resumes the same dataset.
 
 ```bash
-fireparq build --network mainnet --block-type evm --evm-raw-v2 \
-  --start-block 26049570 --stop-block 26049580 --output ./output/mainnet-raw-v2
+fireparq build --network mainnet --start-block 26049570 --stop-block 26049580 \
+  --output ./output/mainnet-raw-v2
 ```
 
-Use a new empty root with its own cursor. Repeating the same command resumes
-that root. A v1 root cannot be upgraded in place and a v2 root refuses a
-v1 resume. All optional v1 groups are included automatically. Neither
-`--without-extended` nor `--exclude-failed-transactions` can be combined with
-v2. The input must carry `sf.ethereum.type.v2.Block` at Extended detail.
+Use an empty root and its own cursor for each network. Pin the same v2 release
+for [backfill open, all lanes](../parallel-backfill.md) and the live writer.
+All tables are part of the inventory, including on resume. Remove old table
+selection arguments from your commands. The writer rejects
+`--without-extended` and `--exclude-failed-transactions` on EVM.
+
+Keep a 1.x binary for any process that still needs v1. Copying or rebinding
+an old root cannot supply the missing fields. Rebuild the desired range
+from Extended blocks and check reader results before switching sources.
+
+The input must carry `sf.ethereum.type.v2.Block` at Extended detail.
 The dataset version is independent of the protobuf package or the tracer
 version in `blocks.ver`.
 

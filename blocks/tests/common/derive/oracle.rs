@@ -225,10 +225,8 @@ struct Expected {
     date: String,
     erc20: Vec<Vec<Value>>,
     native: Vec<Vec<Value>>,
-    /// Counts over every transaction, and over the succeeded ones alone (a
-    /// source built with `--exclude-failed-transactions`), per table.
-    erc20_counts: [Counts; 2],
-    native_counts: [Counts; 2],
+    erc20_counts: Counts,
+    native_counts: Counts,
 }
 
 /// The first rule a candidate log fails, in the order of design section 4.4.
@@ -259,28 +257,22 @@ fn expect(block: &eth::Block) -> Expected {
         date: date.clone(),
         erc20: Vec::new(),
         native: Vec::new(),
-        erc20_counts: [Counts::new(&ERC20_REJECTS), Counts::new(&ERC20_REJECTS)],
-        native_counts: [Counts::new(&NATIVE_REJECTS), Counts::new(&NATIVE_REJECTS)],
+        erc20_counts: Counts::new(&ERC20_REJECTS),
+        native_counts: Counts::new(&NATIVE_REJECTS),
     };
     for tx in &block.transaction_traces {
         let succeeded = tx.status == eth::TransactionTraceStatus::Succeeded as i32;
-        // Counts [0] are of a lake with every transaction, [1] of a lake
-        // without the failed ones.
-        let lakes = if succeeded { 0..2 } else { 0..1 };
-
         // Receipt logs only: the logs a call recorded are the same events.
         for log in tx.receipt.iter().flat_map(|receipt| &receipt.logs) {
             if log.topics.first().map(|topic| &topic[..]) != Some(&TRANSFER_TOPIC[..]) {
                 continue;
             }
             let reject = erc20_reject(succeeded, log);
-            for lake in lakes.clone() {
-                let counts = &mut expected.erc20_counts[lake];
-                counts.candidates += 1;
-                match reject {
-                    Some(reason) => counts.reject(reason),
-                    None => counts.rows += 1,
-                }
+            let counts = &mut expected.erc20_counts;
+            counts.candidates += 1;
+            match reject {
+                Some(reason) => counts.reject(reason),
+                None => counts.rows += 1,
             }
             if reject.is_some() {
                 continue;
@@ -329,13 +321,11 @@ fn expect(block: &eth::Block) -> Expected {
             } else {
                 None
             };
-            for lake in lakes.clone() {
-                let counts = &mut expected.native_counts[lake];
-                counts.candidates += 1;
-                match reject {
-                    Some(reason) => counts.reject(reason),
-                    None => counts.rows += 1,
-                }
+            let counts = &mut expected.native_counts;
+            counts.candidates += 1;
+            match reject {
+                Some(reason) => counts.reject(reason),
+                None => counts.rows += 1,
             }
             if reject.is_some() {
                 continue;
@@ -453,7 +443,8 @@ impl Oracle {
         self.select(table, |b| b.date == date && b.number <= head)
     }
 
-    fn count(&self, table: &str, first: u64, last: u64, lake: usize) -> Counts {
+    /// The counts of a derivation of all transactions from `first` to `last`.
+    pub fn counts(&self, table: &str, first: u64, last: u64) -> Counts {
         let mut counts = Counts::new(match table {
             ERC20 => &ERC20_REJECTS[..],
             NATIVE => &NATIVE_REJECTS[..],
@@ -462,25 +453,11 @@ impl Oracle {
         let blocks = self.blocks.iter();
         for expected in blocks.filter(|b| first <= b.number && b.number <= last) {
             counts.add(match table {
-                ERC20 => &expected.erc20_counts[lake],
-                _ => &expected.native_counts[lake],
+                ERC20 => &expected.erc20_counts,
+                _ => &expected.native_counts,
             });
         }
         counts
-    }
-
-    /// The counts of a derivation of the blocks `first` to `last` from a
-    /// lake that holds every transaction (the default of `fireparq build`).
-    pub fn counts(&self, table: &str, first: u64, last: u64) -> Counts {
-        self.count(table, first, last, 0)
-    }
-
-    /// The same from a lake built with `--exclude-failed-transactions`: the
-    /// logs and calls of a transaction that did not succeed are not there to
-    /// be candidates, so no candidate is rejected for `tx_status`. The rows
-    /// are the same.
-    pub fn counts_without_failed(&self, table: &str, first: u64, last: u64) -> Counts {
-        self.count(table, first, last, 1)
     }
 }
 

@@ -136,11 +136,16 @@ not apply to it. Requests use object_store's default retries.
 
 ## Row order
 
-`build` writes each day's rows in the stream's order: blocks ascending, and
-each block's rows in the order the Firehose block holds them (transactions by
-`index`, logs by `block_index`, calls by `tx_index` and `call_index`, a call's
-state changes in the order it recorded them). The job keeps that order
-(`maintenance/src/compact.rs`):
+For finalized raw EVM v2, `build` writes blocks in ascending order and
+preserves the position of each item in the source array. Transactions use
+`tx_position`, receipt logs add `receipt_log_position`, and calls add
+`call_position`. A transaction change adds `change_position` within a
+frame. System changes use `system_call_index` and `change_position`, with
+block-level changes first. Preimages are ordered by digest within a frame.
+See [EVM keys](chains/evm-v2.md#keys-and-order) for joins.
+
+Repair requires the complete position key. Keep maintenance for a v1
+root on its 1.x release. The v2 job preserves writer order as follows.
 
 - It plans a day by the files' `block_num` ranges, from the log's stats: files
   whose ranges overlap form one unit, and units are packed, oldest first, into
@@ -158,7 +163,7 @@ state changes in the order it recorded them). The job keeps that order
   ([`maintenance/src/row_order.rs`](../maintenance/src/row_order.rs)), a window
   of blocks at a time. Each key is strictly increasing in the writer's order:
   `blocks/tests/evm_golden.rs` checks every table of the reviewed mainnet
-  blocks, and on riv-dev1 the writer parts of eth, Base and BSC
+  blocks. In an earlier audit of the v1 format on riv-dev1 the writer parts of eth, Base and BSC
   (about 560 million rows) held no tie and no row out of key order
   ([#690](audit/690-compaction-row-order.md)). Two rows of a block that tie on the
   key fail the bin, since their order can't be recovered. A table without a
@@ -304,7 +309,7 @@ DRY_RUN=1 LAKE_ROOT=output/mainnet LAKE_TABLES=blocks,transactions,logs \
 In a container, the writer's image runs it, `fireparq` being its entrypoint:
 
 ```bash
-docker run --rm -e DRY_RUN=1 -e LAKE_BUCKET=eth-v1-datasets -e LAKE_TABLES=blocks \
+docker run --rm -e DRY_RUN=1 -e LAKE_BUCKET=eth-v2-datasets -e LAKE_TABLES=blocks \
   -e S3_ENDPOINT=https://rgw.example.internal -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
   ghcr.io/pinax-network/firehose-parquet:2.0.0 maintenance
 ```

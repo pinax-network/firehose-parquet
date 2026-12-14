@@ -23,18 +23,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-/// The writer's in-block row order, as the maintenance job's repair sorts by it.
-#[path = "../../maintenance/src/row_order.rs"]
-mod row_order;
-
-const STANDARD_TABLES: [&str; 6] = [
-    "blocks",
-    "transactions",
-    "logs",
-    "withdrawals",
-    "access_lists",
-    "set_code_authorizations",
-];
+#[path = "common/evm_order.rs"]
+mod evm_order;
 
 /// One retained raw block and its independently reviewed oracle.
 struct Fixture {
@@ -221,16 +211,11 @@ fn delta_batches(
 fn map_both_ways(
     fixture: &Fixture,
     identity: &BlockIdentity,
-    extended: bool,
     encoding: &EncodeBytes,
     fork_step: bool,
 ) -> HashMap<String, RecordBatch> {
     let step = StreamEvent::new(fork_step.then_some("FINAL"), GOLDEN_STREAM_ORDINAL);
-    // These pre-Keccak fixtures pin the original twenty-table inventory.
-    let mapper = || {
-        EvmBlockMapper::new(extended, fork_step, encoding.clone(), true)
-            .with_opt_in_tables(blocks::evm::schema::OptInTables::LEGACY)
-    };
+    let mapper = || EvmBlockMapper::new(fork_step, encoding.clone());
     let mut borrowed = mapper();
     assert_eq!(
         borrowed.map_block(fixture.block, identity, step).unwrap(),
@@ -258,53 +243,11 @@ fn map_both_ways(
         assert_eq!(
             batch, other,
             "{}: {table} differs between map_block and map_block_bytes \
-             (extended={extended}, encoding={encoding:?}, fork_step={fork_step})",
+             (encoding={encoding:?}, fork_step={fork_step})",
             fixture.name
         );
     }
     delta_batches(borrowed, identity)
-}
-
-/// The rows of one block's `batch` are strictly increasing on the table's
-/// row-order key.
-fn assert_writer_row_order(table: &str, batch: &RecordBatch, source: &str) {
-    let key = row_order::row_order_for_schema(table, |name| batch.column_by_name(name).is_some())
-        .unwrap_or_else(|| panic!("{source}: no row order for {table}"));
-    assert!(row_order::EVM_TABLES.contains(&table), "{table}");
-    let columns: Vec<(row_order::KeyPart, ArrayRef)> = key
-        .iter()
-        .map(|part| {
-            let name = match part {
-                row_order::KeyPart::Column(name) | row_order::KeyPart::IsSet(name) => name,
-            };
-            let column = batch
-                .column_by_name(name)
-                .unwrap_or_else(|| panic!("{source}: {table} has no {name}"));
-            (*part, column.clone())
-        })
-        .collect();
-    let key_of = |row: usize| -> Vec<i64> {
-        columns
-            .iter()
-            .map(|(part, column)| match part {
-                row_order::KeyPart::IsSet(_) => i64::from(column.is_valid(row)),
-                row_order::KeyPart::Column(name) => {
-                    let values = arrow::compute::cast(column, &DataType::Int64).unwrap();
-                    let values = values.as_primitive::<arrow::datatypes::Int64Type>();
-                    assert!(values.is_valid(row), "{source}: {table}.{name} is null");
-                    values.value(row)
-                }
-            })
-            .collect()
-    };
-    for row in 1..batch.num_rows() {
-        let (before, after) = (key_of(row - 1), key_of(row));
-        assert!(
-            before < after,
-            "{source}: {table} rows {} and {row} are not in key order: {before:?}, {after:?}",
-            row - 1
-        );
-    }
 }
 
 fn check_fixture(fixture: &Fixture) {
@@ -318,88 +261,82 @@ fn check_fixture(fixture: &Fixture) {
             .date32(),
         fixture.date
     );
-    for extended in [false, true] {
-        for encoding in [EncodeBytes::Binary, EncodeBytes::Hex] {
-            for fork_step in [false, true] {
-                let batches = map_both_ways(fixture, &identity, extended, &encoding, fork_step);
-                let actual_counts: BTreeMap<_, _> = batches
-                    .iter()
-                    .map(|(table, batch)| (table.clone(), batch.num_rows()))
-                    .collect();
-                let expected_counts: BTreeMap<_, _> = expected["counts"]
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .filter(|(name, _)| extended || STANDARD_TABLES.contains(&name.as_str()))
-                    .map(|(name, count)| (name.clone(), count.as_u64().unwrap() as usize))
-                    .collect();
-                assert_eq!(
-                    actual_counts, expected_counts,
-                    "{}: extended={extended}, encoding={encoding:?}, fork_step={fork_step}",
-                    fixture.name
-                );
-                // Every row in every emitted table must remain attributable to
-                // the same canonical block, including system and nested rows.
-                for (table, batch) in &batches {
-                    let canonical = json!({
-                        "block_num": identity.block_num, "block_id": format!("0x{}", identity.block_id),
-                        "parent_num": identity.parent_num, "parent_id": format!("0x{}", identity.parent_id),
-                        "lib_num": identity.lib_num,
-                        "timestamp": fixture.timestamp_millis * 1_000
-                    });
-                    for row in 0..batch.num_rows() {
-                        for (name, value) in canonical.as_object().unwrap() {
-                            assert_value(batch, row, name, value, table);
-                        }
-                        if fork_step {
-                            assert_value(batch, row, "fork_step", &json!("FINAL"), table);
-                            assert_value(
-                                batch,
-                                row,
-                                "stream_ordinal",
-                                &json!(GOLDEN_STREAM_ORDINAL),
-                                table,
-                            );
-                        }
+    for encoding in [EncodeBytes::Binary, EncodeBytes::Hex] {
+        for fork_step in [false, true] {
+            let batches = map_both_ways(fixture, &identity, &encoding, fork_step);
+            let actual_counts: BTreeMap<_, _> = batches
+                .iter()
+                .map(|(table, batch)| (table.clone(), batch.num_rows()))
+                .collect();
+            let expected_counts: BTreeMap<_, _> = expected["counts"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(name, count)| (name.clone(), count.as_u64().unwrap() as usize))
+                .collect();
+            assert_eq!(
+                actual_counts, expected_counts,
+                "{}: encoding={encoding:?}, fork_step={fork_step}",
+                fixture.name
+            );
+            // Every row in every emitted table must remain attributable to
+            // the same canonical block, including system and nested rows.
+            for (table, batch) in &batches {
+                let canonical = json!({
+                    "block_num": identity.block_num, "block_id": format!("0x{}", identity.block_id),
+                    "parent_num": identity.parent_num, "parent_id": format!("0x{}", identity.parent_id),
+                    "lib_num": identity.lib_num,
+                    "timestamp": fixture.timestamp_millis * 1_000
+                });
+                for row in 0..batch.num_rows() {
+                    for (name, value) in canonical.as_object().unwrap() {
+                        assert_value(batch, row, name, value, table);
                     }
-                    assert_eq!(batch.column_by_name("fork_step").is_some(), fork_step);
-                    assert_eq!(batch.column_by_name("stream_ordinal").is_some(), fork_step);
-                    // A Delta data file: Delta types only, and no `date`.
-                    assert!(batch.column_by_name("date").is_none(), "{table}");
-                    for field in batch.schema().fields() {
-                        assert!(
-                            is_delta_type(field.data_type()),
-                            "{table}.{}: {}",
-                            field.name(),
-                            field.data_type()
+                    if fork_step {
+                        assert_value(batch, row, "fork_step", &json!("FINAL"), table);
+                        assert_value(
+                            batch,
+                            row,
+                            "stream_ordinal",
+                            &json!(GOLDEN_STREAM_ORDINAL),
+                            table,
                         );
                     }
-                    // The byte encoding is a schema contract, not only equal
-                    // printable values after conversion.
-                    assert_eq!(
-                        batch.column_by_name("block_id").unwrap().data_type(),
-                        if encoding == EncodeBytes::Binary {
-                            &DataType::Binary
-                        } else {
-                            &DataType::Utf8
-                        }
+                }
+                assert_eq!(batch.column_by_name("fork_step").is_some(), fork_step);
+                assert_eq!(batch.column_by_name("stream_ordinal").is_some(), fork_step);
+                // A Delta data file: Delta types only, and no `date`.
+                assert!(batch.column_by_name("date").is_none(), "{table}");
+                for field in batch.schema().fields() {
+                    assert!(
+                        is_delta_type(field.data_type()),
+                        "{table}.{}: {}",
+                        field.name(),
+                        field.data_type()
                     );
                 }
-                // Each table's rows follow its row-order key strictly: sorting
-                // by it gives the writer's order back (`maintenance/src/row_order.rs`).
-                for (table, batch) in &batches {
-                    assert_writer_row_order(table, batch, fixture.name);
-                }
-                for selection in expected["selections"].as_array().unwrap() {
-                    let table = selection["table"].as_str().unwrap();
-                    if !extended && !STANDARD_TABLES.contains(&table) {
-                        continue;
+                // The byte encoding is a schema contract, not only equal
+                // printable values after conversion.
+                assert_eq!(
+                    batch.column_by_name("block_id").unwrap().data_type(),
+                    if encoding == EncodeBytes::Binary {
+                        &DataType::Binary
+                    } else {
+                        &DataType::Utf8
                     }
-                    let row = selection["row"].as_u64().unwrap() as usize;
-                    let source = selection["source"].as_str().unwrap();
-                    for (column, value) in selection["values"].as_object().unwrap() {
-                        assert_value(&batches[table], row, column, value, source);
-                    }
+                );
+            }
+            // Each table's rows follow its row-order key strictly: sorting
+            // by it gives the writer's order back (`maintenance/src/row_order.rs`).
+            for (table, batch) in &batches {
+                evm_order::assert_strict_order(table, batch);
+            }
+            for selection in expected["selections"].as_array().unwrap() {
+                let table = selection["table"].as_str().unwrap();
+                let row = selection["row"].as_u64().unwrap() as usize;
+                let source = selection["source"].as_str().unwrap();
+                for (column, value) in selection["values"].as_object().unwrap() {
+                    assert_value(&batches[table], row, column, value, source);
                 }
             }
         }
@@ -417,10 +354,10 @@ fn mainnet_set_code_block_matches_reviewed_counts_values_and_canonical_identity(
 }
 
 /// The reverted EIP-7702 transaction at index 130 has two accepted
-/// authorizations from one authority. Both authority nonce increments persist;
-/// its root call recorded no code change and nothing else it did persists.
+/// authorizations from one authority. The sender and authority nonce
+/// increments persist, as do the gas and fee changes.
 #[test]
-fn mainnet_reverted_set_code_transaction_keeps_only_persistent_changes() {
+fn mainnet_reverted_set_code_transaction_marks_persistent_changes() {
     let fixture = block_26000004();
     let identity = fixture_identity(&fixture);
     // Raw source shape, read directly from the payload.
@@ -450,17 +387,23 @@ fn mainnet_reverted_set_code_transaction_keeps_only_persistent_changes() {
         2
     );
 
-    let batches = map_both_ways(&fixture, &identity, true, &EncodeBytes::Binary, false);
+    let batches = map_both_ways(&fixture, &identity, &EncodeBytes::Binary, false);
     let rows_for_tx = |table: &str| {
         let batch = &batches[table];
-        let tx_index = batch
-            .column_by_name("tx_index")
+        let tx_position = batch
+            .column_by_name("tx_position")
             .unwrap()
             .as_any()
             .downcast_ref::<Int64Array>()
             .unwrap();
         (0..batch.num_rows())
-            .filter(|&row| tx_index.value(row) == 130)
+            .filter(|&row| tx_position.value(row) == 130)
+            .inspect(|&row| {
+                if matches!(table, "balance_changes" | "nonce_changes") {
+                    assert_value(batch, row, "state_reverted", &json!(true), table);
+                    assert_value(batch, row, "persisted", &json!(true), table);
+                }
+            })
             .count()
     };
     assert_eq!(rows_for_tx("set_code_authorizations"), 2);
@@ -472,4 +415,5 @@ fn mainnet_reverted_set_code_transaction_keeps_only_persistent_changes() {
     assert_eq!(rows_for_tx("storage_changes"), 0);
     assert_eq!(rows_for_tx("gas_changes"), 0);
     assert_eq!(rows_for_tx("calls"), 3);
+    assert_eq!(rows_for_tx("keccak_preimages"), 1);
 }

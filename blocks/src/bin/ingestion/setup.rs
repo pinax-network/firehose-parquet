@@ -21,7 +21,7 @@ impl ResolvedEndpoint {
         lanes: bool,
     ) -> Result<Option<Self>> {
         let mut block_type = parse_requested_block_type(&args.block_type)?;
-        validate_raw_v2(args, block_type)?;
+        validate_evm_build(args, block_type)?;
         // Refuse before any endpoint or storage access, so a new root behaves
         // like every later run instead of silently ignoring the flag once.
         if args.cursor_override && !args.common.dry_run {
@@ -100,8 +100,9 @@ impl ResolvedEndpoint {
 
         // Protected authority must bind the actual mapper before opening Blocks.
         // Unknown custom endpoint metadata therefore requires an explicit family.
-        let inferred = inferred_build_family(&endpoint_info, args.evm_raw_v2);
-        validate_raw_v2(args, inferred)?;
+        let inferred = inferred_build_family(&endpoint_info);
+        validate_evm_endpoint(block_type, inferred)?;
+        validate_evm_build(args, block_type.or(inferred))?;
         if !config.dry_run && block_type.is_none() {
             block_type = Some(inferred.context("cannot resolve the mapper from EndpointInfo before protected recovery; provide --block-type explicitly")?);
         }
@@ -296,10 +297,6 @@ impl IngestionSetup {
             &endpoint_info,
             config.dry_run,
         );
-        let tables = opt_in_tables(args);
-        for warning in opt_in_tables_warnings(block_type, extended, tables) {
-            warn!("{warning}");
-        }
 
         // Failed-transaction handling depends on the chain, so resolve it from the
         // best block type known before streaming; auto-detection re-resolves it.
@@ -312,15 +309,7 @@ impl IngestionSetup {
                 args.exclude_failed_transactions,
                 existing_cursor_state.as_ref(),
                 args.cursor_override,
-            );
-        // Existing v1 cursors can override inclusion of failed transactions.
-        // That inherited filter is incompatible with the v2 inventory.
-        if args.evm_raw_v2
-            && failed_transactions_block_type == Some(ChainKind::Evm)
-            && !include_failed_transactions
-        {
-            bail!("--evm-raw-v2 requires failed transactions and a new output root for v1 data");
-        }
+            )?;
         for warning in failed_transactions_warnings {
             warn!("{}", warning);
         }
@@ -339,11 +328,6 @@ impl IngestionSetup {
         info!(
             block_type = block_type.map_or("auto", ChainKind::label),
             extended,
-            evm_raw_v2 = tables.raw_v2,
-            with_gas_changes = tables.gas_changes,
-            with_account_creations = tables.account_creations,
-            with_system_nonce_changes = tables.system_nonce_changes,
-            with_keccak_preimages = tables.keccak_preimages,
             with_votes,
             bytes_encoding = %initial_bytes_encoding_label,
             include_failed_transactions,

@@ -1041,102 +1041,30 @@ fn abrupt_process_death_recovers_parts_and_checkpoint() {
     }
 }
 
-/// An EVM stream that differs from authority's only in having all the tables
-/// of an opt-in group or none of them is refused with each group's flag
-/// named. Any other difference keeps the generic refusal.
 #[test]
-fn a_stream_differing_only_by_opt_in_tables_names_the_settings() {
-    use crate::ingest::state::{
-        BlockFamily, EvmOptInGroup, EVM_ACCOUNT_CREATION_TABLES, EVM_GAS_CHANGE_TABLES,
-        EVM_OPT_IN_TABLES, EVM_SYSTEM_NONCE_CHANGE_TABLES,
-    };
-    let table = |name: &str| {
-        (
-            name.to_string(),
-            Digest::hash("schema-fixture", &name).unwrap(),
-        )
-    };
-    let without = descriptor(RoutingPolicy::GenesisLookaheadV1);
-    let with_groups = |groups: &[EvmOptInGroup]| {
-        let mut with = without.clone();
-        with.tables
-            .extend(groups.iter().flat_map(|g| g.tables).map(|name| table(name)));
-        with
-    };
-    let refusal = |stored: &StreamDescriptor, expected: &StreamDescriptor| {
-        format!("{:#}", stream_mismatch(stored, expected))
-    };
-
-    // The refusals of v1.6.0, unchanged.
-    let gas = with_groups(&[EVM_GAS_CHANGE_TABLES]);
-    assert_eq!(
-        refusal(&gas, &without),
-        "this dataset has the EVM tables gas_changes and system_gas_changes, which build \
-         writes only with --with-gas-changes (WITH_GAS_CHANGES=true); set it on every run \
-         of this dataset"
-    );
-    assert_eq!(
-        refusal(&without, &gas),
-        "this dataset has no EVM tables gas_changes and system_gas_changes; run it without \
-         --with-gas-changes (WITH_GAS_CHANGES)"
-    );
-    let nonce = with_groups(&[EVM_SYSTEM_NONCE_CHANGE_TABLES]);
-    assert_eq!(
-        refusal(&without, &nonce),
-        "this dataset has no EVM table system_nonce_changes; run it without \
-         --with-system-nonce-changes (WITH_SYSTEM_NONCE_CHANGES)"
-    );
-
-    // Extended output by v1.6.0 or earlier had all three legacy groups.
-    let legacy = with_groups(&[
-        EVM_GAS_CHANGE_TABLES,
-        EVM_ACCOUNT_CREATION_TABLES,
-        EVM_SYSTEM_NONCE_CHANGE_TABLES,
-    ]);
-    assert_eq!(
-        refusal(&legacy, &gas),
-        "this dataset has the EVM tables account_creations, system_account_creations and \
-         system_nonce_changes, which build writes only with --with-account-creations \
-         (WITH_ACCOUNT_CREATIONS=true) and --with-system-nonce-changes \
-         (WITH_SYSTEM_NONCE_CHANGES=true); set them on every run of this dataset"
-    );
-    let all = with_groups(&EVM_OPT_IN_TABLES);
-    assert_eq!(
-        refusal(&legacy, &all),
-        "this dataset has no EVM tables keccak_preimages and system_keccak_preimages; \
-         run it without --with-keccak-preimages (WITH_KECCAK_PREIMAGES)"
-    );
-    assert_eq!(
-        refusal(&all, &legacy),
-        "this dataset has the EVM tables keccak_preimages and system_keccak_preimages, \
-         which build writes only with --with-keccak-preimages (WITH_KECCAK_PREIMAGES=true); \
-         set it on every run of this dataset"
-    );
-    let mut partial = all.clone();
-    partial.tables.remove("system_keccak_preimages");
-    assert_eq!(refusal(&partial, &legacy), STREAM_MISMATCH);
-    assert_eq!(refusal(&all, &partial), STREAM_MISMATCH);
-    // One group missing and another in excess.
-    let accounts = with_groups(&[EVM_ACCOUNT_CREATION_TABLES]);
-    assert_eq!(
-        refusal(&gas, &accounts),
-        "this dataset has the EVM tables gas_changes and system_gas_changes, which build \
-         writes only with --with-gas-changes (WITH_GAS_CHANGES=true); set it on every run \
-         of this dataset; this dataset has no EVM tables account_creations and \
-         system_account_creations; run it without --with-account-creations \
-         (WITH_ACCOUNT_CREATIONS)"
-    );
-
-    let mut one = without.clone();
-    one.tables.extend([table("gas_changes")]);
-    let mut other = without.clone();
-    other.include_failed_transactions = false;
-    for (stored, expected) in [(&gas, &one), (&one, &without), (&gas, &other)] {
-        assert_eq!(refusal(stored, expected), STREAM_MISMATCH);
+fn v1_roots_get_migration_guidance_and_other_mismatches_still_fail_closed() {
+    use crate::ingest::state::BlockFamily;
+    let v1 = descriptor(RoutingPolicy::GenesisLookaheadV1);
+    let mut v2 = v1.clone();
+    for table in ["uncles", "call_logs", "system_call_logs"] {
+        v2.tables.insert(
+            table.into(),
+            Digest::hash("schema-fixture", &table).unwrap(),
+        );
     }
-    let solana = |descriptor: &StreamDescriptor| StreamDescriptor {
+    let refusal = stream_mismatch(&v1, &v2).to_string();
+    for hint in ["raw EVM v1", "new empty output root", "fireparq 1.x"] {
+        assert!(refusal.contains(hint), "{refusal}");
+    }
+    let mut partial = v2.clone();
+    partial.tables.remove("call_logs");
+    assert_eq!(stream_mismatch(&partial, &v2).to_string(), STREAM_MISMATCH);
+    let other = |d: &StreamDescriptor| StreamDescriptor {
         family: BlockFamily::Solana,
-        ..descriptor.clone()
+        ..d.clone()
     };
-    assert_eq!(refusal(&solana(&all), &solana(&without)), STREAM_MISMATCH);
+    assert_eq!(
+        stream_mismatch(&other(&v1), &other(&v2)).to_string(),
+        STREAM_MISMATCH
+    );
 }

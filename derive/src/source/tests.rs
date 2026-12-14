@@ -1016,7 +1016,7 @@ async fn tables_without_the_properties_of_fireparq_build_are_refused() {
 
 #[tokio::test]
 async fn a_table_without_a_log_is_missing_and_fails_only_the_tables_derived_from_it() {
-    // A lake built with `--without-extended` has no `calls`.
+    // Model a damaged source missing its calls table.
     let lake = three_days().await;
     std::fs::remove_dir_all(lake.root().join("calls")).unwrap();
     let source = source(&lake);

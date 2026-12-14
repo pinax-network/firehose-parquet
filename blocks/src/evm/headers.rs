@@ -308,7 +308,7 @@ impl Headers {
         Ok(RecordBatch::try_new(self.uncle_schema.clone(), arrays)?)
     }
 
-    // Existing tables count their rows in the v1 builders.
+    // The mapper already counts block, transaction and withdrawal rows.
     pub(super) fn max_table_rows(&self) -> usize {
         self.canonical.len()
     }

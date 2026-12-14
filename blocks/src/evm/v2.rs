@@ -1,12 +1,10 @@
-//! Additive v2 columns share the v1 payload builders. Those builders can
-//! still flush exactly their original schemas for an existing lake. In v2
-//! both passes visit *all* source arrays in order. Arrow checks their row
-//! counts at the flush boundary, before any files can be staged.
+//! Positions, execution metadata, uncles and frame logs. Both passes visit all
+//! source arrays in order. Arrow checks the row counts at the flush boundary
+//! before any files can be staged.
 use super::{
     columns::columns,
     frame_logs::{FrameLogs, ReceiptColumns},
     headers::Headers,
-    persistence::Persistence,
     proto::eth,
 };
 use anyhow::Result;
@@ -53,7 +51,6 @@ columns! {
         tx_position: UInt32Builder => false,
         call_position: UInt32Builder => false,
         change_position: UInt32Builder => false,
-        persisted: BooleanBuilder => true,
     }
 }
 columns! {
@@ -69,6 +66,12 @@ columns! {
     BalanceFields {
         old_value_present: BooleanBuilder => false,
         new_value_present: BooleanBuilder => false,
+        reason_code: Int32Builder => false,
+    }
+}
+columns! {
+    TxGasFields {
+        persisted: BooleanBuilder => true,
         reason_code: Int32Builder => false,
     }
 }
@@ -104,11 +107,10 @@ impl TxFrame {
 }
 
 impl TxChange {
-    fn append(&mut self, tx: u32, call: u32, pos: usize, persisted: Option<bool>) {
+    fn append(&mut self, tx: u32, call: u32, pos: usize) {
         self.tx_position.append_value(tx);
         self.call_position.append_value(call);
         self.change_position.append_value(pos as u32);
-        self.persisted.append_option(persisted);
     }
 }
 
@@ -145,7 +147,7 @@ pub(super) struct V2 {
     code: TxChange,
     nonce: TxChange,
     gas: TxChange,
-    gas_fields: GasFields,
+    gas_fields: TxGasFields,
     creations: TxChange,
     system: SystemFrame,
     system_fields: CallFields,
@@ -178,7 +180,7 @@ impl V2 {
             code: TxChange::new(enc),
             nonce: TxChange::new(enc),
             gas: TxChange::new(enc),
-            gas_fields: GasFields::new(enc),
+            gas_fields: TxGasFields::new(enc),
             creations: TxChange::new(enc),
             system: SystemFrame::new(enc),
             system_fields: CallFields::new(enc),
@@ -219,7 +221,6 @@ impl V2 {
                     .tx_position
                     .append_value_n(t, receipt.logs.len());
             }
-            let persistence = Persistence::new(tx);
             for (j, call) in tx.calls.iter().enumerate() {
                 let c = j as u32;
                 self.calls.append(t, c);
@@ -230,27 +231,26 @@ impl V2 {
                     self.preimages.append(t, c);
                 }
                 for (k, change) in call.balance_changes.iter().enumerate() {
-                    self.balances
-                        .append(t, c, k, persistence.balance(call, change));
+                    self.balances.append(t, c, k);
                     self.balance_fields.append(change);
                 }
-                for (k, change) in call.code_changes.iter().enumerate() {
-                    self.code.append(t, c, k, persistence.code(call, change));
+                for k in 0..call.code_changes.len() {
+                    self.code.append(t, c, k);
                 }
                 for k in 0..call.storage_changes.len() {
-                    self.storage.append(t, c, k, persistence.storage(call));
+                    self.storage.append(t, c, k);
                 }
-                for (k, change) in call.nonce_changes.iter().enumerate() {
-                    self.nonce.append(t, c, k, persistence.nonce(call, change));
+                for k in 0..call.nonce_changes.len() {
+                    self.nonce.append(t, c, k);
                 }
                 for (k, change) in call.gas_changes.iter().enumerate() {
-                    self.gas.append(t, c, k, None);
+                    self.gas.append(t, c, k);
+                    self.gas_fields.persisted.append_null();
                     self.gas_fields.reason_code.append_value(change.reason);
                 }
                 #[allow(deprecated)]
-                for (k, change) in call.account_creations.iter().enumerate() {
-                    self.creations
-                        .append(t, c, k, persistence.creation(call, change));
+                for k in 0..call.account_creations.len() {
+                    self.creations.append(t, c, k);
                 }
             }
         }
@@ -375,19 +375,8 @@ impl V2 {
             }
             let mut fields = batch.schema().fields().to_vec();
             let mut arrays = batch.columns().to_vec();
-            for (field, array) in extra.fields.into_iter().zip(extra.arrays) {
-                // v1 has a non-null verdict on transaction changes. v2 must
-                // replace both the verdict and its nullability, in place.
-                if field.name() == "persisted" {
-                    if let Ok(i) = batch.schema().index_of("persisted") {
-                        fields[i] = Arc::new(field);
-                        arrays[i] = array;
-                        continue;
-                    }
-                }
-                fields.push(Arc::new(field));
-                arrays.push(array);
-            }
+            fields.extend(extra.fields.into_iter().map(Arc::new));
+            arrays.extend(extra.arrays);
             *batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)?;
         }
         tables.insert("uncles".into(), self.headers.flush_uncles()?);

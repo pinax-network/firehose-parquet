@@ -1,5 +1,6 @@
 use super::decimal;
 use super::keccak::KeccakPreimages;
+use super::persistence::Persistence;
 use super::proto::eth;
 use super::schema;
 use super::v2::V2;
@@ -73,99 +74,6 @@ fn transaction_status_text(value: i32) -> &'static str {
         .unwrap_or("UNKNOWN")
 }
 
-fn transaction_succeeded(tx: &eth::TransactionTrace) -> bool {
-    tx.status == eth::TransactionTraceStatus::Succeeded as i32
-}
-
-/// State changes of a failed or reverted transaction that persist on chain.
-#[derive(Debug, Default)]
-struct PersistentChanges<'a> {
-    balance_changes: Vec<&'a eth::BalanceChange>,
-    nonce_changes: Vec<&'a eth::NonceChange>,
-    code_changes: Vec<&'a eth::CodeChange>,
-}
-
-/// Select the state changes of a failed or reverted transaction that the chain
-/// keeps. Everything else it recorded was rolled back.
-///
-/// Follows the rule documented on `TransactionTrace.status` in
-/// `proto/ethereum.proto`. On the root call (`calls[0]`):
-///
-/// - balance changes for buying gas, refunding gas and paying the fee
-///   recipients (`GAS_BUY`, `GAS_REFUND`, `REWARD_TRANSACTION_FEE`), plus
-///   `INCREASE_MINT`, because OP Stack deposits keep their mint when they fail;
-/// - the sender's nonce increment, which is the earliest nonce change;
-/// - for EIP-7702 `SET_CODE` transactions, one nonce change and at most one
-///   code change per accepted (not discarded) authorization: the earliest
-///   remaining ones for its authority. An authority can appear in several
-///   authorizations, and each accepted one increments its nonce.
-///
-/// Ordinals of reverted calls may be zero, so "earliest" falls back to the
-/// recording order.
-fn failed_transaction_persistent_changes(tx: &eth::TransactionTrace) -> PersistentChanges<'_> {
-    use eth::balance_change::Reason;
-
-    let Some(root) = tx.calls.first() else {
-        return PersistentChanges::default();
-    };
-
-    let balance_changes = root
-        .balance_changes
-        .iter()
-        .filter(|bc| {
-            matches!(
-                Reason::try_from(bc.reason),
-                Ok(Reason::GasBuy
-                    | Reason::GasRefund
-                    | Reason::RewardTransactionFee
-                    | Reason::IncreaseMint)
-            )
-        })
-        .collect();
-
-    // Root-call indices in execution order (ordinal, then recording order).
-    let nonce_order = execution_order(&root.nonce_changes, |nc| nc.ordinal);
-    let code_order = execution_order(&root.code_changes, |cc| cc.ordinal);
-
-    let mut kept_nonces: Vec<usize> = nonce_order.first().copied().into_iter().collect();
-    let mut kept_codes: Vec<usize> = Vec::new();
-    for authority in tx
-        .set_code_authorizations
-        .iter()
-        .filter(|auth| !auth.discarded)
-        .filter_map(|auth| auth.authority.as_deref())
-        .filter(|authority| !authority.is_empty())
-    {
-        if let Some(&i) = nonce_order
-            .iter()
-            .find(|&&i| root.nonce_changes[i].address == authority && !kept_nonces.contains(&i))
-        {
-            kept_nonces.push(i);
-        }
-        if let Some(&i) = code_order
-            .iter()
-            .find(|&&i| root.code_changes[i].address == authority && !kept_codes.contains(&i))
-        {
-            kept_codes.push(i);
-        }
-    }
-    // Emit in recording order, like the other change rows.
-    kept_nonces.sort_unstable();
-    kept_codes.sort_unstable();
-
-    PersistentChanges {
-        balance_changes,
-        nonce_changes: kept_nonces
-            .into_iter()
-            .map(|i| &root.nonce_changes[i])
-            .collect(),
-        code_changes: kept_codes
-            .into_iter()
-            .map(|i| &root.code_changes[i])
-            .collect(),
-    }
-}
-
 /// The transaction and call that recorded a transaction-scoped change.
 #[derive(Debug, Clone, Copy)]
 struct ChangeContext<'a> {
@@ -174,31 +82,17 @@ struct ChangeContext<'a> {
     call_index: u32,
     /// `state_reverted` of the call that recorded the change, as in `calls`.
     state_reverted: bool,
-    /// Whether the change is part of chain state after the transaction.
-    persisted: bool,
 }
 
 impl<'a> ChangeContext<'a> {
-    /// A change recorded by `call`. In a successful transaction a change
-    /// persists unless its call was reverted. A failed transaction only writes
-    /// its persistent changes ([`failed_transaction_persistent_changes`]), so
-    /// its rows are persisted even though the root call has `state_reverted`.
     fn new(tx: &'a eth::TransactionTrace, call: &eth::Call) -> Self {
         Self {
             tx_hash: &tx.hash,
             tx_index: tx.index,
             call_index: call.index,
             state_reverted: call.state_reverted,
-            persisted: !transaction_succeeded(tx) || !call.state_reverted,
         }
     }
-}
-
-/// Indices of `items` sorted by ordinal; ties keep the recording order.
-fn execution_order<T>(items: &[T], ordinal: impl Fn(&T) -> u64) -> Vec<usize> {
-    let mut indices: Vec<usize> = (0..items.len()).collect();
-    indices.sort_by_key(|&i| ordinal(&items[i]));
-    indices
 }
 
 fn call_type_text(value: i32) -> &'static str {
@@ -224,11 +118,7 @@ fn gas_change_reason_text(value: i32) -> &'static str {
 // ---------------------------------------------------------------------------
 
 pub struct EvmBlockMapper {
-    v2: Option<Box<V2>>,
-    include_fork_step: bool,
-    encoding: EncodeBytes,
-    extended: bool,
-    include_failed_transactions: bool,
+    v2: Box<V2>,
     // Standard builders
     blocks: EvmBlocksBuilder,
     transactions: EvmTransactionsBuilder,
@@ -237,22 +127,22 @@ pub struct EvmBlockMapper {
     access_lists: EvmAccessListsBuilder,
     set_code_authorizations: EvmSetCodeAuthorizationsBuilder,
     // Extended builders (transaction-scoped)
-    calls: Option<EvmCallsBuilder>,
-    balance_changes: Option<EvmBalanceChangesBuilder>,
-    code_changes: Option<EvmCodeChangesBuilder>,
-    storage_changes: Option<EvmStorageChangesBuilder>,
-    nonce_changes: Option<EvmNonceChangesBuilder>,
-    gas_changes: Option<EvmGasChangesBuilder>,
-    account_creations: Option<EvmAccountCreationsBuilder>,
+    calls: EvmCallsBuilder,
+    balance_changes: EvmBalanceChangesBuilder,
+    code_changes: EvmCodeChangesBuilder,
+    storage_changes: EvmStorageChangesBuilder,
+    nonce_changes: EvmNonceChangesBuilder,
+    gas_changes: EvmGasChangesBuilder,
+    account_creations: EvmAccountCreationsBuilder,
     // System builders (block-level, no tx_hash)
-    system_calls: Option<SystemCallsBuilder>,
-    system_balance_changes: Option<SystemBalanceChangesBuilder>,
-    system_code_changes: Option<SystemCodeChangesBuilder>,
-    system_storage_changes: Option<SystemStorageChangesBuilder>,
-    system_nonce_changes: Option<SystemNonceChangesBuilder>,
-    system_gas_changes: Option<SystemGasChangesBuilder>,
-    system_account_creations: Option<SystemAccountCreationsBuilder>,
-    keccak: Option<KeccakPreimages>,
+    system_calls: SystemCallsBuilder,
+    system_balance_changes: SystemBalanceChangesBuilder,
+    system_code_changes: SystemCodeChangesBuilder,
+    system_storage_changes: SystemStorageChangesBuilder,
+    system_nonce_changes: SystemNonceChangesBuilder,
+    system_gas_changes: SystemGasChangesBuilder,
+    system_account_creations: SystemAccountCreationsBuilder,
+    keccak: KeccakPreimages,
     // Schemas
     blocks_schema: Schema,
     transactions_schema: Schema,
@@ -277,99 +167,33 @@ pub struct EvmBlockMapper {
 }
 
 impl EvmBlockMapper {
-    /// Every table of `extended`, the opt-in tables included; see
-    /// [`Self::with_opt_in_tables`].
-    pub fn new(
-        extended: bool,
-        include_fork_step: bool,
-        encoding: EncodeBytes,
-        include_failed_transactions: bool,
-    ) -> Self {
+    /// Map Extended blocks to the complete raw EVM inventory, including failed transactions.
+    pub fn new(include_fork_step: bool, encoding: EncodeBytes) -> Self {
         let ifs = include_fork_step;
         let enc = &encoding;
         Self {
-            v2: None,
-            include_fork_step,
-            encoding: encoding.clone(),
-            include_failed_transactions,
-            extended,
+            v2: Box::new(V2::new(ifs, enc)),
             blocks: EvmBlocksBuilder::new(ifs, enc),
             transactions: EvmTransactionsBuilder::new(ifs, enc),
             logs: EvmLogsBuilder::new(ifs, enc),
             withdrawals: EvmWithdrawalsBuilder::new(ifs, enc),
             access_lists: EvmAccessListsBuilder::new(ifs, enc),
             set_code_authorizations: EvmSetCodeAuthorizationsBuilder::new(ifs, enc),
-            calls: if extended {
-                Some(EvmCallsBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            balance_changes: if extended {
-                Some(EvmBalanceChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            code_changes: if extended {
-                Some(EvmCodeChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            storage_changes: if extended {
-                Some(EvmStorageChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            nonce_changes: if extended {
-                Some(EvmNonceChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            gas_changes: if extended {
-                Some(EvmGasChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            account_creations: if extended {
-                Some(EvmAccountCreationsBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            system_calls: if extended {
-                Some(SystemCallsBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            system_balance_changes: if extended {
-                Some(SystemBalanceChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            system_code_changes: if extended {
-                Some(SystemCodeChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            system_storage_changes: if extended {
-                Some(SystemStorageChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            system_nonce_changes: if extended {
-                Some(SystemNonceChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            system_gas_changes: if extended {
-                Some(SystemGasChangesBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            system_account_creations: if extended {
-                Some(SystemAccountCreationsBuilder::new(ifs, enc))
-            } else {
-                None
-            },
-            keccak: extended.then(|| KeccakPreimages::new(ifs, enc)),
+            calls: EvmCallsBuilder::new(ifs, enc),
+            balance_changes: EvmBalanceChangesBuilder::new(ifs, enc),
+            code_changes: EvmCodeChangesBuilder::new(ifs, enc),
+            storage_changes: EvmStorageChangesBuilder::new(ifs, enc),
+            nonce_changes: EvmNonceChangesBuilder::new(ifs, enc),
+            gas_changes: EvmGasChangesBuilder::new(ifs, enc),
+            account_creations: EvmAccountCreationsBuilder::new(ifs, enc),
+            system_calls: SystemCallsBuilder::new(ifs, enc),
+            system_balance_changes: SystemBalanceChangesBuilder::new(ifs, enc),
+            system_code_changes: SystemCodeChangesBuilder::new(ifs, enc),
+            system_storage_changes: SystemStorageChangesBuilder::new(ifs, enc),
+            system_nonce_changes: SystemNonceChangesBuilder::new(ifs, enc),
+            system_gas_changes: SystemGasChangesBuilder::new(ifs, enc),
+            system_account_creations: SystemAccountCreationsBuilder::new(ifs, enc),
+            keccak: KeccakPreimages::new(ifs, enc),
             blocks_schema: schema::blocks_schema(ifs, enc),
             transactions_schema: schema::transactions_schema(ifs, enc),
             logs_schema: schema::logs_schema(ifs, enc),
@@ -388,51 +212,8 @@ impl EvmBlockMapper {
             system_code_changes_schema: schema::system_code_changes_schema(ifs, enc),
             system_storage_changes_schema: schema::system_storage_changes_schema(ifs, enc),
             system_nonce_changes_schema: schema::system_nonce_changes_schema(ifs, enc),
-            system_gas_changes_schema: schema::system_gas_changes_schema(ifs, &encoding),
+            system_gas_changes_schema: schema::system_gas_changes_schema(ifs, enc),
             system_account_creations_schema: schema::system_account_creations_schema(ifs, enc),
-        }
-    }
-
-    /// Select the inventory before mapping any blocks. In v1 the optional
-    /// table groups can be selected independently. Raw v2 has one fixed
-    /// inventory, including historical groups and failed transactions.
-    pub fn with_opt_in_tables(mut self, tables: schema::OptInTables) -> Self {
-        if tables.raw_v2 {
-            // The CLI rejects contradictory selections. At the mapper API
-            // boundary v2 always names the complete Extended inventory.
-            if !self.extended || self.opt_in_tables() != schema::OptInTables::ALL {
-                self = Self::new(true, self.include_fork_step, self.encoding, true);
-            }
-            self.include_failed_transactions = true;
-            self.v2 = Some(Box::new(V2::new(self.include_fork_step, &self.encoding)));
-            return self;
-        }
-        self.v2 = None;
-        if !tables.gas_changes {
-            self.gas_changes = None;
-            self.system_gas_changes = None;
-        }
-        if !tables.account_creations {
-            self.account_creations = None;
-            self.system_account_creations = None;
-        }
-        if !tables.system_nonce_changes {
-            self.system_nonce_changes = None;
-        }
-        if !tables.keccak_preimages {
-            self.keccak = None;
-        }
-        self
-    }
-
-    /// The groups whose tables this mapper declares.
-    fn opt_in_tables(&self) -> schema::OptInTables {
-        schema::OptInTables {
-            raw_v2: self.v2.is_some(),
-            gas_changes: self.gas_changes.is_some(),
-            account_creations: self.account_creations.is_some(),
-            system_nonce_changes: self.system_nonce_changes.is_some(),
-            keccak_preimages: self.keccak.is_some(),
         }
     }
 
@@ -522,8 +303,8 @@ impl EvmBlockMapper {
             ),
         ] {
             match value {
-                Some(bytes) if self.v2.is_some() || !bytes.is_empty() => column.append_value(bytes),
-                _ => column.append_null(),
+                Some(bytes) => column.append_value(bytes),
+                None => column.append_null(),
             }
         }
         append_fork_step(&mut self.blocks.fork_step, fork_step);
@@ -536,32 +317,21 @@ impl EvmBlockMapper {
 
         // -- transaction traces --
         for tx in &block.transaction_traces {
-            // Only v1 permits excluding failed transactions or dropping
-            // their non-persistent state changes.
-            if !self.include_failed_transactions && !transaction_succeeded(tx) {
-                continue;
-            }
             self.map_transaction(number, tx, identity, fork_step);
         }
 
         // -- block-level events → system_* tables (EXTENDED) --
-        if self.extended {
-            for bc in &block.balance_changes {
-                if let Some(ref mut builder) = self.system_balance_changes {
-                    builder.append(number, None, bc, identity, fork_step);
-                }
-            }
-            for cc in &block.code_changes {
-                if let Some(ref mut builder) = self.system_code_changes {
-                    builder.append(number, None, cc, identity, fork_step);
-                }
-            }
-            for call in &block.system_calls {
-                if let Some(ref mut builder) = self.system_calls {
-                    builder.append(number, call, identity, fork_step);
-                }
-                self.extract_system_call_state_changes(number, call, identity, fork_step);
-            }
+        for bc in &block.balance_changes {
+            self.system_balance_changes
+                .append(number, None, bc, identity, fork_step);
+        }
+        for cc in &block.code_changes {
+            self.system_code_changes
+                .append(number, None, cc, identity, fork_step);
+        }
+        for call in &block.system_calls {
+            self.system_calls.append(number, call, identity, fork_step);
+            self.extract_system_call_state_changes(number, call, identity, fork_step);
         }
     }
 
@@ -667,65 +437,19 @@ impl EvmBlockMapper {
             }
         }
 
-        // -- calls & state changes (EXTENDED) --
-        if self.extended {
-            for call in &tx.calls {
-                if let Some(ref mut builder) = self.calls {
-                    builder.append(block_number, tx_hash, tx.index, call, identity, fork_step);
-                }
-            }
-            if self.v2.is_some() || transaction_succeeded(tx) {
-                for call in &tx.calls {
-                    self.extract_call_state_changes(block_number, tx, call, identity, fork_step);
-                }
-            } else {
-                self.extract_failed_transaction_state_changes(
-                    block_number,
-                    tx,
-                    identity,
-                    fork_step,
-                );
-            }
-        }
-    }
-
-    /// Write the state changes of a failed or reverted transaction that persist
-    /// on chain (see [`failed_transaction_persistent_changes`]). Gas changes are
-    /// all kept: they record gas that the transaction consumed and paid for.
-    fn extract_failed_transaction_state_changes(
-        &mut self,
-        block_number: u64,
-        tx: &eth::TransactionTrace,
-        identity: &PreparedIdentity,
-        fork_step: StreamEvent<'_>,
-    ) {
-        // Persistent changes all come from the root call.
-        if let Some(root) = tx.calls.first() {
-            let ctx = ChangeContext::new(tx, root);
-            let persistent = failed_transaction_persistent_changes(tx);
-            if let Some(ref mut builder) = self.balance_changes {
-                for bc in persistent.balance_changes {
-                    builder.append(block_number, &ctx, bc, identity, fork_step);
-                }
-            }
-            if let Some(ref mut builder) = self.nonce_changes {
-                for nc in persistent.nonce_changes {
-                    builder.append(block_number, &ctx, nc, identity, fork_step);
-                }
-            }
-            if let Some(ref mut builder) = self.code_changes {
-                for cc in persistent.code_changes {
-                    builder.append(block_number, &ctx, cc, identity, fork_step);
-                }
-            }
-        }
-        if let Some(ref mut builder) = self.gas_changes {
-            for call in &tx.calls {
-                let ctx = ChangeContext::new(tx, call);
-                for gc in &call.gas_changes {
-                    builder.append(block_number, &ctx, gc, identity, fork_step);
-                }
-            }
+        // Persistence is a verdict on each observed change, never a row filter.
+        let persistence = Persistence::new(tx);
+        for call in &tx.calls {
+            self.calls
+                .append(block_number, tx_hash, tx.index, call, identity, fork_step);
+            self.extract_call_state_changes(
+                block_number,
+                tx,
+                call,
+                &persistence,
+                identity,
+                fork_step,
+            );
         }
     }
 
@@ -775,44 +499,66 @@ impl EvmBlockMapper {
         block_number: u64,
         tx: &eth::TransactionTrace,
         call: &eth::Call,
+        persistence: &Persistence<'_>,
         identity: &PreparedIdentity,
         fork_step: StreamEvent<'_>,
     ) {
-        if !self.extended {
-            return;
-        }
         let ctx = ChangeContext::new(tx, call);
 
         for bc in &call.balance_changes {
-            if let Some(ref mut builder) = self.balance_changes {
-                builder.append(block_number, &ctx, bc, identity, fork_step);
-            }
+            self.balance_changes.append(
+                block_number,
+                &ctx,
+                bc,
+                persistence.balance(call, bc),
+                identity,
+                fork_step,
+            );
         }
         for cc in &call.code_changes {
-            if let Some(ref mut builder) = self.code_changes {
-                builder.append(block_number, &ctx, cc, identity, fork_step);
-            }
+            self.code_changes.append(
+                block_number,
+                &ctx,
+                cc,
+                persistence.code(call, cc),
+                identity,
+                fork_step,
+            );
         }
         for sc in &call.storage_changes {
-            if let Some(ref mut builder) = self.storage_changes {
-                builder.append(block_number, &ctx, sc, identity, fork_step);
-            }
+            self.storage_changes.append(
+                block_number,
+                &ctx,
+                sc,
+                persistence.storage(call),
+                identity,
+                fork_step,
+            );
         }
         for nc in &call.nonce_changes {
-            if let Some(ref mut builder) = self.nonce_changes {
-                builder.append(block_number, &ctx, nc, identity, fork_step);
-            }
+            self.nonce_changes.append(
+                block_number,
+                &ctx,
+                nc,
+                persistence.nonce(call, nc),
+                identity,
+                fork_step,
+            );
         }
         for gc in &call.gas_changes {
-            if let Some(ref mut builder) = self.gas_changes {
-                builder.append(block_number, &ctx, gc, identity, fork_step);
-            }
+            self.gas_changes
+                .append(block_number, &ctx, gc, identity, fork_step);
         }
         #[allow(deprecated)]
         for ac in &call.account_creations {
-            if let Some(ref mut builder) = self.account_creations {
-                builder.append(block_number, &ctx, ac, identity, fork_step);
-            }
+            self.account_creations.append(
+                block_number,
+                &ctx,
+                ac,
+                persistence.creation(call, ac),
+                identity,
+                fork_step,
+            );
         }
     }
 
@@ -824,40 +570,55 @@ impl EvmBlockMapper {
         identity: &PreparedIdentity,
         fork_step: StreamEvent<'_>,
     ) {
-        if !self.extended {
-            return;
-        }
-
         for bc in &call.balance_changes {
-            if let Some(ref mut builder) = self.system_balance_changes {
-                builder.append(block_number, Some(call.index), bc, identity, fork_step);
-            }
+            self.system_balance_changes.append(
+                block_number,
+                Some(call.index),
+                bc,
+                identity,
+                fork_step,
+            );
         }
         for cc in &call.code_changes {
-            if let Some(ref mut builder) = self.system_code_changes {
-                builder.append(block_number, Some(call.index), cc, identity, fork_step);
-            }
+            self.system_code_changes.append(
+                block_number,
+                Some(call.index),
+                cc,
+                identity,
+                fork_step,
+            );
         }
         for sc in &call.storage_changes {
-            if let Some(ref mut builder) = self.system_storage_changes {
-                builder.append(block_number, Some(call.index), sc, identity, fork_step);
-            }
+            self.system_storage_changes.append(
+                block_number,
+                Some(call.index),
+                sc,
+                identity,
+                fork_step,
+            );
         }
         for nc in &call.nonce_changes {
-            if let Some(ref mut builder) = self.system_nonce_changes {
-                builder.append(block_number, Some(call.index), nc, identity, fork_step);
-            }
+            self.system_nonce_changes.append(
+                block_number,
+                Some(call.index),
+                nc,
+                identity,
+                fork_step,
+            );
         }
         for gc in &call.gas_changes {
-            if let Some(ref mut builder) = self.system_gas_changes {
-                builder.append(block_number, Some(call.index), gc, identity, fork_step);
-            }
+            self.system_gas_changes
+                .append(block_number, Some(call.index), gc, identity, fork_step);
         }
         #[allow(deprecated)]
         for ac in &call.account_creations {
-            if let Some(ref mut builder) = self.system_account_creations {
-                builder.append(block_number, Some(call.index), ac, identity, fork_step);
-            }
+            self.system_account_creations.append(
+                block_number,
+                Some(call.index),
+                ac,
+                identity,
+                fork_step,
+            );
         }
     }
 }
@@ -871,24 +632,16 @@ impl EvmBlockMapper {
         fork_step: StreamEvent<'_>,
     ) -> anyhow::Result<u64> {
         let tx_count = block.transaction_traces.len() as u64;
-        if self.v2.is_some() {
-            anyhow::ensure!(
-                block.detail_level == eth::block::DetailLevel::DetaillevelExtended as i32,
-                "raw EVM v2 requires Extended blocks, got detail level {} at block {}",
-                block.detail_level,
-                block.number
-            );
-        }
+        anyhow::ensure!(
+            block.detail_level == eth::block::DetailLevel::DetaillevelExtended as i32,
+            "raw EVM v2 requires Extended blocks, got detail level {} at block {}",
+            block.detail_level,
+            block.number
+        );
         let identity = self.blocks.canonical.prepare(identity)?;
         // Decode and validate before appending any rows of this block.
-        if let Some(ref mut keccak) = self.keccak {
-            keccak.append_block(&block, &identity, fork_step, self.v2.is_some(), |tx| {
-                self.include_failed_transactions || transaction_succeeded(tx)
-            })?;
-        }
-        if let Some(v2) = &mut self.v2 {
-            v2.append(&block, payload_len, &identity, fork_step);
-        }
+        self.keccak.append_block(&block, &identity, fork_step)?;
+        self.v2.append(&block, payload_len, &identity, fork_step);
         self.map_evm_block(&block, &identity, fork_step);
         Ok(tx_count)
     }
@@ -944,216 +697,121 @@ impl BlockMapper for EvmBlockMapper {
                 .finish(&self.set_code_authorizations_schema)?,
         );
 
-        if self.extended {
-            if let Some(ref mut b) = self.calls {
-                result.insert("calls".to_string(), b.finish(&self.calls_schema)?);
-            }
-            if let Some(ref mut b) = self.balance_changes {
-                result.insert(
-                    "balance_changes".to_string(),
-                    b.finish(&self.balance_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.code_changes {
-                result.insert(
-                    "code_changes".to_string(),
-                    b.finish(&self.code_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.storage_changes {
-                result.insert(
-                    "storage_changes".to_string(),
-                    b.finish(&self.storage_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.nonce_changes {
-                result.insert(
-                    "nonce_changes".to_string(),
-                    b.finish(&self.nonce_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.gas_changes {
-                result.insert(
-                    "gas_changes".to_string(),
-                    b.finish(&self.gas_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.account_creations {
-                result.insert(
-                    "account_creations".to_string(),
-                    b.finish(&self.account_creations_schema)?,
-                );
-            }
-            // System tables
-            if let Some(ref mut b) = self.system_calls {
-                result.insert(
-                    "system_calls".to_string(),
-                    b.finish(&self.system_calls_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.system_balance_changes {
-                result.insert(
-                    "system_balance_changes".to_string(),
-                    b.finish(&self.system_balance_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.system_code_changes {
-                result.insert(
-                    "system_code_changes".to_string(),
-                    b.finish(&self.system_code_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.system_storage_changes {
-                result.insert(
-                    "system_storage_changes".to_string(),
-                    b.finish(&self.system_storage_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.system_nonce_changes {
-                result.insert(
-                    "system_nonce_changes".to_string(),
-                    b.finish(&self.system_nonce_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.system_gas_changes {
-                result.insert(
-                    "system_gas_changes".to_string(),
-                    b.finish(&self.system_gas_changes_schema)?,
-                );
-            }
-            if let Some(ref mut b) = self.system_account_creations {
-                result.insert(
-                    "system_account_creations".to_string(),
-                    b.finish(&self.system_account_creations_schema)?,
-                );
-            }
-            if let Some(ref mut keccak) = self.keccak {
-                keccak.flush(&mut result)?;
-            }
-        }
-        if let Some(v2) = &mut self.v2 {
-            v2.flush(&mut result)?;
-        }
+        result.insert("calls".to_string(), self.calls.finish(&self.calls_schema)?);
+        result.insert(
+            "balance_changes".to_string(),
+            self.balance_changes.finish(&self.balance_changes_schema)?,
+        );
+        result.insert(
+            "code_changes".to_string(),
+            self.code_changes.finish(&self.code_changes_schema)?,
+        );
+        result.insert(
+            "storage_changes".to_string(),
+            self.storage_changes.finish(&self.storage_changes_schema)?,
+        );
+        result.insert(
+            "nonce_changes".to_string(),
+            self.nonce_changes.finish(&self.nonce_changes_schema)?,
+        );
+        result.insert(
+            "gas_changes".to_string(),
+            self.gas_changes.finish(&self.gas_changes_schema)?,
+        );
+        result.insert(
+            "account_creations".to_string(),
+            self.account_creations
+                .finish(&self.account_creations_schema)?,
+        );
+        result.insert(
+            "system_calls".to_string(),
+            self.system_calls.finish(&self.system_calls_schema)?,
+        );
+        result.insert(
+            "system_balance_changes".to_string(),
+            self.system_balance_changes
+                .finish(&self.system_balance_changes_schema)?,
+        );
+        result.insert(
+            "system_code_changes".to_string(),
+            self.system_code_changes
+                .finish(&self.system_code_changes_schema)?,
+        );
+        result.insert(
+            "system_storage_changes".to_string(),
+            self.system_storage_changes
+                .finish(&self.system_storage_changes_schema)?,
+        );
+        result.insert(
+            "system_nonce_changes".to_string(),
+            self.system_nonce_changes
+                .finish(&self.system_nonce_changes_schema)?,
+        );
+        result.insert(
+            "system_gas_changes".to_string(),
+            self.system_gas_changes
+                .finish(&self.system_gas_changes_schema)?,
+        );
+        result.insert(
+            "system_account_creations".to_string(),
+            self.system_account_creations
+                .finish(&self.system_account_creations_schema)?,
+        );
+        self.keccak.flush(&mut result)?;
+        self.v2.flush(&mut result)?;
         Ok(result)
     }
 
     fn max_table_rows(&self) -> usize {
-        let mut max = self
-            .blocks
+        self.blocks
             .canonical
             .len()
             .max(self.transactions.canonical.len())
             .max(self.logs.canonical.len())
             .max(self.withdrawals.canonical.len())
             .max(self.access_lists.canonical.len())
-            .max(self.set_code_authorizations.canonical.len());
-        if let Some(ref b) = self.calls {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.balance_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.storage_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.nonce_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.gas_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.code_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.account_creations {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.system_calls {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.system_balance_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.system_code_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.system_storage_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.system_nonce_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.system_gas_changes {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref b) = self.system_account_creations {
-            max = max.max(b.canonical.len());
-        }
-        if let Some(ref keccak) = self.keccak {
-            max = max.max(keccak.max_table_rows());
-        }
-        if let Some(v2) = &self.v2 {
-            max = max.max(v2.max_table_rows());
-        }
-        max
+            .max(self.set_code_authorizations.canonical.len())
+            .max(self.calls.canonical.len())
+            .max(self.balance_changes.canonical.len())
+            .max(self.code_changes.canonical.len())
+            .max(self.storage_changes.canonical.len())
+            .max(self.nonce_changes.canonical.len())
+            .max(self.gas_changes.canonical.len())
+            .max(self.account_creations.canonical.len())
+            .max(self.system_calls.canonical.len())
+            .max(self.system_balance_changes.canonical.len())
+            .max(self.system_code_changes.canonical.len())
+            .max(self.system_storage_changes.canonical.len())
+            .max(self.system_nonce_changes.canonical.len())
+            .max(self.system_gas_changes.canonical.len())
+            .max(self.system_account_creations.canonical.len())
+            .max(self.keccak.max_table_rows())
+            .max(self.v2.max_table_rows())
     }
 
     fn total_rows(&self) -> usize {
-        let mut total = self.blocks.canonical.len()
+        self.blocks.canonical.len()
             + self.transactions.canonical.len()
             + self.logs.canonical.len()
             + self.withdrawals.canonical.len()
             + self.access_lists.canonical.len()
-            + self.set_code_authorizations.canonical.len();
-        if let Some(ref b) = self.calls {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.balance_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.storage_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.nonce_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.gas_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.code_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.account_creations {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.system_calls {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.system_balance_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.system_code_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.system_storage_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.system_nonce_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.system_gas_changes {
-            total += b.canonical.len();
-        }
-        if let Some(ref b) = self.system_account_creations {
-            total += b.canonical.len();
-        }
-        if let Some(ref keccak) = self.keccak {
-            total += keccak.total_rows();
-        }
-        if let Some(v2) = &self.v2 {
-            total += v2.total_rows();
-        }
-        total
+            + self.set_code_authorizations.canonical.len()
+            + self.calls.canonical.len()
+            + self.balance_changes.canonical.len()
+            + self.code_changes.canonical.len()
+            + self.storage_changes.canonical.len()
+            + self.nonce_changes.canonical.len()
+            + self.gas_changes.canonical.len()
+            + self.account_creations.canonical.len()
+            + self.system_calls.canonical.len()
+            + self.system_balance_changes.canonical.len()
+            + self.system_code_changes.canonical.len()
+            + self.system_storage_changes.canonical.len()
+            + self.system_nonce_changes.canonical.len()
+            + self.system_gas_changes.canonical.len()
+            + self.system_account_creations.canonical.len()
+            + self.keccak.total_rows()
+            + self.v2.total_rows()
     }
 
     fn table_estimates(&mut self) -> Vec<(&str, usize)> {
@@ -1470,72 +1128,55 @@ impl BlockMapper for EvmBlockMapper {
                     + est_fork_step(&$b.fork_step)
             };
         }
-        if let Some(ref b) = self.calls {
-            tables.push(("calls", est_calls!(b)));
-        }
-        if let Some(ref b) = self.balance_changes {
-            tables.push(("balance_changes", est_balance_changes!(b)));
-        }
-        if let Some(ref b) = self.code_changes {
-            tables.push(("code_changes", est_code_changes!(b)));
-        }
-        if let Some(ref b) = self.storage_changes {
-            tables.push(("storage_changes", est_storage_changes!(b)));
-        }
-        if let Some(ref b) = self.nonce_changes {
-            tables.push(("nonce_changes", est_nonce_changes!(b)));
-        }
-        if let Some(ref b) = self.gas_changes {
-            tables.push(("gas_changes", est_gas_changes!(b)));
-        }
-        if let Some(ref b) = self.account_creations {
-            tables.push(("account_creations", est_account_creations!(b)));
-        }
-        if let Some(ref keccak) = self.keccak {
-            tables.push(("keccak_preimages", keccak.transaction_bytes()));
-        }
-        if let Some(ref b) = self.system_calls {
-            tables.push(("system_calls", est_sys_calls!(b)));
-        }
-        if let Some(ref b) = self.system_balance_changes {
-            tables.push(("system_balance_changes", est_sys_balance_changes!(b)));
-        }
-        if let Some(ref b) = self.system_code_changes {
-            tables.push(("system_code_changes", est_sys_code_changes!(b)));
-        }
-        if let Some(ref b) = self.system_storage_changes {
-            tables.push(("system_storage_changes", est_sys_storage_changes!(b)));
-        }
-        if let Some(ref b) = self.system_nonce_changes {
-            tables.push(("system_nonce_changes", est_sys_nonce_changes!(b)));
-        }
-        if let Some(ref b) = self.system_gas_changes {
-            tables.push(("system_gas_changes", est_sys_gas_changes!(b)));
-        }
-        if let Some(ref b) = self.system_account_creations {
-            tables.push(("system_account_creations", est_sys_account_creations!(b)));
-        }
-        if let Some(ref keccak) = self.keccak {
-            tables.push(("system_keccak_preimages", keccak.system_bytes()));
-        }
-        if let Some(v2) = &mut self.v2 {
-            v2.estimate(&mut tables);
-        }
+        tables.push(("calls", est_calls!(self.calls)));
+        tables.push((
+            "balance_changes",
+            est_balance_changes!(self.balance_changes),
+        ));
+        tables.push(("code_changes", est_code_changes!(self.code_changes)));
+        tables.push((
+            "storage_changes",
+            est_storage_changes!(self.storage_changes),
+        ));
+        tables.push(("nonce_changes", est_nonce_changes!(self.nonce_changes)));
+        tables.push(("gas_changes", est_gas_changes!(self.gas_changes)));
+        tables.push((
+            "account_creations",
+            est_account_creations!(self.account_creations),
+        ));
+        tables.push(("keccak_preimages", self.keccak.transaction_bytes()));
+        tables.push(("system_calls", est_sys_calls!(self.system_calls)));
+        tables.push((
+            "system_balance_changes",
+            est_sys_balance_changes!(self.system_balance_changes),
+        ));
+        tables.push((
+            "system_code_changes",
+            est_sys_code_changes!(self.system_code_changes),
+        ));
+        tables.push((
+            "system_storage_changes",
+            est_sys_storage_changes!(self.system_storage_changes),
+        ));
+        tables.push((
+            "system_nonce_changes",
+            est_sys_nonce_changes!(self.system_nonce_changes),
+        ));
+        tables.push((
+            "system_gas_changes",
+            est_sys_gas_changes!(self.system_gas_changes),
+        ));
+        tables.push((
+            "system_account_creations",
+            est_sys_account_creations!(self.system_account_creations),
+        ));
+        tables.push(("system_keccak_preimages", self.keccak.system_bytes()));
+        self.v2.estimate(&mut tables);
         tables
     }
 
     fn table_names(&self) -> Vec<&str> {
-        if self.v2.is_some() {
-            return schema::V2_TABLE_NAMES.to_vec();
-        }
-        if !self.extended {
-            return schema::BASE_TABLE_NAMES.to_vec();
-        }
-        let tables = self.opt_in_tables();
-        schema::EXTENDED_TABLE_NAMES
-            .into_iter()
-            .filter(|table| tables.declares(table))
-            .collect()
+        schema::V2_TABLE_NAMES.to_vec()
     }
 }
 
@@ -2215,6 +1856,7 @@ impl EvmBalanceChangesBuilder {
         block_number: u64,
         ctx: &ChangeContext,
         bc: &eth::BalanceChange,
+        persisted: Option<bool>,
         identity: &PreparedIdentity,
         fork_step: StreamEvent<'_>,
     ) {
@@ -2230,7 +1872,7 @@ impl EvmBalanceChangesBuilder {
         self.reason
             .append_value(balance_change_reason_text(bc.reason));
         self.state_reverted.append_value(ctx.state_reverted);
-        self.persisted.append_value(ctx.persisted);
+        self.persisted.append_option(persisted);
         append_fork_step(&mut self.fork_step, fork_step);
     }
 
@@ -2296,6 +1938,7 @@ impl EvmCodeChangesBuilder {
         block_number: u64,
         ctx: &ChangeContext,
         cc: &eth::CodeChange,
+        persisted: Option<bool>,
         identity: &PreparedIdentity,
         fork_step: StreamEvent<'_>,
     ) {
@@ -2311,7 +1954,7 @@ impl EvmCodeChangesBuilder {
         self.old_code.append_value(&cc.old_code);
         self.new_code.append_value(&cc.new_code);
         self.state_reverted.append_value(ctx.state_reverted);
-        self.persisted.append_value(ctx.persisted);
+        self.persisted.append_option(persisted);
         append_fork_step(&mut self.fork_step, fork_step);
     }
 
@@ -2376,6 +2019,7 @@ impl EvmStorageChangesBuilder {
         block_number: u64,
         ctx: &ChangeContext,
         sc: &eth::StorageChange,
+        persisted: Option<bool>,
         identity: &PreparedIdentity,
         fork_step: StreamEvent<'_>,
     ) {
@@ -2390,7 +2034,7 @@ impl EvmStorageChangesBuilder {
         self.old_value.append_value(&sc.old_value);
         self.new_value.append_value(&sc.new_value);
         self.state_reverted.append_value(ctx.state_reverted);
-        self.persisted.append_value(ctx.persisted);
+        self.persisted.append_option(persisted);
         append_fork_step(&mut self.fork_step, fork_step);
     }
 
@@ -2452,6 +2096,7 @@ impl EvmNonceChangesBuilder {
         block_number: u64,
         ctx: &ChangeContext,
         nc: &eth::NonceChange,
+        persisted: Option<bool>,
         identity: &PreparedIdentity,
         fork_step: StreamEvent<'_>,
     ) {
@@ -2465,7 +2110,7 @@ impl EvmNonceChangesBuilder {
         self.old_value.append_value(nc.old_value);
         self.new_value.append_value(nc.new_value);
         self.state_reverted.append_value(ctx.state_reverted);
-        self.persisted.append_value(ctx.persisted);
+        self.persisted.append_option(persisted);
         append_fork_step(&mut self.fork_step, fork_step);
     }
 
@@ -2592,6 +2237,7 @@ impl EvmAccountCreationsBuilder {
         block_number: u64,
         ctx: &ChangeContext,
         ac: &eth::AccountCreation,
+        persisted: Option<bool>,
         identity: &PreparedIdentity,
         fork_step: StreamEvent<'_>,
     ) {
@@ -2603,7 +2249,7 @@ impl EvmAccountCreationsBuilder {
         self.ordinal.append_value(ac.ordinal);
         self.account.append_value(&ac.account);
         self.state_reverted.append_value(ctx.state_reverted);
-        self.persisted.append_value(ctx.persisted);
+        self.persisted.append_option(persisted);
         append_fork_step(&mut self.fork_step, fork_step);
     }
 
@@ -3309,30 +2955,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_base_map_and_flush() {
-        let block = make_test_evm_block(100);
-        let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(false, false, EncodeBytes::Hex, false);
-        mapper
-            .map_block(
-                &block_bytes,
-                &BlockIdentity::default(),
-                StreamEvent::default(),
-            )
-            .unwrap();
-
-        let batches = mapper.flush().unwrap();
-        assert_eq!(batches["blocks"].num_rows(), 1);
-        assert_eq!(batches["transactions"].num_rows(), 1);
-        assert_eq!(batches["logs"].num_rows(), 1);
-        assert!(!batches.contains_key("calls"));
+    fn test_non_extended_input_is_rejected_without_appending_rows() {
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
+        let mut block = make_test_evm_block(100);
+        for level in [eth::block::DetailLevel::DetaillevelBase as i32, i32::MAX] {
+            block.detail_level = level;
+            let error = mapper
+                .map_block_bytes(
+                    block.encode_to_vec().into(),
+                    &BlockIdentity::default(),
+                    StreamEvent::default(),
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains("requires Extended blocks"));
+            assert_eq!(mapper.total_rows(), 0);
+        }
     }
 
     #[test]
     fn test_extended_map_and_flush() {
         let block = make_test_evm_block(200);
         let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, false);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
         mapper
             .map_block(
                 &block_bytes,
@@ -3399,7 +3043,7 @@ pub(crate) mod tests {
 
         let block = make_test_evm_block(300);
         let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, false);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
         mapper
             .map_block(
                 &block_bytes,
@@ -3426,7 +3070,7 @@ pub(crate) mod tests {
     fn test_flush_resets() {
         let block = make_test_evm_block(1);
         let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, false);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
         mapper
             .map_block(
                 &block_bytes,
@@ -3474,13 +3118,13 @@ pub(crate) mod tests {
             uncles: vec![],
             transaction_traces: vec![],
             balance_changes: vec![],
-            detail_level: 2,
+            detail_level: eth::block::DetailLevel::DetaillevelExtended as i32,
             code_changes: vec![],
             system_calls: vec![],
             withdrawals: vec![],
         };
         let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(false, false, EncodeBytes::Hex, false);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
         mapper
             .map_block(
                 &block_bytes,
@@ -3513,20 +3157,25 @@ pub(crate) mod tests {
 
     #[test]
     fn test_table_names() {
-        let mapper_base = EvmBlockMapper::new(false, false, EncodeBytes::Hex, false);
-        assert_eq!(mapper_base.table_names().len(), 6);
-        let mapper_ext = EvmBlockMapper::new(true, false, EncodeBytes::Hex, false);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
+        assert_eq!(mapper.table_names(), schema::V2_TABLE_NAMES);
+        let estimates = mapper.table_estimates();
         assert_eq!(
-            mapper_ext.table_names().len(),
-            schema::EXTENDED_TABLE_NAMES.len()
+            estimates.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            schema::V2_TABLE_NAMES
         );
+        let batches = mapper.flush().unwrap();
+        assert_eq!(batches.len(), schema::V2_TABLE_NAMES.len());
+        for table in schema::V2_TABLE_NAMES {
+            assert_eq!(batches[table].num_rows(), 0);
+        }
     }
 
     #[test]
     fn test_fork_step_column_included() {
         let block = make_test_evm_block(100);
         let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(false, true, EncodeBytes::Hex, false);
+        let mut mapper = EvmBlockMapper::new(true, EncodeBytes::Hex);
         mapper
             .map_block(
                 &block_bytes,
@@ -3538,20 +3187,19 @@ pub(crate) mod tests {
         let batches = mapper.flush().unwrap();
         let blocks_batch = &batches["blocks"];
         // `stream_ordinal` directly follows `fork_step` and carries the event ordinal.
-        let last_col = blocks_batch.num_columns() - 2;
-        assert_eq!(blocks_batch.schema().field(last_col).name(), "fork_step");
+        let fork_index = blocks_batch.schema().index_of("fork_step").unwrap();
         assert_eq!(
-            blocks_batch.schema().field(last_col + 1).name(),
+            blocks_batch.schema().field(fork_index + 1).name(),
             "stream_ordinal"
         );
         let ordinals = blocks_batch
-            .column(last_col + 1)
+            .column(fork_index + 1)
             .as_any()
             .downcast_ref::<arrow::array::UInt64Array>()
             .unwrap();
         assert_eq!(ordinals.value(0), 1);
         let fork_col = blocks_batch
-            .column(last_col)
+            .column(fork_index)
             .as_any()
             .downcast_ref::<StringArray>()
             .unwrap();
@@ -3562,7 +3210,7 @@ pub(crate) mod tests {
     fn test_encode_bytes_binary() {
         let block = make_test_evm_block(100);
         let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(false, false, EncodeBytes::Binary, false);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Binary);
         mapper
             .map_block(
                 &block_bytes,
@@ -3585,7 +3233,7 @@ pub(crate) mod tests {
     fn test_encode_bytes_base58() {
         let block = make_test_evm_block(100);
         let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(false, false, EncodeBytes::Base58, false);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Base58);
         mapper
             .map_block(
                 &block_bytes,
@@ -3661,6 +3309,8 @@ pub(crate) mod tests {
         let block = make_test_evm_block(1);
         let mut tx = block.transaction_traces[0].clone();
         tx.status = eth::TransactionTraceStatus::Reverted as i32;
+        tx.nonce = 0;
+        tx.end_ordinal = 700;
         tx.r#type = eth::transaction_trace::Type::TrxTypeSetCode as i32;
         tx.receipt.as_mut().unwrap().logs.clear();
         tx.set_code_authorizations = vec![
@@ -3677,12 +3327,14 @@ pub(crate) mod tests {
         ];
 
         let root = &mut tx.calls[0];
+        root.begin_ordinal = 303;
+        root.end_ordinal = 699;
         root.status_failed = true;
         root.status_reverted = true;
         root.state_reverted = true;
         root.balance_changes = vec![
             balance_change(&SENDER, 7, 101),     // GAS_BUY
-            balance_change(&SENDER, 5, 102),     // TRANSFER (rolled back)
+            balance_change(&SENDER, 5, 303),     // TRANSFER (rolled back)
             balance_change(&TO, 18, 103),        // INCREASE_MINT
             balance_change(&SENDER, 9, 104),     // GAS_REFUND
             balance_change(&[0x01; 20], 8, 105), // REWARD_TRANSACTION_FEE
@@ -3691,7 +3343,7 @@ pub(crate) mod tests {
             nonce_change(&AUTHORITY, 202),
             nonce_change(&SENDER, 201),
             nonce_change(&DISCARDED_AUTHORITY, 203),
-            nonce_change(&AUTHORITY, 204), // CREATE during execution (rolled back)
+            nonce_change(&AUTHORITY, 304), // CREATE during execution (rolled back)
         ];
         root.code_changes = vec![
             code_change(&AUTHORITY, 301),
@@ -3734,58 +3386,82 @@ pub(crate) mod tests {
             .to_vec()
     }
 
-    #[test]
-    fn test_failed_tx_keeps_gas_fee_and_mint_balance_changes_only() {
-        let tx = make_failed_set_code_tx();
-        let persistent = failed_transaction_persistent_changes(&tx);
-        let kept: Vec<u64> = persistent
-            .balance_changes
+    fn map_failed(tx: eth::TransactionTrace) -> HashMap<String, RecordBatch> {
+        let mut block = make_test_evm_block(300);
+        block.transaction_traces = vec![tx];
+        map_extended(&block)
+    }
+
+    fn verdicts(batch: &RecordBatch) -> Vec<Option<bool>> {
+        batch
+            .column_by_name("persisted")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap()
             .iter()
-            .map(|bc| bc.ordinal)
-            .collect();
-        // TRANSFER on the root call and everything on the child call are rolled back.
-        assert_eq!(kept, vec![101, 103, 104, 105]);
+            .collect()
     }
 
     #[test]
-    fn test_failed_tx_keeps_sender_and_accepted_authority_nonce_changes() {
-        let tx = make_failed_set_code_tx();
-        let persistent = failed_transaction_persistent_changes(&tx);
-        let kept: Vec<u64> = persistent
-            .nonce_changes
-            .iter()
-            .map(|nc| nc.ordinal)
-            .collect();
-        // Sender (earliest ordinal) and the accepted authority's first nonce
-        // change, in recording order. The discarded authority, the authority's
-        // later nonce change and the child call's nonce change are dropped.
-        assert_eq!(kept, vec![202, 201]);
+    fn test_failed_tx_retains_all_observations_and_marks_persistence() {
+        let batches = map_failed(make_failed_set_code_tx());
+        assert_eq!(batches["transactions"].num_rows(), 1);
+        assert_eq!(
+            get_string_value(&batches["transactions"], "status", 0),
+            "REVERTED"
+        );
+        assert_eq!(batches["logs"].num_rows(), 0);
+        assert_eq!(batches["calls"].num_rows(), 2);
+        assert_eq!(ordinals(&batches["gas_changes"]), [601, 611]);
+        assert_eq!(verdicts(&batches["gas_changes"]), [None, None]);
+        // Retain recording order even when execution ordinals are not monotonic.
+        let balance = &batches["balance_changes"];
+        assert_eq!(ordinals(balance), [101, 303, 103, 104, 105, 111]);
+        // Gas, refund and fee survive. This transaction is not an OP deposit,
+        // so an unexpected mint has an unknown verdict.
+        assert_eq!(
+            verdicts(balance),
+            [
+                Some(true),
+                Some(false),
+                None,
+                Some(true),
+                Some(true),
+                Some(false)
+            ]
+        );
+        let nonces = &batches["nonce_changes"];
+        assert_eq!(ordinals(nonces), [202, 201, 203, 304, 211]);
+        assert_eq!(
+            bool_values(nonces, "persisted"),
+            [true, true, false, false, false]
+        );
+        let codes = &batches["code_changes"];
+        assert_eq!(ordinals(codes), [301, 302, 311]);
+        assert_eq!(bool_values(codes, "persisted"), [true, false, false]);
+        for table in ["storage_changes", "account_creations"] {
+            assert_eq!(bool_values(&batches[table], "persisted"), [false, false]);
+        }
     }
 
     #[test]
-    fn test_failed_tx_keeps_one_nonce_change_per_accepted_authorization() {
-        // Seen on mainnet (block 26000004, tx 130): the same authority signs two
-        // accepted authorizations, and both nonce increments persist.
+    fn test_failed_tx_repeated_accepted_authority() {
+        // Mainnet block 26000004, tx 130: two accepted authorizations can
+        // increment one authority's nonce twice before execution.
         let mut tx = make_failed_set_code_tx();
-        tx.set_code_authorizations.push(eth::SetCodeAuthorization {
-            discarded: false,
-            authority: Some(AUTHORITY.to_vec().into()),
-            ..Default::default()
-        });
-        let persistent = failed_transaction_persistent_changes(&tx);
-        let kept: Vec<u64> = persistent
-            .nonce_changes
-            .iter()
-            .map(|nc| nc.ordinal)
-            .collect();
-        assert_eq!(kept, vec![202, 201, 204]);
-        // Only one code change was recorded for the authority.
-        let codes: Vec<u64> = persistent
-            .code_changes
-            .iter()
-            .map(|cc| cc.ordinal)
-            .collect();
-        assert_eq!(codes, vec![301]);
+        tx.set_code_authorizations
+            .push(tx.set_code_authorizations[0].clone());
+        tx.calls[0].nonce_changes[3].ordinal = 204;
+        let batches = map_failed(tx);
+        assert_eq!(
+            bool_values(&batches["nonce_changes"], "persisted"),
+            [true, true, false, true, false]
+        );
+        assert_eq!(
+            bool_values(&batches["code_changes"], "persisted"),
+            [true, false, false]
+        );
     }
 
     #[test]
@@ -3799,130 +3475,53 @@ pub(crate) mod tests {
         tx.calls[0].nonce_changes = vec![
             nonce_change(&SENDER, 201), // transaction nonce
             nonce_change(&SENDER, 202), // authorization nonce
-            nonce_change(&SENDER, 205), // rolled back
+            nonce_change(&SENDER, 305), // rolled back
         ];
-        let persistent = failed_transaction_persistent_changes(&tx);
-        let kept: Vec<u64> = persistent
-            .nonce_changes
-            .iter()
-            .map(|nc| nc.ordinal)
-            .collect();
-        assert_eq!(kept, vec![201, 202]);
+        let batches = map_failed(tx);
+        assert_eq!(
+            bool_values(&batches["nonce_changes"], "persisted"),
+            [true, true, false, false]
+        );
     }
 
     #[test]
-    fn test_failed_tx_keeps_accepted_authority_code_changes_only() {
-        let tx = make_failed_set_code_tx();
-        let persistent = failed_transaction_persistent_changes(&tx);
-        let kept: Vec<u64> = persistent
-            .code_changes
-            .iter()
-            .map(|cc| cc.ordinal)
-            .collect();
-        assert_eq!(kept, vec![301]);
-    }
-
-    #[test]
-    fn test_failed_non_set_code_tx_keeps_only_sender_nonce_change() {
+    fn test_failed_non_set_code_tx_only_sender_increment_persists() {
         let mut tx = make_failed_set_code_tx();
         tx.r#type = eth::transaction_trace::Type::TrxTypeDynamicFee as i32;
         tx.set_code_authorizations.clear();
-        let persistent = failed_transaction_persistent_changes(&tx);
-        let nonces: Vec<u64> = persistent
-            .nonce_changes
-            .iter()
-            .map(|nc| nc.ordinal)
-            .collect();
-        assert_eq!(nonces, vec![201]);
-        assert!(persistent.code_changes.is_empty());
+        let batches = map_failed(tx);
+        assert_eq!(
+            bool_values(&batches["nonce_changes"], "persisted"),
+            [false, true, false, false, false]
+        );
+        assert_eq!(
+            bool_values(&batches["code_changes"], "persisted"),
+            [false; 3]
+        );
     }
 
     #[test]
-    fn test_failed_tx_earliest_nonce_change_falls_back_to_recording_order() {
-        // Ordinals of reverted calls may all be zero.
+    fn test_failed_tx_zero_ordinals_do_not_choose_a_sender_by_recording_order() {
         let mut tx = make_failed_set_code_tx();
         tx.set_code_authorizations.clear();
         for nc in &mut tx.calls[0].nonce_changes {
             nc.ordinal = 0;
         }
-        let persistent = failed_transaction_persistent_changes(&tx);
-        assert_eq!(persistent.nonce_changes.len(), 1);
-        assert_eq!(persistent.nonce_changes[0].address, AUTHORITY.to_vec());
+        let batches = map_failed(tx);
+        assert_eq!(
+            bool_values(&batches["nonce_changes"], "persisted"),
+            [false; 5]
+        );
     }
 
     #[test]
-    fn test_failed_tx_without_calls_has_no_persistent_changes() {
+    fn test_failed_tx_without_calls_is_still_written() {
         let mut tx = make_failed_set_code_tx();
         tx.calls.clear();
-        let persistent = failed_transaction_persistent_changes(&tx);
-        assert!(persistent.balance_changes.is_empty());
-        assert!(persistent.nonce_changes.is_empty());
-        assert!(persistent.code_changes.is_empty());
-    }
-
-    #[test]
-    fn test_failed_tx_mapped_with_persistent_state_changes_calls_and_gas_changes() {
-        let mut block = make_test_evm_block(300);
-        block.transaction_traces = vec![make_failed_set_code_tx()];
-        let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, true);
-        mapper
-            .map_block(
-                &block_bytes,
-                &BlockIdentity::default(),
-                StreamEvent::default(),
-            )
-            .unwrap();
-        let batches = mapper.flush().unwrap();
-
+        let batches = map_failed(tx);
         assert_eq!(batches["transactions"].num_rows(), 1);
-        assert_eq!(
-            get_string_value(&batches["transactions"], "status", 0),
-            "REVERTED"
-        );
-        assert_eq!(batches["logs"].num_rows(), 0);
-        // Calls and gas changes are execution traces: all of them are kept.
-        assert_eq!(batches["calls"].num_rows(), 2);
-        assert_eq!(ordinals(&batches["gas_changes"]), vec![601, 611]);
-        // State changes: only the persistent subset.
-        assert_eq!(
-            ordinals(&batches["balance_changes"]),
-            vec![101, 103, 104, 105]
-        );
-        assert_eq!(ordinals(&batches["nonce_changes"]), vec![202, 201]);
-        assert_eq!(ordinals(&batches["code_changes"]), vec![301]);
-        assert_eq!(batches["storage_changes"].num_rows(), 0);
-        assert_eq!(batches["account_creations"].num_rows(), 0);
-    }
-
-    #[test]
-    fn test_failed_tx_dropped_when_excluded() {
-        let mut block = make_test_evm_block(301);
-        block.transaction_traces = vec![make_failed_set_code_tx()];
-        let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, false);
-        mapper
-            .map_block(
-                &block_bytes,
-                &BlockIdentity::default(),
-                StreamEvent::default(),
-            )
-            .unwrap();
-        let batches = mapper.flush().unwrap();
-
-        assert_eq!(batches["blocks"].num_rows(), 1);
-        for table in [
-            "transactions",
-            "logs",
-            "calls",
-            "balance_changes",
-            "nonce_changes",
-            "code_changes",
-            "storage_changes",
-            "gas_changes",
-            "account_creations",
-        ] {
-            assert_eq!(batches[table].num_rows(), 0, "{table} should be empty");
+        for name in ["calls", "nonce_changes", "balance_changes", "code_changes"] {
+            assert_eq!(batches[name].num_rows(), 0);
         }
     }
 
@@ -3933,7 +3532,7 @@ pub(crate) mod tests {
         tx.status = eth::TransactionTraceStatus::Succeeded as i32;
         block.transaction_traces = vec![tx];
         let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, true);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
         mapper
             .map_block(
                 &block_bytes,
@@ -3976,7 +3575,7 @@ pub(crate) mod tests {
 
     fn map_extended(block: &eth::Block) -> HashMap<String, RecordBatch> {
         let block_bytes = prost::Message::encode_to_vec(block);
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, true);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
         mapper
             .map_block(
                 &block_bytes,
@@ -4054,7 +3653,7 @@ pub(crate) mod tests {
         assert_eq!(u32_values(gas, "tx_index"), vec![Some(7), Some(7)]);
         assert_eq!(u32_values(gas, "call_index"), vec![Some(1), Some(2)]);
         assert_eq!(bool_values(gas, "state_reverted"), vec![false, true]);
-        assert!(gas.schema().index_of("persisted").is_err());
+        assert_eq!(verdicts(gas), [None, None]);
     }
 
     #[test]
@@ -4071,12 +3670,19 @@ pub(crate) mod tests {
             let batch = &batches[table];
             assert!(batch.num_rows() > 0, "{table}");
             assert!(u32_values(batch, "tx_index").iter().all(|v| *v == Some(3)));
-            // Persistent changes come from the root call, which reverted.
-            assert!(u32_values(batch, "call_index")
-                .iter()
-                .all(|v| *v == Some(1)));
+            let calls = u32_values(batch, "call_index");
+            let verdicts = verdicts(batch);
+            assert!(calls.contains(&Some(2)));
+            assert!(verdicts.contains(&Some(true)));
+            for (call, verdict) in calls.into_iter().zip(verdicts) {
+                if verdict == Some(true) {
+                    assert_eq!(call, Some(1));
+                }
+                if call == Some(2) {
+                    assert_eq!(verdict, Some(false));
+                }
+            }
             assert!(bool_values(batch, "state_reverted").iter().all(|v| *v));
-            assert!(bool_values(batch, "persisted").iter().all(|v| *v));
         }
         let gas = &batches["gas_changes"];
         assert_eq!(u32_values(gas, "call_index"), vec![Some(1), Some(2)]);
@@ -4123,117 +3729,31 @@ pub(crate) mod tests {
         }
     }
 
-    /// Without an opt-in group, none of its tables is declared or written, the
-    /// block's records for them are ignored, and every other table is the same
-    /// as with them.
-    #[test]
-    fn test_without_opt_in_tables_drops_only_those_tables() {
-        use schema::OptInTables;
-        let mut block = make_test_evm_block(403);
-        block.transaction_traces[0].calls[0]
-            .keccak_preimages
-            .insert("ab".repeat(32), "fE".to_string());
-        #[allow(deprecated)]
-        {
-            block.transaction_traces[0].calls[0].account_creations = vec![eth::AccountCreation {
-                account: vec![0x0e; 20].into(),
-                ordinal: 4,
-            }];
-        }
-        let mut failed = make_failed_set_code_tx();
-        failed.index = 1;
-        block.transaction_traces.push(failed);
-        let mut system_call = make_failed_set_code_tx().calls.remove(0);
-        system_call.index = 5;
-        system_call
-            .keccak_preimages
-            .insert("AC".repeat(32), String::new());
-        block.system_calls = vec![system_call];
-        let block_bytes = prost::Message::encode_to_vec(&block);
-        let map = |extended: bool, tables: OptInTables| {
-            let mut mapper = EvmBlockMapper::new(extended, false, EncodeBytes::Hex, true)
-                .with_opt_in_tables(tables);
-            let names: Vec<String> = mapper.table_names().iter().map(|n| n.to_string()).collect();
-            mapper
-                .map_block(
-                    &block_bytes,
-                    &BlockIdentity::default(),
-                    StreamEvent::default(),
-                )
-                .unwrap();
-            let batches = mapper.flush().unwrap();
-            let mut flushed: Vec<&String> = batches.keys().collect();
-            flushed.sort();
-            let mut declared: Vec<&String> = names.iter().collect();
-            declared.sort();
-            assert_eq!(flushed, declared, "extended={extended} {tables:?}");
-            (names, batches)
-        };
-
-        let (all_names, all) = map(true, OptInTables::ALL);
-        assert_eq!(all_names, schema::EXTENDED_TABLE_NAMES);
-        // The fixture has rows in every opt-in table, so dropping one drops
-        // data.
-        for (group, _) in OptInTables::ALL.groups() {
-            for table in group.tables {
-                assert!(all[*table].num_rows() > 0, "{table}");
-            }
-        }
-        for selection in [
-            OptInTables {
-                gas_changes: false,
-                ..OptInTables::ALL
-            },
-            OptInTables {
-                account_creations: false,
-                ..OptInTables::ALL
-            },
-            OptInTables {
-                system_nonce_changes: false,
-                ..OptInTables::ALL
-            },
-            OptInTables::LEGACY,
-            OptInTables::default(),
-        ] {
-            let (names, batches) = map(true, selection);
-            let expected: Vec<&String> = all_names
-                .iter()
-                .filter(|name| selection.declares(name))
-                .collect();
-            assert_eq!(names.iter().collect::<Vec<_>>(), expected, "{selection:?}");
-            let mut kept = all.clone();
-            kept.retain(|name, _| selection.declares(name));
-            assert_eq!(batches, kept, "{selection:?}");
-        }
-        assert_eq!(map(true, OptInTables::default()).0.len(), 15);
-        assert_eq!(map(true, OptInTables::LEGACY).0.len(), 20);
-
-        // Base output has no opt-in tables either way.
-        for tables in [OptInTables::default(), OptInTables::ALL] {
-            assert_eq!(map(false, tables).0, schema::BASE_TABLE_NAMES);
-        }
-    }
-
     #[test]
     fn keccak_preimages_keep_raw_frames_in_digest_order_and_scope() {
+        // Known Keccak-256 digests, in decoded sort order.
+        const ZERO: &str = "bc36789e7a1e281436464229828f817d6612f7b477d66591ff96a9e064bcc98a";
+        const EMPTY: &str = "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
+        const LONG: &str = "d474803d245a49de7fac72fc8b0f29c34476cfacad5861aa4b27f3eae11bc41b";
+        const AA: &str = "db81b4d58595fbbbb592d3661a34cdca14d7ab379441400cbfa1b78bc447c365";
         let mut block = make_test_evm_block(404);
         let mut tx = make_successful_tx_with_reverted_child();
         tx.calls[0].keccak_preimages.extend([
-            ("FF".repeat(32), "00Fe".repeat(65)),
-            (format!("0X{}", "ab".repeat(32)), "0x".into()),
-            ("0c".repeat(32), "0X00".into()),
+            (LONG.to_uppercase(), "00Fe".repeat(66)),
+            (format!("0X{EMPTY}"), "0x".into()),
+            (ZERO.to_string(), "0X00".into()),
         ]);
         // A reverted child and a failed transaction both recorded the same
         // digest. Their map entries must remain distinct.
         tx.calls[1]
             .keccak_preimages
-            .insert("ab".repeat(32), String::new());
+            .insert(EMPTY.into(), String::new());
         let mut failed = make_failed_set_code_tx();
         failed.index = 8;
         failed.calls[0].index = 3;
         failed.calls[0]
             .keccak_preimages
-            .insert("ab".repeat(32), String::new());
+            .insert(EMPTY.into(), String::new());
         block.transaction_traces = vec![tx, failed];
         // Two system calls repeat their trace-local index, with an empty map
         // in between. The array position must include the empty call.
@@ -4242,21 +3762,19 @@ pub(crate) mod tests {
             begin_ordinal: 5,
             ..Default::default()
         };
-        system
-            .keccak_preimages
-            .insert("ab".repeat(32), String::new());
+        system.keccak_preimages.insert(EMPTY.into(), String::new());
         block.system_calls = vec![system.clone(), eth::Call::default(), system];
         block.system_calls[2].begin_ordinal = 15;
         block.system_calls[2]
             .keccak_preimages
-            .insert("1B".repeat(32), "Aa".into());
+            .insert(AA.to_uppercase(), "Aa".into());
 
         let bytes = block.encode_to_vec();
         let identity = BlockIdentity {
             block_num: 404,
             ..Default::default()
         };
-        let mut mapper = EvmBlockMapper::new(true, true, EncodeBytes::Hex, true);
+        let mut mapper = EvmBlockMapper::new(true, EncodeBytes::Hex);
         mapper
             .map_block(&bytes, &identity, StreamEvent::new(Some("UNDO"), 19))
             .unwrap();
@@ -4290,14 +3808,14 @@ pub(crate) mod tests {
             get_string_value(tx, "tx_hash", 0),
             hex(&block.transaction_traces[0].hash)
         );
-        assert_eq!(get_string_value(tx, "hash", 0), hex(&[0x0c; 32]));
-        assert_eq!(get_string_value(tx, "hash", 1), hex(&[0xab; 32]));
-        assert_eq!(get_string_value(tx, "hash", 2), hex(&[0xff; 32]));
+        assert_eq!(get_string_value(tx, "hash", 0), format!("0x{ZERO}"));
+        assert_eq!(get_string_value(tx, "hash", 1), format!("0x{EMPTY}"));
+        assert_eq!(get_string_value(tx, "hash", 2), format!("0x{LONG}"));
         assert_eq!(get_string_value(tx, "preimage", 0), "0x00");
         assert_eq!(get_string_value(tx, "preimage", 1), "0x");
         assert_eq!(
             get_string_value(tx, "preimage", 2),
-            format!("0x{}", "00fe".repeat(65))
+            format!("0x{}", "00fe".repeat(66))
         );
         let sys = &batches["system_keccak_preimages"];
         assert!(sys.column_by_name("tx_hash").is_none());
@@ -4310,7 +3828,7 @@ pub(crate) mod tests {
             u64_values(sys, "begin_ordinal"),
             [Some(5), Some(15), Some(15)]
         );
-        assert_eq!(get_string_value(sys, "preimage", 1), "0xaa");
+        assert_eq!(get_string_value(sys, "preimage", 2), "0xaa");
         for name in ["keccak_preimages", "system_keccak_preimages"] {
             let batch = &batches[name];
             assert!(estimates[name] >= batch.num_rows() * 66);
@@ -4329,13 +3847,13 @@ pub(crate) mod tests {
             assert_eq!(get_string_value(batch, "fork_step", 0), "UNDO");
         }
 
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Binary, false);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Binary);
         mapper
             .map_block_bytes(bytes.into(), &identity, StreamEvent::default())
             .unwrap();
         let batches = mapper.flush().unwrap();
         let tx = &batches["keccak_preimages"];
-        assert_eq!(tx.num_rows(), 4); // failed transaction excluded, reverted child kept
+        assert_eq!(tx.num_rows(), 5); // failed transaction and reverted child both kept
         assert_eq!(batches["system_keccak_preimages"].num_rows(), 3);
         assert!(tx.column_by_name("fork_step").is_none());
         let raw = tx
@@ -4351,12 +3869,13 @@ pub(crate) mod tests {
 
     #[test]
     fn malformed_keccak_maps_fail_before_any_rows_of_the_block_are_appended() {
+        const HASH: &str = "967f2a2c7f3d22f9278175c1e6aa39cf9171db91dceacd5ee0f37c2e507b5abe";
         let mut block = make_test_evm_block(405);
         block.transaction_traces[0].calls[0]
             .keccak_preimages
-            .insert("ab".repeat(32), "10".into());
+            .insert(HASH.to_owned(), "10".into());
         block.system_calls.push(eth::Call::default());
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, true);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
         let identity = BlockIdentity::default();
         let event = StreamEvent::default();
         mapper
@@ -4364,19 +3883,20 @@ pub(crate) mod tests {
             .unwrap();
         let rows = mapper.total_rows();
         for (hash, preimage, reason) in [
+            ("aa".repeat(32), "10", "digest does not match"),
             ("aa".repeat(31), "10", "32-byte Keccak hash"),
             ("gg".repeat(32), "10", "32-byte Keccak hash"),
             ("bb".repeat(32), "123", "invalid Keccak preimage"),
             ("bb".repeat(32), "zz", "invalid Keccak preimage"),
             (
-                format!("0x{}", "AB".repeat(32)),
+                format!("0x{}", HASH.to_uppercase()),
                 "10",
                 "duplicate Keccak hash",
             ),
         ] {
             let map = &mut block.system_calls[0].keccak_preimages;
             map.clear();
-            map.insert("ab".repeat(32), "10".to_string());
+            map.insert(HASH.to_owned(), "10".to_string());
             map.insert(hash, preimage.to_string());
             let error = mapper
                 .map_block(&block.encode_to_vec(), &identity, event)
@@ -4384,74 +3904,22 @@ pub(crate) mod tests {
             assert!(format!("{error:#}").contains(reason), "{error:#}");
             assert_eq!(mapper.total_rows(), rows);
         }
-        let mut legacy = EvmBlockMapper::new(true, false, EncodeBytes::Hex, true)
-            .with_opt_in_tables(schema::OptInTables::LEGACY);
-        legacy
-            .map_block(&block.encode_to_vec(), &identity, event)
-            .unwrap();
-        assert!(!legacy
-            .flush()
-            .unwrap()
-            .contains_key("system_keccak_preimages"));
-    }
-
-    /// [`schema::OptInTables::groups`] lists every group of
-    /// [`firehose_parquet::ingest::EVM_OPT_IN_TABLES`], in order, and each
-    /// group's tables are extended tables.
-    #[test]
-    fn test_opt_in_table_groups_match_the_stream_groups() {
-        let groups: Vec<_> = schema::OptInTables::ALL
-            .groups()
-            .into_iter()
-            .map(|(group, selected)| {
-                assert!(selected);
-                group
-            })
-            .collect();
-        assert_eq!(groups, firehose_parquet::ingest::EVM_OPT_IN_TABLES);
-        for group in groups {
-            for table in group.tables {
-                assert!(schema::EXTENDED_TABLE_NAMES.contains(table), "{table}");
-                assert!(!schema::BASE_TABLE_NAMES.contains(table), "{table}");
-            }
-        }
     }
 
     #[test]
     fn test_change_table_schemas_have_call_context_columns() {
-        let enc = EncodeBytes::Hex;
-        for (name, schema, persisted) in [
-            (
-                "balance_changes",
-                schema::balance_changes_schema(false, &enc),
-                true,
-            ),
-            (
-                "code_changes",
-                schema::code_changes_schema(false, &enc),
-                true,
-            ),
-            (
-                "storage_changes",
-                schema::storage_changes_schema(false, &enc),
-                true,
-            ),
-            (
-                "nonce_changes",
-                schema::nonce_changes_schema(false, &enc),
-                true,
-            ),
-            (
-                "account_creations",
-                schema::account_creations_schema(false, &enc),
-                true,
-            ),
-            (
-                "gas_changes",
-                schema::gas_changes_schema(false, &enc),
-                false,
-            ),
+        let batches = EvmBlockMapper::new(false, EncodeBytes::Hex)
+            .flush()
+            .unwrap();
+        for name in [
+            "balance_changes",
+            "code_changes",
+            "storage_changes",
+            "nonce_changes",
+            "account_creations",
+            "gas_changes",
         ] {
+            let schema = batches[name].schema();
             let tx_hash = schema.index_of("tx_hash").unwrap();
             assert_eq!(schema.index_of("tx_index").unwrap(), tx_hash + 1, "{name}");
             assert_eq!(
@@ -4465,34 +3933,24 @@ pub(crate) mod tests {
                     "{name}.{column}"
                 );
             }
-            assert_eq!(schema.index_of("persisted").is_ok(), persisted, "{name}");
+            assert!(
+                schema.field_with_name("persisted").unwrap().is_nullable(),
+                "{name}"
+            );
         }
-        for (name, schema) in [
-            (
-                "system_balance_changes",
-                schema::system_balance_changes_schema(false, &enc),
-            ),
-            (
-                "system_code_changes",
-                schema::system_code_changes_schema(false, &enc),
-            ),
-            (
-                "system_storage_changes",
-                schema::system_storage_changes_schema(false, &enc),
-            ),
-            (
-                "system_nonce_changes",
-                schema::system_nonce_changes_schema(false, &enc),
-            ),
-            (
-                "system_gas_changes",
-                schema::system_gas_changes_schema(false, &enc),
-            ),
-            (
-                "system_account_creations",
-                schema::system_account_creations_schema(false, &enc),
-            ),
+        for name in [
+            "system_balance_changes",
+            "system_code_changes",
+            "system_storage_changes",
+            "system_nonce_changes",
+            "system_gas_changes",
+            "system_account_creations",
         ] {
+            let schema = batches[name].schema();
+            assert!(
+                schema.field_with_name("persisted").unwrap().is_nullable(),
+                "{name}"
+            );
             let field = schema.field_with_name("call_index").unwrap();
             assert!(field.is_nullable(), "{name}.call_index");
             assert_eq!(
@@ -4726,7 +4184,7 @@ pub(crate) mod tests {
 
         let block = make_post_prague_block();
         let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Binary, true);
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Binary);
         mapper
             .map_block(
                 &block_bytes,
@@ -4808,26 +4266,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_new_tables_are_base_tables() {
-        let block_bytes = prost::Message::encode_to_vec(&make_block_with_new_tables());
-        for extended in [false, true] {
-            let mut mapper = EvmBlockMapper::new(extended, false, EncodeBytes::Hex, true);
-            mapper
-                .map_block(
-                    &block_bytes,
-                    &BlockIdentity::default(),
-                    StreamEvent::default(),
-                )
-                .unwrap();
-            let names: Vec<String> = mapper.table_names().iter().map(|n| n.to_string()).collect();
-            let batches = mapper.flush().unwrap();
-            for table in ["withdrawals", "access_lists", "set_code_authorizations"] {
-                assert!(
-                    names.iter().any(|n| n == table),
-                    "{table} extended={extended}"
-                );
-                assert!(batches[table].num_rows() > 0, "{table} extended={extended}");
-            }
+    fn test_transaction_and_withdrawal_tables_are_always_declared() {
+        let batches = map_extended(&make_block_with_new_tables());
+        for table in ["withdrawals", "access_lists", "set_code_authorizations"] {
+            assert!(schema::V2_TABLE_NAMES.contains(&table));
+            assert!(batches[table].num_rows() > 0, "{table}");
         }
     }
 
@@ -4895,18 +4338,6 @@ pub(crate) mod tests {
         assert_eq!(batches["access_lists"].num_rows(), 2);
         assert_eq!(batches["set_code_authorizations"].num_rows(), 2);
 
-        let block_bytes = prost::Message::encode_to_vec(&block);
-        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, false);
-        mapper
-            .map_block(
-                &block_bytes,
-                &BlockIdentity::default(),
-                StreamEvent::default(),
-            )
-            .unwrap();
-        let batches = mapper.flush().unwrap();
-        assert_eq!(batches["access_lists"].num_rows(), 0);
-        assert_eq!(batches["set_code_authorizations"].num_rows(), 0);
         assert_eq!(batches["withdrawals"].num_rows(), 2);
     }
 }

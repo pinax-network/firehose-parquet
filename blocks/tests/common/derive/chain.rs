@@ -57,7 +57,6 @@ pub mod tx {
     /// it is a row: each has 2 `erc20_transfers` candidates (the transfer
     /// and the ERC-721 log) and 3 `native_transfers` candidates (all but the
     /// undone call), all rejected for `tx_status`, the rule checked first.
-    /// A lake built with `--exclude-failed-transactions` has none of them.
     pub const FAILED: u32 = 1;
     pub const REVERTED: u32 = 2;
     pub const UNKNOWN: u32 = 3;
