@@ -428,6 +428,21 @@ fn inferred_block_type_from_endpoint_info(
     ChainKind::infer_from_chain_names(endpoint_chain_names(endpoint_info))
 }
 
+/// The four raw v2 networks can report bare endpoint labels without a
+/// chain-family alias. Preserve the inference contract for every v1 root
+/// and always give an existing family match precedence over these labels.
+fn inferred_build_family(info: &Option<EndpointInfo>, raw_v2: bool) -> Option<ChainKind> {
+    inferred_block_type_from_endpoint_info(info).or_else(|| {
+        (raw_v2
+            && endpoint_chain_names(info).any(|name| {
+                ["eth", "base", "bsc", "unichain"]
+                    .iter()
+                    .any(|alias| name.eq_ignore_ascii_case(alias))
+            }))
+        .then_some(ChainKind::Evm)
+    })
+}
+
 /// The best family known before streaming (`--block-type`, else endpoint
 /// inference), and the family that decides failed-transaction defaults, which
 /// falls back to the cursor's `block_type` label. An unknown cursor label has
@@ -1427,13 +1442,37 @@ fn resolve_detected_extended(
     }
 }
 
+/// Refuse incompatible requests before taking ownership. An unresolved
+/// dry-run mapper repeats this check when its first payload identifies it.
+fn validate_raw_v2(args: &BuildArgs, kind: Option<ChainKind>) -> Result<()> {
+    // Clap conflicts consider even an explicit "false" from an environment
+    // variable present. Check the actual values so v1 and v2 can both opt out.
+    if !args.evm_raw_v2 {
+        return Ok(());
+    }
+    if args.without_extended {
+        bail!("--evm-raw-v2 cannot be used with --without-extended");
+    }
+    if args.exclude_failed_transactions {
+        bail!("--evm-raw-v2 cannot be used with --exclude-failed-transactions");
+    }
+    if kind.is_some_and(|kind| kind != ChainKind::Evm) {
+        bail!("--evm-raw-v2 requires an EVM block type");
+    }
+    Ok(())
+}
+
 /// The optional EVM extended tables selected by the build flags.
 fn opt_in_tables(args: &BuildArgs) -> OptInTables {
+    if args.evm_raw_v2 {
+        return OptInTables::V2;
+    }
     OptInTables {
         gas_changes: args.with_gas_changes,
         account_creations: args.with_account_creations,
         system_nonce_changes: args.with_system_nonce_changes,
         keccak_preimages: args.with_keccak_preimages,
+        raw_v2: false,
     }
 }
 

@@ -2,6 +2,7 @@ use super::decimal;
 use super::keccak::KeccakPreimages;
 use super::proto::eth;
 use super::schema;
+use super::v2::V2;
 use arrow::array::*;
 use arrow::datatypes::{Int32Type, Schema};
 use arrow::record_batch::RecordBatch;
@@ -223,6 +224,9 @@ fn gas_change_reason_text(value: i32) -> &'static str {
 // ---------------------------------------------------------------------------
 
 pub struct EvmBlockMapper {
+    v2: Option<Box<V2>>,
+    include_fork_step: bool,
+    encoding: EncodeBytes,
     extended: bool,
     include_failed_transactions: bool,
     // Standard builders
@@ -284,6 +288,9 @@ impl EvmBlockMapper {
         let ifs = include_fork_step;
         let enc = &encoding;
         Self {
+            v2: None,
+            include_fork_step,
+            encoding: encoding.clone(),
             include_failed_transactions,
             extended,
             blocks: EvmBlocksBuilder::new(ifs, enc),
@@ -386,11 +393,21 @@ impl EvmBlockMapper {
         }
     }
 
-    /// The tables of each group `tables` leaves out are neither declared nor
-    /// written, and the matching records of older block versions (gas
-    /// changes, account creations) are ignored. The other tables are
-    /// unchanged.
+    /// Select the inventory before mapping any blocks. In v1 the optional
+    /// table groups can be selected independently. Raw v2 has one fixed
+    /// inventory, including historical groups and failed transactions.
     pub fn with_opt_in_tables(mut self, tables: schema::OptInTables) -> Self {
+        if tables.raw_v2 {
+            // The CLI rejects contradictory selections. At the mapper API
+            // boundary v2 always names the complete Extended inventory.
+            if !self.extended || self.opt_in_tables() != schema::OptInTables::ALL {
+                self = Self::new(true, self.include_fork_step, self.encoding, true);
+            }
+            self.include_failed_transactions = true;
+            self.v2 = Some(Box::new(V2::new(self.include_fork_step, &self.encoding)));
+            return self;
+        }
+        self.v2 = None;
         if !tables.gas_changes {
             self.gas_changes = None;
             self.system_gas_changes = None;
@@ -411,6 +428,7 @@ impl EvmBlockMapper {
     /// The groups whose tables this mapper declares.
     fn opt_in_tables(&self) -> schema::OptInTables {
         schema::OptInTables {
+            raw_v2: self.v2.is_some(),
             gas_changes: self.gas_changes.is_some(),
             account_creations: self.account_creations.is_some(),
             system_nonce_changes: self.system_nonce_changes.is_some(),
@@ -493,18 +511,21 @@ impl EvmBlockMapper {
         self.blocks
             .excess_blob_gas
             .append_option(header.and_then(|h| h.excess_blob_gas));
-        append_non_empty_bytes(
-            &mut self.blocks.parent_beacon_root,
-            header
-                .and_then(|h| h.parent_beacon_root.as_deref())
-                .unwrap_or_default(),
-        );
-        append_non_empty_bytes(
-            &mut self.blocks.requests_hash,
-            header
-                .and_then(|h| h.requests_hash.as_deref())
-                .unwrap_or_default(),
-        );
+        for (column, value) in [
+            (
+                &mut self.blocks.parent_beacon_root,
+                header.and_then(|h| h.parent_beacon_root.as_deref()),
+            ),
+            (
+                &mut self.blocks.requests_hash,
+                header.and_then(|h| h.requests_hash.as_deref()),
+            ),
+        ] {
+            match value {
+                Some(bytes) if self.v2.is_some() || !bytes.is_empty() => column.append_value(bytes),
+                _ => column.append_null(),
+            }
+        }
         append_fork_step(&mut self.blocks.fork_step, fork_step);
 
         // -- withdrawals (Shanghai and later) --
@@ -515,8 +536,8 @@ impl EvmBlockMapper {
 
         // -- transaction traces --
         for tx in &block.transaction_traces {
-            // Failed transactions are written unless --exclude-failed-transactions
-            // is set; only their persistent state changes are kept.
+            // Only v1 permits excluding failed transactions or dropping
+            // their non-persistent state changes.
             if !self.include_failed_transactions && !transaction_succeeded(tx) {
                 continue;
             }
@@ -653,7 +674,7 @@ impl EvmBlockMapper {
                     builder.append(block_number, tx_hash, tx.index, call, identity, fork_step);
                 }
             }
-            if transaction_succeeded(tx) {
+            if self.v2.is_some() || transaction_succeeded(tx) {
                 for call in &tx.calls {
                     self.extract_call_state_changes(block_number, tx, call, identity, fork_step);
                 }
@@ -845,16 +866,28 @@ impl EvmBlockMapper {
     fn map_decoded(
         &mut self,
         block: eth::Block,
+        payload_len: usize,
         identity: &BlockIdentity,
         fork_step: StreamEvent<'_>,
     ) -> anyhow::Result<u64> {
         let tx_count = block.transaction_traces.len() as u64;
+        if self.v2.is_some() {
+            anyhow::ensure!(
+                block.detail_level == eth::block::DetailLevel::DetaillevelExtended as i32,
+                "raw EVM v2 requires Extended blocks, got detail level {} at block {}",
+                block.detail_level,
+                block.number
+            );
+        }
         let identity = self.blocks.canonical.prepare(identity)?;
         // Decode and validate before appending any rows of this block.
         if let Some(ref mut keccak) = self.keccak {
-            keccak.append_block(&block, &identity, fork_step, |tx| {
+            keccak.append_block(&block, &identity, fork_step, self.v2.is_some(), |tx| {
                 self.include_failed_transactions || transaction_succeeded(tx)
             })?;
+        }
+        if let Some(v2) = &mut self.v2 {
+            v2.append(&block, payload_len, &identity, fork_step);
         }
         self.map_evm_block(&block, &identity, fork_step);
         Ok(tx_count)
@@ -868,7 +901,12 @@ impl BlockMapper for EvmBlockMapper {
         identity: &BlockIdentity,
         fork_step: StreamEvent<'_>,
     ) -> anyhow::Result<u64> {
-        self.map_decoded(eth::Block::decode(block_bytes)?, identity, fork_step)
+        self.map_decoded(
+            eth::Block::decode(block_bytes)?,
+            block_bytes.len(),
+            identity,
+            fork_step,
+        )
     }
 
     fn map_block_bytes(
@@ -877,7 +915,8 @@ impl BlockMapper for EvmBlockMapper {
         identity: &BlockIdentity,
         fork_step: StreamEvent<'_>,
     ) -> anyhow::Result<u64> {
-        self.map_decoded(eth::Block::decode(block_bytes)?, identity, fork_step)
+        let len = block_bytes.len();
+        self.map_decoded(eth::Block::decode(block_bytes)?, len, identity, fork_step)
     }
 
     fn flush(&mut self) -> anyhow::Result<HashMap<String, RecordBatch>> {
@@ -992,6 +1031,9 @@ impl BlockMapper for EvmBlockMapper {
                 keccak.flush(&mut result)?;
             }
         }
+        if let Some(v2) = &mut self.v2 {
+            v2.flush(&mut result)?;
+        }
         Ok(result)
     }
 
@@ -1050,6 +1092,9 @@ impl BlockMapper for EvmBlockMapper {
         if let Some(ref keccak) = self.keccak {
             max = max.max(keccak.max_table_rows());
         }
+        if let Some(v2) = &self.v2 {
+            max = max.max(v2.max_table_rows());
+        }
         max
     }
 
@@ -1104,6 +1149,9 @@ impl BlockMapper for EvmBlockMapper {
         }
         if let Some(ref keccak) = self.keccak {
             total += keccak.total_rows();
+        }
+        if let Some(v2) = &self.v2 {
+            total += v2.total_rows();
         }
         total
     }
@@ -1470,10 +1518,16 @@ impl BlockMapper for EvmBlockMapper {
         if let Some(ref keccak) = self.keccak {
             tables.push(("system_keccak_preimages", keccak.system_bytes()));
         }
-        tables.into_iter().collect()
+        if let Some(v2) = &mut self.v2 {
+            v2.estimate(&mut tables);
+        }
+        tables
     }
 
     fn table_names(&self) -> Vec<&str> {
+        if self.v2.is_some() {
+            return schema::V2_TABLE_NAMES.to_vec();
+        }
         if !self.extended {
             return schema::BASE_TABLE_NAMES.to_vec();
         }

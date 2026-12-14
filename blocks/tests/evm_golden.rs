@@ -268,7 +268,7 @@ fn map_both_ways(
 /// The rows of one block's `batch` are strictly increasing on the table's
 /// row-order key.
 fn assert_writer_row_order(table: &str, batch: &RecordBatch, source: &str) {
-    let key = row_order::row_order_key(table)
+    let key = row_order::row_order_for_schema(table, |name| batch.column_by_name(name).is_some())
         .unwrap_or_else(|| panic!("{source}: no row order for {table}"));
     assert!(row_order::EVM_TABLES.contains(&table), "{table}");
     let columns: Vec<(row_order::KeyPart, ArrayRef)> = key

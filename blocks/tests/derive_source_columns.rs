@@ -9,7 +9,10 @@
 //! Delta types of both sides (`schema_docs`); this pins what a read actually
 //! sees: a retained mainnet block is mapped and encoded as a build does, and
 //! the file is opened with delta-rs's Parquet, as derive opens it.
-use blocks::{chain::ChainKind, evm::mapper::EvmBlockMapper};
+use blocks::{
+    chain::ChainKind,
+    evm::{mapper::EvmBlockMapper, schema::OptInTables},
+};
 use firehose_parquet::{
     config::{BlockMetadata, Compression},
     encode::EncodeBytes,
@@ -23,6 +26,15 @@ use serde_json::Value;
 
 #[test]
 fn a_part_of_build_holds_the_columns_derive_reads_in_the_types_it_requires() {
+    check_columns(OptInTables::ALL);
+}
+
+#[test]
+fn raw_v2_keeps_the_receipt_and_call_columns_used_by_core_and_protocols() {
+    check_columns(OptInTables::V2);
+}
+
+fn check_columns(inventory: OptInTables) {
     let block: &'static [u8] = include_bytes!("fixtures/evm-mainnet/block.pb");
     let metadata: Value =
         serde_json::from_str(include_str!("fixtures/evm-mainnet/metadata.json")).unwrap();
@@ -38,7 +50,8 @@ fn a_part_of_build_holds_the_columns_derive_reads_in_the_types_it_requires() {
         fork_step: None,
     };
     // An extended, final-only EVM lake: what derive requires of its source.
-    let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, true);
+    let mut mapper =
+        EvmBlockMapper::new(true, false, EncodeBytes::Hex, true).with_opt_in_tables(inventory);
     mapper
         .map_block_bytes(
             Bytes::from_static(block),
@@ -63,6 +76,14 @@ fn a_part_of_build_holds_the_columns_derive_reads_in_the_types_it_requires() {
     let mut read = vec![BLOCKS, BLOCK_TIMES];
     for spec in tables::core() {
         read.extend(spec.sources().copied());
+    }
+    // Every DEX decoder must use the same receipt-log and transaction
+    // projections as Core. In particular it cannot read reverted frame logs.
+    for spec in tables::protocols() {
+        for source in spec.sources() {
+            assert!(matches!(source.name, "logs" | "transactions"));
+            assert!(read.contains(source), "{}", spec.name);
+        }
     }
     let mut checked = 0;
     for table in read {

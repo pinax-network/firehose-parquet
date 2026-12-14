@@ -794,6 +794,91 @@ async fn keccak_preimages_require_the_same_opt_in_on_resume() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn raw_v2_rejects_a_wrong_protobuf_type_before_flushing() {
+    // Both bodies are valid protobuf blocks. The second envelope even
+    // matches Ethereum's family marker, but names a different message.
+    let mut wrong = response(101, 3);
+    wrong.block.as_mut().unwrap().type_url =
+        "type.googleapis.com/sf.ethereum.type.v2.TransactionTrace".into();
+    let server = MockFirehose::start(
+        vec![response(100, 3), wrong],
+        vec![Plan::complete("", 100, 101)],
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut build = command(&server, dir.path(), 100, 102);
+    build.arg("--evm-raw-v2");
+    let refused = run(build).await;
+    assert!(!refused.status.success(), "{}", logs(&refused));
+    assert!(
+        logs(&refused).contains("--evm-raw-v2 requires sf.ethereum.type.v2.Block"),
+        "{}",
+        logs(&refused)
+    );
+    assert!(parts(&root(dir.path())).is_empty());
+    server.assert_drained();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn raw_evm_versions_cannot_resume_each_other() {
+    for v2 in [true, false] {
+        let server = MockFirehose::start(
+            vec![response(100, 3), response(101, 3), response(102, 3)],
+            vec![
+                Plan::complete("", 100, 101),
+                Plan::complete("fixture-101", 100, 102),
+            ],
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path());
+        // Even v1 with every optional table is incompatible with v2.
+        let build = |stop, version: bool| {
+            let mut child = command(&server, dir.path(), 100, stop);
+            if version {
+                child.arg("--evm-raw-v2");
+            } else {
+                child.args([
+                    "--with-gas-changes",
+                    "--with-account-creations",
+                    "--with-system-nonce-changes",
+                    "--with-keccak-preimages",
+                ]);
+            }
+            child
+        };
+        success(build(102, v2)).await;
+        let before = (authority(&root), parts(&root));
+        let tables = before.0["descriptor"]["tables"].as_object().unwrap();
+        assert_eq!(tables.len(), if v2 { 25 } else { 22 });
+        for table in ["uncles", "call_logs", "system_call_logs"] {
+            assert_eq!(tables.contains_key(table), v2);
+        }
+
+        let refused = run(build(103, !v2)).await;
+        assert!(!refused.status.success(), "{}", logs(&refused));
+        assert!(
+            logs(&refused).contains("--evm-raw-v2"),
+            "{}",
+            logs(&refused)
+        );
+        assert_eq!(server.calls(), 1);
+        assert_eq!((authority(&root), parts(&root)), before);
+
+        let mut resume = build(103, false);
+        if v2 {
+            resume
+                .env("EVM_RAW_V2", "true")
+                .env("WITHOUT_EXTENDED", "false")
+                .env("EXCLUDE_FAILED_TRANSACTIONS", "false");
+        }
+        success(resume).await;
+        assert_eq!(block_numbers(&root), [100, 101, 102]);
+        server.assert_drained();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_data_and_cursors_cannot_initialize_authority_even_with_override() {
     let server = MockFirehose::start(vec![response(100, 3)], vec![]).await;
     for cursor_only in [false, true] {

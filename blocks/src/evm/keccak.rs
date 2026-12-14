@@ -12,6 +12,7 @@ use firehose_parquet::traits::{
     CanonicalBuilder, ForkStepBuilder, PreparedIdentity, StreamEvent,
 };
 use std::{collections::HashMap, sync::Arc};
+use tiny_keccak::{Hasher, Keccak};
 
 type Entry = ([u8; 32], Vec<u8>);
 
@@ -24,13 +25,23 @@ fn unprefixed(value: &str) -> &str {
 
 /// Sort on the decoded digest. The wire map can contain spelling aliases
 /// (case or prefix) that would otherwise collide in the table's row key.
-fn decode(call: &eth::Call) -> Result<Vec<Entry>> {
+fn decode(call: &eth::Call, verify: bool) -> Result<Vec<Entry>> {
     let mut entries = Vec::with_capacity(call.keccak_preimages.len());
     for (hash, preimage) in &call.keccak_preimages {
         let mut digest = [0; 32];
         hex::decode_to_slice(unprefixed(hash), &mut digest)
             .context("expected a 32-byte Keccak hash")?;
         let bytes = hex::decode(unprefixed(preimage)).context("invalid Keccak preimage hex")?;
+        if verify {
+            let mut calculated = [0; 32];
+            let mut hasher = Keccak::v256();
+            hasher.update(&bytes);
+            hasher.finalize(&mut calculated);
+            ensure!(
+                calculated == digest,
+                "Keccak digest does not match preimage"
+            );
+        }
         entries.push((digest, bytes));
     }
     entries.sort_unstable_by_key(|e| e.0);
@@ -65,6 +76,7 @@ impl KeccakPreimages {
         block: &eth::Block,
         identity: &PreparedIdentity,
         event: StreamEvent<'_>,
+        verify: bool,
         include: impl Fn(&eth::TransactionTrace) -> bool,
     ) -> Result<()> {
         // Decode both scopes before mutating either builder. An invalid map
@@ -78,7 +90,7 @@ impl KeccakPreimages {
             }
             for call in &tx.calls {
                 if !call.keccak_preimages.is_empty() {
-                    let entries = decode(call).with_context(|| {
+                    let entries = decode(call, verify).with_context(|| {
                         format!(
                             "keccak_preimages block {number}, tx {}, call {}",
                             tx.index, call.index
@@ -91,7 +103,7 @@ impl KeccakPreimages {
         // call.index is local to the system call's trace and may repeat.
         for (position, call) in block.system_calls.iter().enumerate() {
             if !call.keccak_preimages.is_empty() {
-                let entries = decode(call).with_context(|| {
+                let entries = decode(call, verify).with_context(|| {
                     format!("system_keccak_preimages block {number}, system call {position}")
                 })?;
                 system.push((u32::try_from(position)?, call, entries));

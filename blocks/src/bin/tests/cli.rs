@@ -210,6 +210,7 @@ fn test_build_subcommand_parses_extended_and_block_type() {
         assert!(!build_args.with_account_creations);
         assert!(!build_args.with_system_nonce_changes);
         assert!(!build_args.with_keccak_preimages);
+        assert!(!build_args.evm_raw_v2);
         assert!(!build_args.without_votes);
         assert_eq!(build_args.block_type, "evm");
     } else {
@@ -272,6 +273,60 @@ fn test_build_subcommand_accepts_the_opt_in_table_flags() {
             ..OptInTables::default()
         }
     );
+}
+
+#[test]
+fn raw_v2_infers_only_the_four_bare_evm_aliases_when_family_is_unknown() {
+    let info = |name: &str, aliases: &[&str]| {
+        Some(EndpointInfo {
+            chain_name: name.to_owned(),
+            chain_name_aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            first_streamable_block_num: 0,
+            first_streamable_block_id: String::new(),
+            block_id_encoding: 1,
+            block_features: vec![],
+        })
+    };
+    for label in ["eth", "base", "bsc", "unichain"] {
+        for endpoint in [info(label, &[]), info("custom", &[label])] {
+            assert_eq!(inferred_build_family(&endpoint, false), None);
+            assert_eq!(inferred_build_family(&endpoint, true), Some(ChainKind::Evm));
+        }
+    }
+    assert_eq!(inferred_build_family(&info("base-other", &[]), true), None);
+    assert_eq!(
+        inferred_build_family(&info("base", &["solana"]), true),
+        Some(ChainKind::Solana)
+    );
+}
+
+#[test]
+fn raw_v2_is_a_complete_evm_only_inventory() {
+    let args = ["fireparq", "build", "--network", "mainnet", "--evm-raw-v2"];
+    let Some(Commands::Build(build)) = Cli::parse_from(args).command else {
+        panic!("expected Commands::Build");
+    };
+    assert_eq!(opt_in_tables(&build), OptInTables::V2);
+    assert!(opt_in_tables(&build)
+        .groups()
+        .iter()
+        .all(|(_, enabled)| *enabled));
+    validate_raw_v2(&build, None).unwrap();
+    for kind in ChainKind::ALL {
+        assert_eq!(
+            validate_raw_v2(&build, Some(kind)).is_ok(),
+            kind == ChainKind::Evm
+        );
+    }
+    for conflict in ["--without-extended", "--exclude-failed-transactions"] {
+        let Some(Commands::Build(conflicting)) =
+            Cli::parse_from(args.into_iter().chain([conflict])).command
+        else {
+            panic!("expected Commands::Build");
+        };
+        let error = validate_raw_v2(&conflicting, None).unwrap_err();
+        assert!(error.to_string().contains(conflict), "{error}");
+    }
 }
 
 #[test]

@@ -894,7 +894,11 @@ fn decimal_columns_name_unsigned_columns_of_their_family() {
     for kind in ChainKind::ALL {
         let mut mapper = kind.create_mapper(MapperOptions {
             extended: true,
-            opt_in_tables: OptInTables::ALL,
+            opt_in_tables: if kind == ChainKind::Evm {
+                OptInTables::V2
+            } else {
+                OptInTables::ALL
+            },
             with_votes: true,
             include_fork_step: true,
             encode_bytes: EncodeBytes::Hex,
@@ -935,6 +939,32 @@ fn decimal_columns_name_unsigned_columns_of_their_family() {
     }
     // Consensus caps Bitcoin satoshis at 2.1·10^15, so they stay `long`.
     assert!(ChainKind::Bitcoin.profile().decimal_columns.is_empty());
+}
+
+/// Pin all raw v2 combinations separately. The v1 digests above remain
+/// unchanged even though v2 carries a different version of the same tables.
+#[test]
+fn raw_evm_v2_schema_contracts() {
+    let evm = |kind| kind == ChainKind::Evm;
+    let enabled = |opts: &MapperOptions| opts.extended && opts.include_failed_transactions;
+    let mapper = schema_digest_where(OptInTables::V2, evm, enabled, |_, _, schema| {
+        Some(schema.clone())
+    });
+    let delta = schema_digest_where(OptInTables::V2, evm, enabled, |kind, table, schema| {
+        Some(
+            kind.profile()
+                .delta_types()
+                .data_schema(table, schema)
+                .unwrap(),
+        )
+    });
+    assert_eq!(
+        (mapper.as_str(), delta.as_str()),
+        (
+            "8c699b4e2351e98af7c41987d2ad5dcd88884f0f5fe392b1e0ea29feeca24ccb",
+            "56a389fa1464a38a0267ce1f46f8ffdbe5aa1a87e38c84d3beb3a5ad54e72467"
+        ),
+    );
 }
 
 /// SHA-256 over every family's Delta data file schemas (#643) for all 128

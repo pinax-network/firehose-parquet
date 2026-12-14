@@ -5,6 +5,7 @@
 Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run -p blocks --example dump_schemas` (see [README](README.md) for the conventions).
 
 - Block type: `--block-type evm`.
+- For the complete Extended inventory, see [EVM raw v2](evm-v2.md).
 - Byte encoding: `hex` (lowercase hex with a `0x` prefix), fixed for this chain in v1.0.0.
 - Columns typed `string` (hex) or `array<string>` (hex) hold binary values written as text in that encoding.
 - `fork_step` and `stream_ordinal` are listed where they sit on non-final streams (`--final-blocks-only=false`); with the default `--final-blocks-only=true` they are absent.

@@ -128,7 +128,13 @@ fn beacon_block_with_slashings() -> beacon_pb::Block {
 #[allow(deprecated)] // `Call::account_creations` is deprecated upstream but still mapped.
 fn evm_block_with_every_table() -> eth::Block {
     let mut block = evm::mapper::tests::make_test_evm_block(BLOCK_NUM);
-    let call = &mut block.transaction_traces[0].calls[0];
+    let mut uncle = block.header.clone().unwrap();
+    uncle.number = BLOCK_NUM - 1;
+    uncle.nonce = u64::MAX;
+    block.uncles.push(uncle);
+    let tx = &mut block.transaction_traces[0];
+    let call = &mut tx.calls[0];
+    call.logs = tx.receipt.as_ref().unwrap().logs.clone();
     call.keccak_preimages.insert(
         "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470".into(),
         String::new(),
@@ -302,6 +308,13 @@ fn cases(encoding: &EncodeBytes, fork_step: bool) -> Vec<Case> {
             vec![evm_block_with_every_table().encode_to_vec()],
         ));
     }
+    cases.push(Case::new(
+        ChainKind::Evm,
+        "evm raw v2",
+        EvmBlockMapper::new(true, fork_step, enc(), true)
+            .with_opt_in_tables(evm::schema::OptInTables::V2),
+        vec![evm_block_with_every_table().encode_to_vec()],
+    ));
     for with_votes in [false, true] {
         for synthetic_routing in [false, true] {
             cases.push(Case::new(
@@ -416,6 +429,7 @@ fn expected_table_count() -> usize {
         + hypercore::schema::TABLE_NAMES.len()
         + evm::schema::BASE_TABLE_NAMES.len()
         + evm::schema::EXTENDED_TABLE_NAMES.len()
+        + evm::schema::V2_TABLE_NAMES.len()
         + 2 * solana::schema::BASE_TABLE_NAMES.len()
         + 2 * solana::schema::WITH_VOTES_TABLE_NAMES.len();
     per_run * all_encodings().len() * 2

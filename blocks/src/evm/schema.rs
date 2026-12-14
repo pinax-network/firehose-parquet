@@ -2,7 +2,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use firehose_parquet::encode::{bytes_data_type, BytesListColumn, EncodeBytes};
 use firehose_parquet::ingest::{
     EvmOptInGroup, EVM_ACCOUNT_CREATION_TABLES, EVM_GAS_CHANGE_TABLES, EVM_KECCAK_PREIMAGE_TABLES,
-    EVM_SYSTEM_NONCE_CHANGE_TABLES,
+    EVM_RAW_V2_ADDITIONS, EVM_SYSTEM_NONCE_CHANGE_TABLES,
 };
 use firehose_parquet::traits::{
     canonical_fields_with_encoding, enum_data_type, push_fork_step_field,
@@ -485,6 +485,9 @@ pub struct OptInTables {
     pub system_nonce_changes: bool,
     /// `keccak_preimages` and `system_keccak_preimages`.
     pub keccak_preimages: bool,
+    /// Use the complete v2 schemas and retain every frame's execution evidence.
+    /// Selected as a single inventory with [`Self::V2`].
+    pub raw_v2: bool,
 }
 
 impl OptInTables {
@@ -494,12 +497,19 @@ impl OptInTables {
         account_creations: true,
         system_nonce_changes: true,
         keccak_preimages: false,
+        raw_v2: false,
     };
 
     /// Every group, for the complete [`EXTENDED_TABLE_NAMES`] inventory.
     pub const ALL: Self = Self {
         keccak_preimages: true,
         ..Self::LEGACY
+    };
+
+    /// Raw v2 is a dataset version, independent of the v1 table group flags.
+    pub const V2: Self = Self {
+        raw_v2: true,
+        ..Self::ALL
     };
 
     /// Each group with whether it is selected, in the order of
@@ -513,12 +523,16 @@ impl OptInTables {
         ]
     }
 
-    /// Whether an extended mapper declares `table`: it is in no group left
-    /// out.
+    /// Whether an extended mapper declares `table` for this dataset version.
     pub fn declares(self, table: &str) -> bool {
-        self.groups()
-            .iter()
-            .all(|(group, selected)| *selected || !group.tables.contains(&table))
+        if self.raw_v2 {
+            return V2_TABLE_NAMES.contains(&table);
+        }
+        EXTENDED_TABLE_NAMES.contains(&table)
+            && self
+                .groups()
+                .iter()
+                .all(|(group, selected)| *selected || !group.tables.contains(&table))
     }
 }
 
@@ -548,3 +562,18 @@ pub const EXTENDED_TABLE_NAMES: [&str; 22] = [
     "system_account_creations",
     "system_keccak_preimages",
 ];
+
+/// The v2 mapper keeps the v1 table order and adds three execution tables.
+pub const V2_TABLE_NAMES: [&str; EXTENDED_TABLE_NAMES.len() + EVM_RAW_V2_ADDITIONS.len()] = {
+    let mut tables = [""; EXTENDED_TABLE_NAMES.len() + EVM_RAW_V2_ADDITIONS.len()];
+    let mut i = 0;
+    while i < EXTENDED_TABLE_NAMES.len() {
+        tables[i] = EXTENDED_TABLE_NAMES[i];
+        i += 1;
+    }
+    while i < tables.len() {
+        tables[i] = EVM_RAW_V2_ADDITIONS[i - EXTENDED_TABLE_NAMES.len()];
+        i += 1;
+    }
+    tables
+};

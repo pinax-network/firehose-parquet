@@ -353,6 +353,13 @@ impl<'run, 'owner> IngestionRuntime<'run, 'owner> {
         // and chain decoding share slices of this allocation.
         let block_bytes = prost::bytes::Bytes::from(block_bytes);
 
+        // Other protobuf messages can decode as an empty block whose
+        // default detail level happens to be Extended. Check every mapped
+        // envelope, even with a fixed mapper or in a dry run.
+        if self.args.evm_raw_v2 && type_url.rsplit('/').next() != Some("sf.ethereum.type.v2.Block")
+        {
+            bail!("--evm-raw-v2 requires sf.ethereum.type.v2.Block, received {type_url}");
+        }
         self.ensure_mapper(&type_url)?;
 
         let block_number = identity.block_num;
@@ -463,6 +470,7 @@ impl<'run, 'owner> IngestionRuntime<'run, 'owner> {
     fn ensure_mapper(&mut self, type_url: &str) -> Result<()> {
         if self.state.mapper.is_none() {
             let detected = detect_block_type(&type_url)?;
+            validate_raw_v2(self.args, Some(detected))?;
             info!(detected_type = %detected, type_url = %type_url, "auto-detected block type");
             for warning in unsupported_chain_feature_flag_warnings(
                 Some(detected),

@@ -42,6 +42,13 @@ const SYSTEM_CHANGE_ORDER: &[KeyPart] = &[IsSet("call_index"), Column("ordinal")
 pub fn row_order_key(table: &str) -> Option<&'static [KeyPart]> {
     Some(match table {
         "blocks" => &[],
+        "uncles" => &[Column("uncle_position")],
+        "call_logs" => &[
+            Column("tx_position"),
+            Column("call_position"),
+            Column("call_log_position"),
+        ],
+        "system_call_logs" => &[Column("system_call_index"), Column("call_log_position")],
         "transactions" | "withdrawals" => TX_ORDER,
         "logs" => LOG_ORDER,
         "access_lists" => &[Column("tx_index"), Column("access_index")],
@@ -62,8 +69,48 @@ pub fn row_order_key(table: &str) -> Option<&'static [KeyPart]> {
     })
 }
 
+/// A v2 table keeps source positions even when an ordinal is zero, a
+/// transaction index differs from its position, or system call indexes
+/// restart. Select by the actual schema so old roots keep the old keys.
+pub fn row_order_for_schema(table: &str, has: impl Fn(&str) -> bool) -> Option<&'static [KeyPart]> {
+    Some(match table {
+        "transactions" if has("tx_position") => &[Column("tx_position")],
+        "withdrawals" if has("withdrawal_position") => &[Column("withdrawal_position")],
+        "logs" if has("receipt_log_position") => {
+            &[Column("tx_position"), Column("receipt_log_position")]
+        }
+        "calls" if has("call_position") => &[Column("tx_position"), Column("call_position")],
+        "access_lists" if has("tx_position") => &[Column("tx_position"), Column("access_index")],
+        "set_code_authorizations" if has("tx_position") => {
+            &[Column("tx_position"), Column("authorization_index")]
+        }
+        "keccak_preimages" if has("call_position") => &[
+            Column("tx_position"),
+            Column("call_position"),
+            Column("hash"),
+        ],
+        "system_calls" if has("system_call_index") => &[Column("system_call_index")],
+        _ if row_order_key(table).is_some() && has("change_position") => {
+            if table.starts_with("system_") {
+                &[
+                    IsSet("system_call_index"),
+                    Column("system_call_index"),
+                    Column("change_position"),
+                ]
+            } else {
+                &[
+                    Column("tx_position"),
+                    Column("call_position"),
+                    Column("change_position"),
+                ]
+            }
+        }
+        _ => return row_order_key(table),
+    })
+}
+
 /// The tables [`row_order_key`] knows, the EVM tables of `fireparq build`.
-pub const EVM_TABLES: [&str; 22] = [
+pub const EVM_TABLES: [&str; 25] = [
     "blocks",
     "transactions",
     "logs",
@@ -86,4 +133,7 @@ pub const EVM_TABLES: [&str; 22] = [
     "system_gas_changes",
     "system_account_creations",
     "system_keccak_preimages",
+    "uncles",
+    "call_logs",
+    "system_call_logs",
 ];

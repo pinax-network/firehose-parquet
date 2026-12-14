@@ -194,6 +194,7 @@ const EVM_DECIMALS: &[DecimalColumn] = &[
         "nonce",
         "PoW block nonce: any 64-bit value, often above i64::MAX",
     ),
+    decimal("uncles", "nonce", "PoW uncle nonce can use all 64 bits"),
     decimal(
         "set_code_authorizations",
         "nonce",
@@ -491,8 +492,8 @@ pub struct MapperOptions {
     pub extended: bool,
     /// The opt-in EVM extended tables (`--with-gas-changes`,
     /// `--with-account-creations`, `--with-system-nonce-changes`,
-    /// `--with-keccak-preimages`), with
-    /// `extended` only.
+    /// `--with-keccak-preimages`) or the complete [`OptInTables::V2`]
+    /// inventory with `--evm-raw-v2`.
     pub opt_in_tables: OptInTables,
     /// Solana `vote_transactions`.
     pub with_votes: bool,

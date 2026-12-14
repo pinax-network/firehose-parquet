@@ -535,6 +535,19 @@ pub struct BuildArgs {
     )]
     pub without_extended: bool,
 
+    /// Create or resume a raw EVM v2 dataset (all 25 Extended tables).
+    ///
+    /// Includes all optional EVM tables, failed transactions and reverted
+    /// execution records. Requires a fresh output root and this same flag
+    /// on every resume. Existing v1 roots keep their original schemas.
+    #[arg(
+        long,
+        env = "EVM_RAW_V2",
+        hide_env_values = true,
+        help_heading = "Chain"
+    )]
+    pub evm_raw_v2: bool,
+
     /// Write the EVM extended tables `gas_changes` and `system_gas_changes`.
     ///
     /// Off by default: block version 5 of the EVM Firehose tracer records no

@@ -178,21 +178,45 @@ pub(super) fn stream_mismatch(
     anyhow::anyhow!("{STREAM_MISMATCH}")
 }
 
-/// The refusal naming each opt-in flag, such as `--with-gas-changes`, when two
-/// EVM streams differ only in that one has all the tables of a group of
-/// [`super::state::EVM_OPT_IN_TABLES`] and the other none of them.
+/// Explain a raw EVM version mismatch or name each v1 opt-in flag when
+/// two EVM streams differ only by complete optional table groups.
 pub(super) fn opt_in_tables_mismatch(
     stored: &StreamDescriptor,
     expected: &StreamDescriptor,
 ) -> Option<String> {
-    use super::state::{BlockFamily, EVM_OPT_IN_TABLES};
+    use super::state::{BlockFamily, EVM_OPT_IN_TABLES, EVM_RAW_V2_ADDITIONS};
+    if stored.family != BlockFamily::Evm || expected.family != BlockFamily::Evm {
+        return None;
+    }
+    // v2 changes both the inventory and the digests of existing tables.
+    // The inventory identifies the version for diagnostics only. Resume
+    // always compares the complete descriptor, including every digest.
+    let v2 = |d: &StreamDescriptor| {
+        EVM_RAW_V2_ADDITIONS
+            .iter()
+            .all(|name| d.tables.contains_key(*name))
+    };
+    match (v2(stored), v2(expected)) {
+        (true, false) => {
+            return Some(
+                "this raw EVM v2 dataset requires --evm-raw-v2 (EVM_RAW_V2=true) on every run"
+                    .into(),
+            )
+        }
+        (false, true) => {
+            return Some(
+                "this dataset uses raw EVM v1. Use a new empty output root for --evm-raw-v2".into(),
+            )
+        }
+        _ => {}
+    }
     let opt_in = |table: &str| EVM_OPT_IN_TABLES.iter().any(|g| g.tables.contains(&table));
     let without = |descriptor: &StreamDescriptor| {
         let mut descriptor = descriptor.clone();
         descriptor.tables.retain(|table, _| !opt_in(table));
         descriptor
     };
-    if stored.family != BlockFamily::Evm || without(stored) != without(expected) {
+    if without(stored) != without(expected) {
         return None;
     }
     // Whether a stream has every table of a group, none, or (never from

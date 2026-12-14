@@ -62,6 +62,10 @@ pub const EVM_OPT_IN_TABLES: [EvmOptInGroup; 4] = [
     EVM_SYSTEM_NONCE_CHANGE_TABLES,
     EVM_KECCAK_PREIMAGE_TABLES,
 ];
+/// These tables distinguish raw EVM v2. Its other tables also change schema,
+/// so this is not another independent v1 opt-in group.
+pub const EVM_RAW_V2_ADDITIONS: [&str; 3] = ["uncles", "call_logs", "system_call_logs"];
+
 const MAX_CURSOR_BYTES: usize = 64 * 1024;
 const MAX_TABLES: usize = 256;
 /// Flushes a backfill lane may hold before it commits them to the Delta logs
