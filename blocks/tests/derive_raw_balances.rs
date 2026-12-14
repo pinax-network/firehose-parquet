@@ -1,0 +1,312 @@
+//! Exercise the raw v2 balance reader through the real build and derive
+//! commands. Only the reference run gets a loopback Firehose endpoint.
+//! Compare every output column, including the block identity, time and date.
+
+mod common;
+
+#[path = "../examples/bench_live_flush/s3.rs"]
+#[allow(dead_code)]
+mod s3;
+
+use std::sync::Arc;
+
+use common::derive::{
+    assert_rows, build_payloads, chain, derive_core, firehose::Firehose, Bucket, Build,
+    DerivedTable, ProtoChain, Root, Run, Scratch, U256_MAX,
+};
+use deltalake_core::arrow::array::{RecordBatch, StringArray};
+use firehose_protos::eth;
+use fireparq_derive::testing::{date, FileSpec, Lake};
+use serde_json::json;
+
+const BOTH: &str = "native_balances,erc20_balances";
+const NATIVE: &str = "native_balances";
+const ERC20: &str = "erc20_balances";
+const FIRST: i64 = 26_049_575;
+const DAY: &str = "2026-09-24";
+
+/// A real block, an empty one, and a block with two system calls sharing
+/// the same producer index. Only the first call persists. A later block
+/// change brings its account back to zero, which must still be emitted.
+fn payloads() -> [Vec<u8>; 3] {
+    let first = chain::mainnet_26049575();
+    let next = FIRST as u64 + 1;
+    let chain = ProtoChain::new(DAY, next, 2).empty(next..=next + 1);
+    let successor = |number, parent| {
+        let mut block = chain.block(number);
+        block.ver = 5;
+        let header = block.header.as_mut().unwrap();
+        header.parent_hash = parent;
+        header.state_root = vec![2; 32].into();
+        header.timestamp.as_mut().unwrap().seconds = 1_790_280_203 + (number as i64 - FIRST) * 12;
+        block
+    };
+    let empty = successor(next, chain::decode(&first).hash);
+    let mut last = successor(next + 1, empty.hash.clone());
+    let max = || {
+        Some(eth::BigInt {
+            bytes: vec![0xff; 32].into(),
+        })
+    };
+    let change = |address: u8, ordinal, old_value, new_value| eth::BalanceChange {
+        address: vec![address; 20].into(),
+        ordinal,
+        reason: eth::balance_change::Reason::Transfer as i32,
+        old_value,
+        new_value,
+    };
+    last.system_calls[0].balance_changes = vec![change(0x11, 2, None, max())];
+    last.system_calls.push(eth::Call {
+        state_reverted: true,
+        balance_changes: vec![change(0x22, 3, None, max())],
+        ..last.system_calls[0].clone()
+    });
+    last.balance_changes = vec![change(0x11, 4, max(), None), change(0x33, 5, None, max())];
+    [first, chain::payload(&empty), chain::payload(&last)]
+}
+
+async fn offline(dir: &Scratch, output: &Root, tables: &str) -> Run {
+    derive_core(dir.path(), &dir.lake(), output, &["--tables", tables], &[]).await
+}
+
+async fn assert_refused(dir: &Scratch, table: &str) {
+    let run = offline(dir, &dir.core(), table).await;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert!(run.of("date").is_empty(), "{run:?}");
+    if DerivedTable::exists(&dir.core(), table).await {
+        let output = DerivedTable::open(&dir.core(), table).await;
+        assert!(output.files.is_empty());
+        assert!(output.progress.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_replay_matches_extended_across_compaction_append_and_idle_resume() {
+    let dir = Scratch::new();
+    let blocks = payloads();
+    let how = Build::of_chain("mainnet");
+    build_payloads(&dir.lake(), dir.path(), &blocks[..1], &how).await;
+    offline(&dir, &dir.core(), BOTH).await.assert_ok();
+    for table in [NATIVE, ERC20] {
+        let first = DerivedTable::open(&dir.core(), table).await;
+        assert_eq!(first.progress.head, Some(FIRST));
+        assert!(first.records_of(DAY) > 0, "{table}");
+    }
+
+    build_payloads(&dir.lake(), dir.path(), &blocks, &how).await;
+    let server = Firehose::start("mainnet", &blocks);
+    let direct = dir.root("direct");
+    derive_core(
+        dir.path(),
+        &dir.lake(),
+        &direct,
+        &["--tables", BOTH, "--balances-endpoint", &server.endpoint],
+        &[],
+    )
+    .await
+    .assert_ok();
+    assert_eq!(server.requests(), 1);
+    drop(server);
+
+    // A file can overlap already committed blocks. Other tables keep
+    // different file boundaries and some lack rows for entire blocks.
+    let lake = Lake::new(dir.lake().dir());
+    for table in ["blocks", "system_calls"] {
+        lake.compact(table, date(DAY)).await;
+    }
+    offline(&dir, &dir.core(), BOTH).await.assert_ok();
+    let idle = offline(&dir, &dir.core(), BOTH).await;
+    idle.assert_ok();
+    assert!(idle.of("date").is_empty(), "{idle:?}");
+    for table in [NATIVE, ERC20] {
+        let actual = DerivedTable::open(&dir.core(), table).await;
+        let expected = DerivedTable::open(&direct, table).await;
+        assert_eq!(actual.progress, expected.progress);
+        assert_eq!(actual.progress.head, Some(FIRST + 2));
+        let rows = actual.rows().await;
+        assert_rows(&rows, &expected.rows().await, table);
+        if table == NATIVE {
+            let last = rows.in_blocks(FIRST as u64 + 2, FIRST as u64 + 2);
+            assert_eq!(last.column("amount"), vec![json!("0"), json!(U256_MAX)]);
+        }
+        // A fresh replay from the compacted lake reads just one projection.
+        let single = dir.root(&format!("only-{table}"));
+        offline(&dir, &single, table).await.assert_ok();
+        let replay = DerivedTable::open(&single, table).await;
+        assert_rows(&replay.rows().await, &rows, table);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zero_call_op_post_exec_refuses_the_same_block_without_committing_the_date() {
+    let dir = Scratch::new();
+    let [first, empty, _] = payloads();
+    // The first block emits both balances. An OP post-execution trace
+    // without calls in its successor must not publish that partial date.
+    let mut last = chain::decode(&empty);
+    last.transaction_traces.push(eth::TransactionTrace {
+        hash: vec![7; 32].into(),
+        r#type: 125, // TRX_TYPE_OPTIMISM_POST_EXEC
+        status: eth::TransactionTraceStatus::Succeeded as i32,
+        ..Default::default()
+    });
+    let blocks = [first, chain::payload(&last)];
+    build_payloads(&dir.lake(), dir.path(), &blocks, &Build::of_chain("base")).await;
+    let direct = dir.root("direct");
+    let raw = dir.core();
+    let server = Firehose::start("base", &blocks);
+    // Run individually so a refusal by one projector cannot mask the other.
+    for table in [NATIVE, ERC20] {
+        let reference = derive_core(
+            dir.path(),
+            &dir.lake(),
+            &direct,
+            &["--tables", table, "--balances-endpoint", &server.endpoint],
+            &[],
+        )
+        .await;
+        let replay = offline(&dir, &raw, table).await;
+        for (run, root) in [(reference, &direct), (replay, &raw)] {
+            assert_eq!(run.status, Some(1), "{run:?}");
+            assert!(run.of("date").is_empty(), "{run:?}");
+            let failures = run.of("date_error");
+            assert_eq!(failures.len(), 1, "{run:?}");
+            assert_eq!(
+                failures[0]["error"],
+                format!(
+                    "Extended block replay: {table} projection refused block {}",
+                    last.number
+                ),
+                "{run:?}"
+            );
+            if DerivedTable::exists(root, table).await {
+                let output = DerivedTable::open(root, table).await;
+                assert!(output.files.is_empty());
+                assert!(output.progress.is_empty());
+            }
+        }
+    }
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_from_a_different_block_cannot_publish_a_balance_date() {
+    let dir = Scratch::new();
+    let lake = Lake::new(dir.lake().dir());
+    let day = date(DAY);
+    build_payloads(
+        &dir.lake(),
+        dir.path(),
+        &payloads(),
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    // Corrupt only the final block. Earlier observations must not advance
+    // the watermark or become visible, even with the same block number.
+    let table = "system_balance_changes";
+    let data = lake.rows(table, day).await;
+    let mut columns = data.columns().to_vec();
+    let index = data.schema().index_of("block_id").unwrap();
+    let ids = columns[index]
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    let wrong = format!("0x{}", "ee".repeat(32));
+    columns[index] = Arc::new(StringArray::from_iter(ids.iter().enumerate().map(
+        |(i, id)| {
+            if i + 1 == data.num_rows() {
+                Some(wrong.as_str())
+            } else {
+                id
+            }
+        },
+    )));
+    let corrupt = RecordBatch::try_new(data.schema(), columns).unwrap();
+    lake.replace(table, day, vec![FileSpec::tagged(day, corrupt)])
+        .await;
+    assert_refused(&dir, NATIVE).await;
+    lake.replace(table, day, vec![FileSpec::tagged(day, data)])
+        .await;
+    offline(&dir, &dir.core(), NATIVE).await.assert_ok();
+    let output = DerivedTable::open(&dir.core(), NATIVE).await;
+    assert_eq!(output.progress.head, Some(FIRST + 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_only_skips_preimages_and_missing_token_inputs_cannot_publish() {
+    let dir = Scratch::new();
+    let lake = Lake::new(dir.lake().dir());
+    build_payloads(
+        &dir.lake(),
+        dir.path(),
+        &[chain::mainnet_26049575()],
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    let files = lake.active("keccak_preimages").await;
+    lake.delete("keccak_preimages", &files[0]);
+    offline(&dir, &dir.core(), NATIVE).await.assert_ok();
+    let native = DerivedTable::open(&dir.core(), NATIVE).await;
+    assert_eq!(native.records_of(DAY), 250);
+    assert_refused(&dir, ERC20).await;
+    assert_eq!(
+        DerivedTable::open(&dir.core(), NATIVE).await.version,
+        native.version
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_s3_reads_block_level_code_removal_without_writing_any_inputs() {
+    let dir = Scratch::new();
+    let s3 = s3::Server::start(
+        &dir.path().join("tls"),
+        "derive",
+        s3::Latency {
+            base_ms: 0,
+            slow_every: 0,
+            slow_ms: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let bucket = Bucket::new("derive", &s3.endpoint, &s3.ca_file);
+    let lake = Root::s3(&bucket, "lake");
+    let core = Root::s3(&bucket, "core");
+    // This contract supplies the first ERC-20 row in the original fixture.
+    // Substreams suppresses a token if its code was removed in the block.
+    // Replaying only transaction-scoped changes would leak its old balances.
+    let token = "0x0000000000c5dc95539589fbd24be07c6c14eca4";
+    let mut block = chain::decode(&chain::mainnet_26049575());
+    block.code_changes.push(eth::CodeChange {
+        address: hex::decode(&token[2..]).unwrap().into(),
+        old_hash: vec![1; 32].into(),
+        new_hash: vec![0; 32].into(),
+        ordinal: 1_000_000,
+        ..Default::default()
+    });
+    build_payloads(
+        &lake,
+        dir.path(),
+        &[chain::payload(&block)],
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    let before = s3.objects("lake/");
+    derive_core(dir.path(), &lake, &core, &["--tables", BOTH], &[])
+        .await
+        .assert_ok();
+    for table in [NATIVE, ERC20] {
+        let output = DerivedTable::open(&core, table).await;
+        assert_eq!(output.progress.head, Some(FIRST));
+        assert!(output.records_of(DAY) > 0);
+        if table == ERC20 {
+            assert!(!output
+                .rows()
+                .await
+                .column("contract_address")
+                .contains(&json!(token)));
+        }
+    }
+    assert_eq!(s3.objects("lake/"), before);
+    assert!(s3.objects("core/balance_inputs/").is_empty());
+}

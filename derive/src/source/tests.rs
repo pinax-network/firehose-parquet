@@ -788,12 +788,31 @@ async fn blocks_is_refreshed_before_every_other_table_and_no_data_file_is_read()
     let lake = three_days().await;
     let bucket = Bucket::new(lake.root().parent().unwrap());
     let source = Source::new(bucket.store("lake"), &core());
+    let expected = [
+        "blocks",
+        "logs",
+        "transactions",
+        "calls",
+        "set_code_authorizations",
+        "balance_changes",
+        "nonce_changes",
+        "account_creations",
+        "gas_changes",
+        "code_changes",
+        "system_calls",
+        "system_balance_changes",
+        "call_logs",
+        "storage_changes",
+        "keccak_preimages",
+        "system_code_changes",
+        "system_storage_changes",
+    ];
 
     let first = source.refresh().await.unwrap();
     let requests = bucket.take_requests();
     assert_eq!(
         tables_asked(&requests),
-        ["blocks", "logs", "transactions", "calls"],
+        expected,
         "blocks first, then each table the selected tables read, once"
     );
     assert!(
@@ -808,10 +827,7 @@ async fn blocks_is_refreshed_before_every_other_table_and_no_data_file_is_read()
     lake.flush(&chain(), 110..=111).await;
     let second = source.refresh().await.unwrap();
     let requests = bucket.take_requests();
-    assert_eq!(
-        tables_asked(&requests),
-        ["blocks", "logs", "transactions", "calls"]
-    );
+    assert_eq!(tables_asked(&requests), expected);
     assert!(requests
         .iter()
         .all(|request| request.contains("/_delta_log")));

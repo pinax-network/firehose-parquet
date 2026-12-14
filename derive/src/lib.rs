@@ -7,8 +7,8 @@
 //! lake's own Delta tables, in a separate process and into a separate root,
 //! so that ingestion never waits for a decoder and a decoder fix rewrites
 //! derived data only. The EVM core tier combines transfers with optional
-//! balance observations projected from final Extended blocks checked against
-//! the lake (`fireparq derive core`). The EVM protocols tier, one
+//! balance observations projected from raw v2 Parquet or a final Extended
+//! stream checked against the lake (`fireparq derive core`). The EVM protocols tier, one
 //! table per event of a DEX protocol (#762), is a second job of the same
 //! kind, `fireparq derive protocols`: a job is a tier ([`tables::Tier`]),
 //! the tables it selects from, and nothing else of a run differs.
@@ -234,12 +234,11 @@ impl Settings {
             tables.retain(|spec| !spec.needs_extended_stream());
         }
         let stream = if !settings.daily && tables.iter().any(|spec| spec.needs_extended_stream()) {
-            let endpoint = settings.balances_endpoint.as_deref().ok_or_else(|| {
-                ConfigError(
-                    "balance tables require --balances-endpoint or DERIVE_BALANCES_ENDPOINT".into(),
-                )
-            })?;
-            Some(scan::balances::configuration(endpoint, env)?)
+            settings
+                .balances_endpoint
+                .as_deref()
+                .map(|endpoint| scan::balances::configuration(endpoint, env))
+                .transpose()?
         } else {
             None
         };

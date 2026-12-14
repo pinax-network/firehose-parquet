@@ -122,9 +122,9 @@ pub struct JobArgs {
     )]
     pub tables: Option<TableList>,
 
-    /// Core only. Replay final Extended EVM blocks for the balance tables
-    /// at this Firehose gRPC URL, checking each against the source lake.
-    /// Without it the default core job derives transfers only.
+    /// Core only. Use a checked Extended Firehose stream for balances.
+    /// Leave unset to read the named balance tables directly from raw v2
+    /// Parquet. Without a table list or endpoint, Core derives transfers.
     #[arg(
         long,
         env = "DERIVE_BALANCES_ENDPOINT",
@@ -303,8 +303,8 @@ Settings (a flag, or its environment variable; an empty value is unset):
   DERIVE_TABLES                   --tables: comma-separated tables (default: every table the source can feed)
   DERIVE_MAX_SECONDS              Seconds after which no date is started: the dates in flight finish and
                                   the next run continues (default 600; 0: no limit)
-  DERIVE_BALANCES_ENDPOINT        Core balance tables only. Extended Firehose URL, using provider-scoped
-                                  Pinax credentials. Without a URL the core default is transfers only
+  DERIVE_BALANCES_ENDPOINT        Optional Extended Firehose URL for Core balances. With no URL, name
+                                  balance tables to read raw v2 Parquet. The default is transfers only
   DERIVE_MAX_DATES                Dates a table backfills, rebuilds or refills per run (default: no cap;
                                   0: none, the run only follows the source's newest blocks)
   DERIVE_CONCURRENCY              Dates of a backfill batch derived at once (default 2); heads, refills and

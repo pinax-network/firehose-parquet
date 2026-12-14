@@ -788,10 +788,12 @@ async fn a_job_selects_among_the_tables_of_its_own_tier() {
 }
 
 #[test]
-fn balances_require_an_endpoint_and_keep_pinax_credentials_scoped() {
+fn balances_can_use_raw_v2_and_keep_pinax_credentials_scoped() {
     let mut settings = roots("/lake/eth", "/lake/eth-core");
     settings.tables = Some(vec!["native_balances".into()]);
-    assert!(refusal(&settings).contains("--balances-endpoint"));
+    let offline = settings.check(&env_of(&[])).unwrap();
+    assert_eq!(offline.tables, [&tables::balances::NATIVE]);
+    assert!(offline.stream.is_none());
     for bad in [
         "file:///tmp/test",
         "https://user:secret@example.org",

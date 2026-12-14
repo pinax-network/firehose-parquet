@@ -1,11 +1,12 @@
-//! Align a single final-only Firehose stream with the pinned lake range.
-//! The original bytes carry per-frame data absent from the flattened lake.
+//! Read a final Extended stream or reconstruct the required traces from raw v2.
 //! Both projections share this read, but either can refuse a block without
 //! committing a partial date or preventing the other projection's commit.
 
 use std::sync::Arc;
 
-use deltalake_core::arrow::array::{Array, Int64Array, StringArray, TimestampMicrosecondArray};
+use deltalake_core::arrow::array::{
+    Array, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray,
+};
 use firehose_parquet::auth::resolve_with;
 use firehose_parquet::config::Config;
 use firehose_parquet::grpc::{CancellationToken, FirehoseClient, StreamHandler};
@@ -13,9 +14,13 @@ use firehose_parquet::traits::BlockIdentity;
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
 
-use super::{Counters, Rows, ScanError, Sink, Source, Step, TableSpec};
+use prost::Message;
+
+use super::{
+    raw_block, Counters, Derivation, Rows, ScanError, Sink, Source, SourceTable, Step, TableSpec,
+};
 use crate::source::{Problem, SourceError, EXTENDED};
-use crate::tables::balances::project;
+use crate::tables::balances::{project, project_sized};
 use crate::{ConfigError, Env};
 
 pub(crate) fn configuration(endpoint: &str, env: Env<'_>) -> Result<Arc<Config>, ConfigError> {
@@ -73,26 +78,104 @@ impl StreamHandler for Sender {
     }
 }
 
+fn projections(specs: &[TableSpec]) -> (bool, bool) {
+    (
+        specs
+            .iter()
+            .any(|s| matches!(s.derivation, Derivation::NativeBalances)),
+        specs
+            .iter()
+            .any(|s| matches!(s.derivation, Derivation::Erc20Balances)),
+    )
+}
+
+/// All readers of one block share a single projection of each child table.
+pub(crate) fn children(specs: &[TableSpec]) -> Vec<SourceTable> {
+    let (native, erc20) = projections(specs);
+    raw_block::tables(native, erc20)
+}
+
+/// Sparse child streams have independent file boundaries. Retain at most
+/// one projected batch per table, even across gaps or a split block.
+struct Cursor {
+    rows: Rows,
+    batch: Option<RecordBatch>,
+    offset: usize,
+}
+
+impl Cursor {
+    async fn append(
+        &mut self,
+        number: i64,
+        block: &mut raw_block::RawBlock,
+    ) -> Result<(), ScanError> {
+        loop {
+            if self.batch.is_none() {
+                self.batch = self.rows.next().await?;
+                self.offset = 0;
+            }
+            let Some(batch) = &self.batch else {
+                return Ok(());
+            };
+            let numbers = batch
+                .column_by_name("block_num")
+                .expect("projected field")
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .expect("checked Long");
+            let table = self.rows.table.name;
+            while self.offset < batch.num_rows() {
+                let height = numbers.value(self.offset);
+                if height > number {
+                    return Ok(());
+                }
+                if height < number {
+                    return Err(ScanError::Extended(format!(
+                        "{table}: block {height} behind {number}"
+                    )));
+                }
+                block.push(table, batch, self.offset).map_err(|err| {
+                    ScanError::Extended(format!("{table} at block {number}: {err}"))
+                })?;
+                self.offset += 1;
+            }
+            self.batch = None;
+        }
+    }
+}
+
+enum Input {
+    Raw(Vec<Cursor>),
+    Extended(mpsc::Receiver<(BlockIdentity, Vec<u8>)>),
+}
+
 pub(super) async fn read<S: Sink>(
     source: &Source,
     chain: &str,
     specs: &[TableSpec],
     step: Step,
-    mut lake: Rows,
+    (lake, children): (Rows, Vec<Rows>),
     sinks: &mut [S],
     failed: &mut [Option<ScanError>],
 ) -> Result<Vec<Counters>, ScanError> {
-    let config = source
-        .stream
-        .as_deref()
-        .ok_or_else(|| ScanError::Extended("no Firehose endpoint".into()))?;
+    let Some(config) = source.stream.as_deref() else {
+        let inputs = children
+            .into_iter()
+            .map(|rows| Cursor {
+                rows,
+                batch: None,
+                offset: 0,
+            })
+            .collect();
+        return consume(Input::Raw(inputs), chain, specs, step, lake, sinks, failed).await;
+    };
     let client = FirehoseClient::new(Config {
         start_block: Some((step.after + 1) as u64),
         stop_block: Some(step.through as u64 + 1),
         ..config.clone()
     })
     .map_err(|_| ScanError::Extended("invalid Firehose configuration".into()))?;
-    let (tx, mut rx) = mpsc::channel(0);
+    let (tx, rx) = mpsc::channel(0);
     // Joining in the same task drops the RPC on any lake or writer failure.
     // Do not pass upstream status messages, cursors or URLs into job logs.
     let stream = async move {
@@ -108,119 +191,160 @@ pub(super) async fn read<S: Sink>(
                 ))
             })
     };
-    let consume = async {
-        let mut counts: Vec<_> = specs.iter().map(Counters::new).collect();
-        let mut active: Vec<TableSpec> = Vec::with_capacity(specs.len());
-        let mut expected = step.after + 1;
-        let invalid = |problem| SourceError::unsupported("blocks", Some(step.date), problem);
-        while let Some(batch) = lake.next().await? {
-            // Rows checks the field types before projecting a file.
-            let column = |name| {
-                batch
-                    .column_by_name(name)
-                    .expect("projected field")
-                    .as_any()
-            };
-            let numbers = column("block_num").downcast_ref::<Int64Array>().unwrap();
-            let hashes = column("block_id").downcast_ref::<StringArray>().unwrap();
-            let times = column("timestamp")
-                .downcast_ref::<TimestampMicrosecondArray>()
-                .unwrap();
-            let levels = column("detail_level")
-                .downcast_ref::<StringArray>()
-                .unwrap();
-            for row in 0..batch.num_rows() {
-                let number = numbers.value(row);
-                if number != expected {
-                    return Err(invalid(Problem::Blocks {
-                        file: Some(lake.file().to_owned()),
-                        expected,
-                        found: Some(number),
-                    })
-                    .into());
-                }
-                let level = levels.is_valid(row).then(|| levels.value(row));
-                if level != Some(EXTENDED) {
-                    return Err(invalid(Problem::Detail {
-                        file: lake.file().to_owned(),
-                        block: number,
-                        level: level.map(str::to_owned),
-                    })
-                    .into());
-                }
-                let (id, bytes) = rx.next().await.ok_or_else(|| {
-                    ScanError::Extended(format!("stream ended before block {number}"))
-                })?;
-                let hash = hashes.value(row);
-                let micros = times.value(row);
-                if hashes.is_null(row)
-                    || times.is_null(row)
-                    || id.block_num != number as u64
-                    || hash.strip_prefix("0x").is_none_or(|s| {
-                        !s.eq_ignore_ascii_case(
-                            id.block_id.strip_prefix("0x").unwrap_or(&id.block_id),
-                        )
-                    })
-                    || id
-                        .timestamp_millis()
-                        .ok()
-                        .and_then(|ms| ms.checked_mul(1000))
-                        != Some(micros)
-                {
-                    return Err(ScanError::Extended(format!(
-                        "metadata disagrees with lake at block {number}"
-                    )));
-                }
-                // A projection that refused an earlier block is out for
-                // this date. Keep reading only for the remaining writers.
-                active.clear();
-                active.extend(
-                    specs
-                        .iter()
-                        .zip(failed.iter())
-                        .filter_map(|(spec, error)| error.is_none().then_some(*spec)),
-                );
-                let mut outputs = project(&bytes, chain, number, hash, micros, &active)
-                    .map_err(ScanError::Extended)?
-                    .into_iter();
-                for index in 0..specs.len() {
-                    if failed[index].is_some() {
-                        continue;
-                    }
-                    match outputs.next().expect("one result per active table") {
-                        Err(reason) => failed[index] = Some(ScanError::Extended(reason)),
-                        Ok(rows) if rows.num_rows() != 0 => {
-                            let n = rows.num_rows() as u64;
-                            counts[index].candidates += n;
-                            counts[index].rows += n;
-                            if let Err(error) = sinks[index].write(rows).await {
-                                failed[index] = Some(ScanError::Sink(error));
-                            }
-                        }
-                        Ok(_) => {}
-                    }
-                }
-                if failed.iter().all(Option::is_some) {
-                    return Err(failed[0].take().expect("all projections failed"));
-                }
-                expected += 1;
+    let consume = consume(Input::Extended(rx), chain, specs, step, lake, sinks, failed);
+    let ((), counts) = tokio::try_join!(stream, consume)?;
+    Ok(counts)
+}
+
+async fn consume<S: Sink>(
+    mut input: Input,
+    chain: &str,
+    specs: &[TableSpec],
+    step: Step,
+    mut lake: Rows,
+    sinks: &mut [S],
+    failed: &mut [Option<ScanError>],
+) -> Result<Vec<Counters>, ScanError> {
+    let (native, erc20) = projections(specs);
+    let mut counts: Vec<_> = specs.iter().map(Counters::new).collect();
+    let mut active: Vec<TableSpec> = Vec::with_capacity(specs.len());
+    let mut expected = step.after + 1;
+    let invalid = |problem| SourceError::unsupported("blocks", Some(step.date), problem);
+    while let Some(batch) = lake.next().await? {
+        // Rows checks the field types before projecting a file.
+        let column = |name| {
+            batch
+                .column_by_name(name)
+                .expect("projected field")
+                .as_any()
+        };
+        let numbers = column("block_num").downcast_ref::<Int64Array>().unwrap();
+        let hashes = column("block_id").downcast_ref::<StringArray>().unwrap();
+        let times = column("timestamp")
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .unwrap();
+        let levels = column("detail_level")
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        for row in 0..batch.num_rows() {
+            let number = numbers.value(row);
+            if number != expected {
+                return Err(invalid(Problem::Blocks {
+                    file: Some(lake.file().to_owned()),
+                    expected,
+                    found: Some(number),
+                })
+                .into());
             }
+            let level = levels.is_valid(row).then(|| levels.value(row));
+            if level != Some(EXTENDED) {
+                return Err(invalid(Problem::Detail {
+                    file: lake.file().to_owned(),
+                    block: number,
+                    level: level.map(str::to_owned),
+                })
+                .into());
+            }
+            let hash = hashes.value(row);
+            let micros = times.value(row);
+            if hashes.is_null(row) || times.is_null(row) {
+                return Err(ScanError::Extended(format!(
+                    "missing metadata for block {number}"
+                )));
+            }
+            // A projection that refused an earlier block is out for
+            // this date. Keep reading only for the remaining writers.
+            active.clear();
+            active.extend(
+                specs
+                    .iter()
+                    .zip(failed.iter())
+                    .filter_map(|(spec, error)| error.is_none().then_some(*spec)),
+            );
+            let mut outputs = match &mut input {
+                Input::Extended(rx) => {
+                    let (id, bytes) = rx.next().await.ok_or_else(|| {
+                        ScanError::Extended(format!("stream ended before block {number}"))
+                    })?;
+                    if id.block_num != number as u64
+                        || hash.strip_prefix("0x").is_none_or(|s| {
+                            !s.eq_ignore_ascii_case(
+                                id.block_id.strip_prefix("0x").unwrap_or(&id.block_id),
+                            )
+                        })
+                        || id
+                            .timestamp_millis()
+                            .ok()
+                            .and_then(|ms| ms.checked_mul(1000))
+                            != Some(micros)
+                    {
+                        return Err(ScanError::Extended(format!(
+                            "metadata disagrees with lake at block {number}"
+                        )));
+                    }
+                    project(&bytes, chain, number, hash, micros, &active)
+                }
+                Input::Raw(children) => {
+                    let invalid =
+                        |reason| ScanError::Extended(format!("raw v2 block {number}: {reason}"));
+                    let mut block =
+                        raw_block::RawBlock::new(&batch, row, native, erc20).map_err(invalid)?;
+                    for child in children {
+                        child.append(number, &mut block).await?;
+                    }
+                    let (block, payload_length) = block.finish().map_err(invalid)?;
+                    // The pinned modules use a different protobuf implementation.
+                    // Transcode only the fields the reducers consume, one block at a time.
+                    project_sized(
+                        &block.encode_to_vec(),
+                        payload_length,
+                        chain,
+                        number,
+                        hash,
+                        micros,
+                        &active,
+                    )
+                }
+            }
+            .map_err(ScanError::Extended)?
+            .into_iter();
+            for index in 0..specs.len() {
+                if failed[index].is_some() {
+                    continue;
+                }
+                match outputs.next().expect("one result per active table") {
+                    Err(reason) => failed[index] = Some(ScanError::Extended(reason)),
+                    Ok(rows) if rows.num_rows() != 0 => {
+                        let n = rows.num_rows() as u64;
+                        counts[index].candidates += n;
+                        counts[index].rows += n;
+                        if let Err(error) = sinks[index].write(rows).await {
+                            failed[index] = Some(ScanError::Sink(error));
+                        }
+                    }
+                    Ok(_) => {}
+                }
+            }
+            if failed.iter().all(Option::is_some) {
+                return Err(failed[0].take().expect("all projections failed"));
+            }
+            expected += 1;
         }
-        if expected <= step.through {
-            return Err(invalid(Problem::Blocks {
-                file: None,
-                expected,
-                found: None,
-            })
-            .into());
-        }
+    }
+    if expected <= step.through {
+        return Err(invalid(Problem::Blocks {
+            file: None,
+            expected,
+            found: None,
+        })
+        .into());
+    }
+    if let Input::Extended(mut rx) = input {
         if rx.next().await.is_some() {
             return Err(ScanError::Extended(
                 "stream continued beyond lake range".into(),
             ));
         }
-        Ok(counts)
-    };
-    let ((), counts) = tokio::try_join!(stream, consume)?;
+    }
     Ok(counts)
 }

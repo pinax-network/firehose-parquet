@@ -858,13 +858,19 @@ struct Inner {
 impl Source {
     /// The lake in `store`, as the source of `tables`. Nothing is requested.
     pub fn new(store: DeltaStore, tables: &[&TableSpec]) -> Self {
+        Self::open(store, tables, true)
+    }
+
+    /// Direct Firehose derivation and daily rollups need only the block
+    /// metadata for balances. Avoid even opening unrelated Delta logs.
+    pub(crate) fn open(store: DeltaStore, tables: &[&TableSpec], raw_balances: bool) -> Self {
         let mut families = Vec::new();
         let mut needed = Vec::new();
         for spec in tables {
             if !families.contains(&spec.family) {
                 families.push(spec.family);
             }
-            for table in spec.sources() {
+            for table in Self::inputs(spec, raw_balances) {
                 if table.name != BLOCKS.name && !needed.contains(&table.name) {
                     needed.push(table.name);
                 }
@@ -905,13 +911,21 @@ impl Source {
         Ok(pinned)
     }
 
+    fn inputs(spec: &TableSpec, raw_balances: bool) -> Vec<SourceTable> {
+        if raw_balances && spec.needs_extended_stream() {
+            crate::scan::balances::children(std::slice::from_ref(spec))
+        } else {
+            spec.sources().copied().collect()
+        }
+    }
+
     /// Rule 4: whether the source can feed `spec`. The first of its source
     /// tables that is missing ([`SourceError::Missing`]: the table is
     /// skipped under the default selection and fails when it was named), or
     /// that could not be read ([`SourceError::Failed`]: a failure either
     /// way).
     pub fn require(&self, spec: &TableSpec) -> Result<(), SourceError> {
-        for table in spec.sources() {
+        for table in Self::inputs(spec, self.stream.is_none()) {
             self.table(table.name)?;
         }
         Ok(())

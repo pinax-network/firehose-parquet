@@ -10,7 +10,7 @@ Generated from the table specifications of `fireparq derive` (`fireparq_derive::
 - Each table is a Delta table, `<output>/<table>/`, partitioned by `date`: its data files hold every other column. Read it through its log.
 - A run creates each table it derives, whether the lake holds a row of it or not: a table without a row is a Delta log that names no data file.
 - Types are Delta types. Byte values (hashes, addresses) are `string`: `hex` (lowercase hex with a `0x` prefix), as in the source lake.
-- The balance tables require `--balances-endpoint`. `Extended.*` denotes the upstream projection of the original Extended block. Its number, hash and time must match the lake. A missing observation says nothing about the balance. An observed zero is a row.
+- Select balances with `--tables` and leave `DERIVE_BALANCES_ENDPOINT` unset to read raw v2 Parquet. `Extended.*` denotes the upstream projection from these traces or the optional `--balances-endpoint` stream. Both paths check block number, hash and time against the lake. A missing observation says nothing about the balance. An observed zero is a row.
 - Of the canonical block identity columns of a `fireparq build` table, these tables have `block_num`, `block_id`, `timestamp` and `date`, and not `parent_num`, `parent_id` and `lib_num`: join the source lake's `blocks` on `block_num` for those.
 - **From** is the source column a value comes from, `<table>.<column>` of the source lake; the table's rules say what happens to it on the way.
 - Rows are in the order of the source table they are derived from, and a table's key is unique.
@@ -22,8 +22,8 @@ Generated from the table specifications of `fireparq derive` (`fireparq_derive::
 |---|---|---|---|---|
 | [`erc20_transfers`](#erc20_transfers) | 1 | `(block_num, block_index)` | 15 | `logs` and `transactions` |
 | [`native_transfers`](#native_transfers) | 1 | `(block_num, tx_index, call_index)` | 15 | `calls` and `transactions` |
-| [`erc20_balances`](#erc20_balances) | 2 | `(block_num, contract_address, address)` | 7 | `blocks` and Extended Firehose blocks |
-| [`native_balances`](#native_balances) | 1 | `(block_num, address)` | 6 | `blocks` and Extended Firehose blocks |
+| [`erc20_balances`](#erc20_balances) | 2 | `(block_num, contract_address, address)` | 7 | Raw v2 Parquet or a checked Extended stream |
+| [`native_balances`](#native_balances) | 1 | `(block_num, address)` | 6 | Raw v2 Parquet or a checked Extended stream |
 | [`erc20_balances_daily`](#erc20_balances_daily) | 1 | `(address, contract_address, valid_from)` | 7 | `erc20_balances` |
 | [`native_balances_daily`](#native_balances_daily) | 1 | `(address, valid_from)` | 6 | `native_balances` |
 

@@ -55,6 +55,7 @@
 //! fails that table alone, and the others are read to the end.
 
 pub(crate) mod balances;
+mod raw_block;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -410,6 +411,14 @@ fn read_error(table: &str, file: &str, error: &ParquetError) -> SourceError {
 /// of `ty`. The error is the type found; none when the column is not there.
 fn check_column(schema: &Schema, column: &str, ty: ColumnType) -> Result<(), Option<String>> {
     let field = schema.field_with_name(column).map_err(|_| None)?;
+    // The raw Arrow writer and Delta compactor can name a list's child
+    // differently. Its type and each individual topic are still checked.
+    if ty == ColumnType::Strings
+        && matches!(field.data_type(), deltalake_core::arrow::datatypes::DataType::List(item)
+            if item.data_type() == &ColumnType::String.arrow())
+    {
+        return Ok(());
+    }
     if field.data_type() == &ty.arrow() {
         Ok(())
     } else {
@@ -450,6 +459,9 @@ fn in_range(batch: &RecordBatch, after: i64, through: i64) -> Result<BooleanArra
 /// The assertion of design §3.8 over one stream: every row strictly after
 /// the row before it, by block and then by the table's in-block key.
 struct Order {
+    /// Raw v2 has repeated rows per block and nullable parent positions.
+    /// Its assembler checks the nested keys when it attaches each child.
+    nested: bool,
     /// The table read, for the errors.
     table: &'static str,
     key: &'static [&'static str],
@@ -464,6 +476,7 @@ struct Order {
 impl Order {
     fn new(table: &'static str, key: &'static [&'static str]) -> Self {
         Self {
+            nested: false,
             table,
             key,
             started: false,
@@ -503,6 +516,7 @@ impl Order {
             .collect::<Result<_, _>>()?;
         for (row, &block) in blocks.iter().enumerate() {
             let after = block > self.block
+                || (block == self.block && self.nested)
                 || (block == self.block
                     && keys
                         .iter()
@@ -933,8 +947,17 @@ pub async fn derive_all<S: Sink>(
     // Every table the step reads, not only the one whose file was missed
     // first: a compaction rewrites a date in all of them, and the VACUUM
     // after it deletes the old files of all of them.
-    for table in [BLOCKS.name, driver.name, lookup.name] {
-        source.refresh_table(table).await?;
+    source.refresh_table(BLOCKS.name).await?;
+    if specs[0].needs_extended_stream() {
+        if source.stream.is_none() {
+            for table in balances::children(specs) {
+                source.refresh_table(table.name).await?;
+            }
+        }
+    } else {
+        for table in [driver.name, lookup.name] {
+            source.refresh_table(table).await?;
+        }
     }
     // Every table again, also one whose rows failed before the file was
     // missed: the files it is read from now are other files.
@@ -1053,10 +1076,22 @@ async fn read<S: Sink>(
             .filter(|(_, failed)| failed.is_none())
             .map(|(spec, _)| spec.pushdown),
     );
-    let mut driver = rows(driver, conditions)?;
     if specs[0].needs_extended_stream() {
-        return balances::read(source, chain, specs, step, driver, sinks, failed).await;
+        let (driver, inputs) = if source.stream.is_none() {
+            let mut inputs = Vec::new();
+            for table in balances::children(specs) {
+                let mut child = rows(table, Pushdown::none())?;
+                child.order.nested = true;
+                inputs.push(child);
+            }
+            (raw_block::BLOCKS, inputs)
+        } else {
+            (driver, Vec::new())
+        };
+        let lake = rows(driver, conditions)?;
+        return balances::read(source, chain, specs, step, (lake, inputs), sinks, failed).await;
     }
+    let mut driver = rows(driver, conditions)?;
     let mut lookup = Lookup::new(rows(lookup, Pushdown::none())?, lookup, step.date)?;
     source
         .require_extended_in(step.date, step.after, step.through, batch_rows)

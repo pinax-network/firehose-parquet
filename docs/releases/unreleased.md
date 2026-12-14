@@ -14,6 +14,12 @@ empty when the release is cut.
 
 ## New features
 
+- Derive `native_balances` and `erc20_balances` from [raw v2 Parquet](../derived-tables.md#core-balance-observations)
+  with `derive core --tables native_balances,erc20_balances`. Leave
+  `DERIVE_BALANCES_ENDPOINT` unset. The default transfer job is unchanged.
+  This replaces the private capture proposed in [firehose-parquet #773](https://github.com/pinax-network/firehose-parquet/pull/773).
+  See the [four-network parity report](../audit/raw-v2-balances/README.md).
+
 ## Fixes
 
 - Recover additional ERC-20 observations with the paired storage checks in
