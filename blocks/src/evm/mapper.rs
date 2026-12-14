@@ -488,11 +488,15 @@ impl EvmBlockMapper {
             .append_option(header.and_then(|h| h.excess_blob_gas));
         append_non_empty_bytes(
             &mut self.blocks.parent_beacon_root,
-            header.map_or(&[][..], |h| &h.parent_beacon_root),
+            header
+                .and_then(|h| h.parent_beacon_root.as_deref())
+                .unwrap_or_default(),
         );
         append_non_empty_bytes(
             &mut self.blocks.requests_hash,
-            header.map_or(&[][..], |h| &h.requests_hash),
+            header
+                .and_then(|h| h.requests_hash.as_deref())
+                .unwrap_or_default(),
         );
         append_fork_step(&mut self.blocks.fork_step, fork_step);
 
@@ -3068,8 +3072,7 @@ pub(crate) mod tests {
                 tx_dependency: None,
                 blob_gas_used: None,
                 excess_blob_gas: None,
-                parent_beacon_root: vec![].into(),
-                requests_hash: vec![].into(),
+                ..Default::default()
             }),
             uncles: vec![],
             transaction_traces: vec![eth::TransactionTrace {
@@ -3113,6 +3116,7 @@ pub(crate) mod tests {
                     }],
                     blob_gas_used: None,
                     blob_gas_price: None,
+                    ..Default::default()
                 }),
                 calls: vec![eth::Call {
                     index: 0,
@@ -3165,11 +3169,13 @@ pub(crate) mod tests {
                     begin_ordinal: 0,
                     end_ordinal: 10,
                     account_creations: vec![],
+                    ..Default::default()
                 }],
                 blob_gas: None,
                 blob_gas_fee_cap: None,
                 blob_hashes: vec![],
                 set_code_authorizations: vec![],
+                ..Default::default()
             }],
             balance_changes: vec![],
             detail_level: 0,
@@ -3381,8 +3387,7 @@ pub(crate) mod tests {
                 tx_dependency: None,
                 blob_gas_used: None,
                 excess_blob_gas: None,
-                parent_beacon_root: vec![].into(),
-                requests_hash: vec![].into(),
+                ..Default::default()
             }),
             uncles: vec![],
             transaction_traces: vec![],
@@ -4273,8 +4278,8 @@ pub(crate) mod tests {
         header.withdrawals_root = vec![0x0c; 32].into();
         header.blob_gas_used = Some(393_216);
         header.excess_blob_gas = Some(0);
-        header.parent_beacon_root = vec![0x0d; 32].into();
-        header.requests_hash = vec![0x0e; 32].into();
+        header.parent_beacon_root = Some(vec![0x0d; 32].into());
+        header.requests_hash = Some(vec![0x0e; 32].into());
 
         let tx = &mut block.transaction_traces[0];
         tx.r#type = eth::transaction_trace::Type::TrxTypeBlob as i32;
@@ -4354,6 +4359,14 @@ pub(crate) mod tests {
         }
         assert_eq!(u64_values(blocks, "blob_gas_used"), vec![None]);
         assert_eq!(u64_values(blocks, "excess_blob_gas"), vec![None]);
+    }
+
+    #[test]
+    fn producer_transaction_types_keep_their_wire_numbers() {
+        assert_eq!(transaction_type_text(121), "ACCOUNT_ABSTRACTION");
+        assert_eq!(transaction_type_text(125), "OPTIMISM_POST_EXEC");
+        assert_eq!(transaction_type_text(126), "OPTIMISM_DEPOSIT");
+        assert_eq!(transaction_type_text(i32::MAX), "UNKNOWN");
     }
 
     #[test]
