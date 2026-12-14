@@ -19,7 +19,7 @@ into [daily balance history](#evm-core-tables) for account lookups.
 
 | `--block-type` | Example `--network` → endpoint | Tables, columns and types | Notes |
 |---|---|---|---|
-| `evm` | `mainnet` → `eth.firehose.pinax.network:443` | [EVM schema](docs/schemas/evm.md) | [EVM notes](docs/chains/evm.md). `--without-extended` drops the call, state-change and `system_*` tables; use `--with-keccak-preimages` for complete transaction and system call preimage maps. Other optional groups use `--with-gas-changes`, `--with-account-creations` and `--with-system-nonce-changes` ([opt-in tables](docs/chains/evm.md#opt-in-tables)) |
+| `evm` | `mainnet` → `eth.firehose.pinax.network:443` | [EVM v1](docs/schemas/evm.md) · [Raw v2](docs/schemas/evm-v2.md) | [EVM v1 options](docs/chains/evm.md#opt-in-tables) or [raw v2](docs/chains/evm-v2.md) with all 25 tables in a new root |
 | `solana` | `solana-mainnet-beta` → `solana.firehose.pinax.network:443` | [Solana schema](docs/schemas/solana.md) | [Solana notes](docs/chains/solana.md). `--without-votes` drops `vote_transactions` |
 | `bitcoin` | `btc` → `bitcoin.firehose.pinax.network:443` | [Bitcoin schema](docs/schemas/bitcoin.md) | [Bitcoin notes](docs/chains/bitcoin.md) |
 | `beacon` | `mainnet-cl` → `eth-cl.firehose.pinax.network:443` | [Beacon schema](docs/schemas/beacon.md) | [Beacon notes](docs/chains/beacon.md) (fork coverage) |
@@ -37,6 +37,28 @@ explain semantics, joins and queries. Select columns by name, not position: the
 non-final `fork_step` and `stream_ordinal` are not always the last columns,
 because later additions follow them on several Solana, Antelope and NEAR
 tables.
+
+## Raw EVM v2
+
+Use `--evm-raw-v2` on a new Extended dataset and on every resume. The
+[25-table schema](docs/schemas/evm-v2.md) adds complete uncle headers, transaction
+and system frame logs, and both Keccak preimage tables. It retains reverted
+changes and records whether each change persisted when that can be determined.
+Existing datasets keep their original inventory by default.
+
+```mermaid
+flowchart LR
+    source["Extended EVM block"] --> headers["Blocks, transactions and uncles"]
+    source --> receipts["logs · receipt events"]
+    source --> frames["calls and system_calls"]
+    frames --> logs["call_logs and system_call_logs"]
+    frames --> hashes["Keccak preimages in both scopes"]
+    frames --> changes["All observed changes"]
+    changes --> durable["persisted IS TRUE"]
+```
+
+Read the [raw v2 guide](docs/chains/evm-v2.md) for join keys, SQL examples,
+source limitations and the checks required before migrating readers.
 
 ## EVM Core tables
 

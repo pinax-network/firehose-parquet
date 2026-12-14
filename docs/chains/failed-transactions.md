@@ -1,5 +1,9 @@
 # Failed transaction filtering
 
+The EVM filtering options below apply to v1. [Raw EVM v2](evm-v2.md)
+requires failed transactions and retains every observed change. Check
+`persisted IS TRUE` for classified durable state effects.
+
 EVM includes failed/reverted transactions by default. Solana, Antelope, Cosmos and NEAR exclude them unless you pass `--include-failed-transactions`. Bitcoin, Beacon, SEC and HyperCore have no failed transactions. `--exclude-failed-transactions` drops them on every chain and takes precedence. The flags select whole transactions: every row that belongs to a dropped transaction is dropped with it. NEAR receipts are not transactions and are always written ([details](near.md#failed-receipts)).
 
 | Flag | EVM | Solana, Antelope, Cosmos, NEAR |

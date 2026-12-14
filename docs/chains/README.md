@@ -6,6 +6,7 @@ Per-chain semantics of the output tables: failed-transaction rules, join keys, o
 |---|---|---|
 | All chains | [Failed transaction filtering](failed-transactions.md): the flags, and each chain's failure condition and outcome columns | [Index](../schemas/README.md) |
 | EVM | [EVM notes](evm.md): state changes of failed transactions, change-to-call joins, receipt log indices, tables that can be empty, withdrawals, access lists and EIP-7702 authorizations, header columns | [EVM](../schemas/evm.md) |
+| EVM raw v2 | [All execution records, frame keys and persistence](evm-v2.md) | [EVM v2](../schemas/evm-v2.md) |
 | Solana | [Solana notes](solana.md): vote filtering, transaction outcome context, payloads and account indices, instruction order, reward indices | [Solana](../schemas/solana.md) |
 | Bitcoin | [Bitcoin notes](bitcoin.md): amounts, join keys and missing fields | [Bitcoin](../schemas/bitcoin.md) |
 | Beacon | [Beacon notes](beacon.md): each table's source and first fork | [Beacon](../schemas/beacon.md) |

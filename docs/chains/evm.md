@@ -1,5 +1,9 @@
 # EVM notes
 
+This page describes the default v1 inventory. For `--evm-raw-v2`, see the
+[v2 guide](evm-v2.md) and [25-table schema](../schemas/evm-v2.md). In particular,
+v2 keeps all supplied changes from failed transactions.
+
 Semantics of the EVM tables beyond their columns, which the [EVM schema reference](../schemas/evm.md) lists. The failed-transaction flags are in [Failed transaction filtering](failed-transactions.md).
 
 ## Persistent state changes of failed transactions
