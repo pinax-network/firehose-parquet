@@ -40,7 +40,7 @@ differences between them.
 |---|---|---|---|---|
 | `erc20_transfers` | 1 | `(block_num, block_index)` | ERC-20 `Transfer(address,address,uint256)` receipt log of a successful transaction | `logs`, joined to `transactions` |
 | `native_transfers` | 1 | `(block_num, tx_index, call_index)` | `CALL` or `CREATE` of a successful transaction that moved a non-zero value and whose effects were kept, root calls included | `calls`, joined to `transactions` |
-| `erc20_balances` | 1 | `(block_num, contract_address, address)` | Inferred token balance of a holder at block end | `blocks` and Extended Firehose traces |
+| `erc20_balances` | 2 | `(block_num, contract_address, address)` | Inferred token balance of a holder at block end | `blocks` and Extended Firehose traces |
 | `native_balances` | 1 | `(block_num, address)` | Final persisted native balance of an affected account | `blocks` and Extended Firehose traces |
 | `erc20_balances_daily` | 1 | `(address, contract_address, valid_from)` | Interval of equal ERC-20 closes for a holder and token | `erc20_balances` |
 | `native_balances_daily` | 1 | `(address, valid_from)` | Interval of equal native closes for an account | `native_balances` |
