@@ -30,7 +30,9 @@ hashes the empty string. Each sampled block has at least one observation.
 
 Run from this directory with DuckDB and its Delta extension. Use a clean
 Core output for exactly the selected window and replace `/path/to/raw`
-and `/path/to/core` with absolute local paths. Select the matching CSV.
+and `/path/to/core` with absolute local paths. Leave `DERIVE_BALANCES_ENDPOINT`
+unset in both the environment and any loaded `.env` file to use the raw
+reader. Select the matching CSV.
 The first window is `wide` and the second is `live-boundary`.
 Ethereum's label here is `eth`.
 
