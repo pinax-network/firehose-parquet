@@ -49,13 +49,13 @@ use common::derive::read::{
     actions_of, days_of_date, log_actions, progress_of_commit, source_first_of,
     DECODER_VERSION_TAG, FIRST_APP, KIND_TAG, ROW_ORDER_TAG,
 };
+use common::derive::roots::inject_base_detail;
 use common::derive::run::{fireparq, output_of};
 use common::derive::small::{small_day, SmallLake, SMALL_FIRST};
 use common::derive::{
     assert_rows, build, derive_core, Bucket, Build, DerivedTable, Oracle, ProtoChain, Root, Rows,
     Run, Scratch, ERC20, NATIVE, TABLES,
 };
-use firehose_protos::eth;
 use fireparq_derive::tables::{erc20_transfers, native_transfers, TableSpec};
 use fireparq_derive::testing::{blocks as blocks_batch, Block, Chain, FileSpec, Lake, CHAIN};
 use serde_json::{json, Value};
@@ -1222,10 +1222,9 @@ async fn a_decoder_bump_rebuilds_newest_first_and_no_date_ever_mixes_two_version
     assert_derived(&core, &oracle, NATIVE, 1_013, &day(1)).await;
 }
 
-/// Which tables a run derives (design D12): a lake built without the
-/// extended tables cannot feed `native_transfers`, which the default
-/// selection skips and a run that names it fails; a run that names one
-/// table leaves the other alone; a name that is no table is exit 2.
+/// A lake missing `calls` cannot feed `native_transfers` (design D12).
+/// The default selection skips it. Naming it fails the run. Selecting
+/// one table leaves the other alone. An unknown name gives exit 2.
 #[tokio::test(flavor = "multi_thread")]
 async fn tables_a_source_cannot_feed_are_skipped_unless_named_and_one_table_leaves_the_other() {
     let chain = ProtoChain::new("2026-09-20", 1_000, 4);
@@ -1234,7 +1233,7 @@ async fn tables_a_source_cannot_feed_are_skipped_unless_named_and_one_table_leav
 
     // A lake without `calls`.
     let base = Scratch::new();
-    let how = Build::default().flushing_every(8).arg("--without-extended");
+    let how = Build::default().flushing_every(8);
     build(
         &base.lake(),
         base.path(),
@@ -1242,6 +1241,12 @@ async fn tables_a_source_cannot_feed_are_skipped_unless_named_and_one_table_leav
         &how,
     )
     .await;
+    // Simulate an incomplete source after the full inventory has been written.
+    std::fs::rename(
+        base.lake().table_dir("calls"),
+        base.path().join("missing-calls"),
+    )
+    .unwrap();
     assert!(!DerivedTable::exists(&base.lake(), "calls").await);
     assert!(DerivedTable::exists(&base.lake(), "logs").await);
     let run = derive_core(base.path(), &base.lake(), &base.core(), &[], &[]).await;
@@ -1748,14 +1753,14 @@ async fn a_source_that_breaks_the_contract_as_a_whole_is_refused_before_anything
 }
 
 /// Dates a table's step cannot be derived from (design §3.7, §3.10): a
-/// block the Firehose served at `BASE` detail (written by the real build)
+/// block whose detail level was changed to `BASE` after ingestion
 /// and a date of `logs` compacted out of the writer's row order. Each fails
 /// the table whose step reads it, with exit 1, the rule, the date and the
 /// file, commits nothing for that table and leaves no file behind; the
 /// other table goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_date_that_breaks_the_contract_fails_its_table_and_nothing_of_it_is_written() {
-    // BASE detail in the head's next block, through the real build.
+    // Simulate invalid detail in the head's next block.
     let dir = Scratch::new();
     let chain = ProtoChain::new("2026-09-20", 1_000, 4);
     let oracle = Oracle::new(&chain.blocks(1_000..=1_005));
@@ -1768,9 +1773,8 @@ async fn a_date_that_breaks_the_contract_fails_its_table_and_nothing_of_it_is_wr
         .iter()
         .map(|table| parquet_files(&dir.core(), table))
         .collect();
-    let mut grown = chain.blocks(1_000..=1_007);
-    grown[6].detail_level = eth::block::DetailLevel::DetaillevelBase as i32;
-    build(&dir.lake(), dir.path(), &grown, &how).await;
+    build(&dir.lake(), dir.path(), &chain.blocks(1_000..=1_007), &how).await;
+    inject_base_detail(&dir.lake(), &chain.day(2), 1_006).await;
     let detail = DerivedTable::open(&dir.lake(), "blocks").await.rows().await;
     assert_eq!(
         detail.one(&[("number", json!(1_006))])["detail_level"],
@@ -1877,22 +1881,19 @@ async fn a_date_that_breaks_the_contract_fails_its_table_and_nothing_of_it_is_wr
 const UNBOUND: &str = "the table holds nothing yet: no commit derived anything into it, so it is \
                        bound to no lake and takes the source's `blocks` table as its own";
 
-/// A first run on a source whose open date it must refuse (a block served
-/// at `BASE` detail, through the real build) fails the date (design §3.10)
-/// and leaves both tables created but empty: no progress record, no file,
-/// only the identity of the lake it read. Such a table is bound to no lake:
-/// the lake the operator builds again from an `EXTENDED` endpoint (another
-/// `blocks` table) is adopted without `--adopt-source`, in a commit of its
-/// own, and derived (exit 0, every row the oracle's).
+/// A first run on an open date corrupted with a `BASE` block fails that
+/// date (design §3.10) and leaves both tables created but empty. They carry
+/// only the lake identity, with no progress record or file. Once the operator
+/// rebuilds the source, each unbound table adopts the new `blocks` table in
+/// its own commit without `--adopt-source`. The derived rows match the oracle.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_first_run_that_refuses_the_open_date_leaves_empty_tables_that_adopt_a_rebuilt_lake() {
     let dir = Scratch::new();
     let chain = ProtoChain::new("2026-09-20", 1_000, 4);
     let oracle = Oracle::new(&chain.blocks(1_000..=1_005));
-    let mut blocks = chain.blocks(1_000..=1_005);
-    blocks[5].detail_level = eth::block::DetailLevel::DetaillevelBase as i32;
     let how = Build::default().flushing_every(6);
-    build(&dir.lake(), dir.path(), &blocks, &how).await;
+    build(&dir.lake(), dir.path(), &chain.blocks(1_000..=1_005), &how).await;
+    inject_base_detail(&dir.lake(), &chain.day(2), 1_005).await;
     let recorded = DerivedTable::open(&dir.lake(), "blocks").await.table_id;
     let run = derive_core(dir.path(), &dir.lake(), &dir.core(), &[], &[]).await;
     assert_eq!(run.status, Some(1), "{run:?}");

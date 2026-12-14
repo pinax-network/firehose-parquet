@@ -18,10 +18,15 @@ log entry, and the next run continues from committed progress.
 fireparq derive core [OPTIONS]
 fireparq derive daily [OPTIONS]
 fireparq derive protocols [OPTIONS]
-DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core --balances-endpoint https://eth.firehose.pinax.network:443
-DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive daily
-DERIVE_SOURCE=s3://eth-v1-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets fireparq derive protocols
+DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive core --balances-endpoint https://eth.firehose.pinax.network:443
+DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-core-v1-datasets fireparq derive daily
+DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets fireparq derive protocols
 ```
+
+These examples assume a new derived root for each source. When switching
+to raw v2, validate your consumers against the new source table identities
+before redirecting readers. Keep processes that depend on raw v1 pinned
+to their existing 1.x release during the rebuild.
 
 The [daily job](#daily-balance-intervals) has its own interval layout,
 progress records and scheduling rules. The block-based jobs (`core` and
@@ -81,7 +86,7 @@ By default the lake supplies both transfer tables. Set
 of `derive core`, or run just the balance pair alongside the transfer job.
 
 ```sh
-fireparq derive core --source s3://eth-v1-datasets --output s3://eth-core-v1-datasets \
+fireparq derive core --source s3://eth-v2-datasets --output s3://eth-core-v1-datasets \
   --tables erc20_balances,native_balances \
   --balances-endpoint https://eth.firehose.pinax.network:443 --concurrency 1
 ```
@@ -140,7 +145,7 @@ the lake's `blocks` and reads balance observations from the Core root.
 It needs no Firehose endpoint, token list or price feed.
 
 ```sh
-fireparq derive daily --source s3://eth-v1-datasets --output s3://eth-core-v1-datasets \
+fireparq derive daily --source s3://eth-v2-datasets --output s3://eth-core-v1-datasets \
   --tables erc20_balances_daily,native_balances_daily --max-dates 7
 ```
 

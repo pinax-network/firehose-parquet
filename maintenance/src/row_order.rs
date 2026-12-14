@@ -18,40 +18,51 @@ pub enum KeyPart {
     /// A column's value.
     Column(&'static str),
     /// Whether a column is set: rows without it come first. The `system_*`
-    /// change tables write a block's own changes (no `call_index`) before
+    /// change tables write a block's own changes (no `system_call_index`) before
     /// those of its system calls.
     IsSet(&'static str),
 }
 
 use KeyPart::{Column, IsSet};
 
-const TX_ORDER: &[KeyPart] = &[Column("index")];
-const LOG_ORDER: &[KeyPart] = &[Column("block_index")];
-const CALL_ORDER: &[KeyPart] = &[Column("tx_index"), Column("call_index")];
-// A transaction's changes in call order, then in the order each call records
-// them; a failed transaction's persistent changes are its root call's.
-const CHANGE_ORDER: &[KeyPart] = &[Column("tx_index"), Column("call_index"), Column("ordinal")];
-// A system call's `call_index` counts within its own call tree, so two system
-// calls of a block share them: system calls follow `begin_ordinal`.
-const SYSTEM_CALL_ORDER: &[KeyPart] = &[Column("begin_ordinal")];
-const SYSTEM_CHANGE_ORDER: &[KeyPart] = &[IsSet("call_index"), Column("ordinal")];
+const CHANGE_ORDER: &[KeyPart] = &[
+    Column("tx_position"),
+    Column("call_position"),
+    Column("change_position"),
+];
+const SYSTEM_CHANGE_ORDER: &[KeyPart] = &[
+    IsSet("system_call_index"),
+    Column("system_call_index"),
+    Column("change_position"),
+];
 
-/// The key that orders a block's rows of `table` as the writer wrote them,
-/// after `block_num`; `None` for a table this job knows no order for (another
-/// chain's), which is never repaired.
+/// The EVM writer's key within a block. The positions identify source entries
+/// even when the producer repeats an index or records a zero ordinal.
 pub fn row_order_key(table: &str) -> Option<&'static [KeyPart]> {
     Some(match table {
         "blocks" => &[],
-        "transactions" | "withdrawals" => TX_ORDER,
-        "logs" => LOG_ORDER,
-        "access_lists" => &[Column("tx_index"), Column("access_index")],
-        "set_code_authorizations" => &[Column("tx_index"), Column("authorization_index")],
-        "calls" => CALL_ORDER,
-        "keccak_preimages" => &[Column("tx_index"), Column("call_index"), Column("hash")],
+        "uncles" => &[Column("uncle_position")],
+        "transactions" => &[Column("tx_position")],
+        "withdrawals" => &[Column("withdrawal_position")],
+        "logs" => &[Column("tx_position"), Column("receipt_log_position")],
+        "calls" => &[Column("tx_position"), Column("call_position")],
+        "access_lists" => &[Column("tx_position"), Column("access_index")],
+        "set_code_authorizations" => &[Column("tx_position"), Column("authorization_index")],
+        "call_logs" => &[
+            Column("tx_position"),
+            Column("call_position"),
+            Column("call_log_position"),
+        ],
+        "system_calls" => &[Column("system_call_index")],
+        "system_call_logs" => &[Column("system_call_index"), Column("call_log_position")],
+        "keccak_preimages" => &[
+            Column("tx_position"),
+            Column("call_position"),
+            Column("hash"),
+        ],
         "system_keccak_preimages" => &[Column("system_call_index"), Column("hash")],
         "balance_changes" | "code_changes" | "storage_changes" | "nonce_changes"
         | "gas_changes" | "account_creations" => CHANGE_ORDER,
-        "system_calls" => SYSTEM_CALL_ORDER,
         "system_balance_changes"
         | "system_code_changes"
         | "system_storage_changes"
@@ -62,8 +73,28 @@ pub fn row_order_key(table: &str) -> Option<&'static [KeyPart]> {
     })
 }
 
+/// Only repair a table with its complete key. An unlabelled table must carry
+/// the same positions as EVM. Never infer a transaction order from `index`
+/// unless the table explicitly belongs to a family that writes it that way.
+pub fn row_order_for_schema(
+    table: &str,
+    family: Option<&str>,
+    has: impl Fn(&str) -> bool,
+) -> Option<&'static [KeyPart]> {
+    let key: &[KeyPart] = match (family, table) {
+        (Some("antelope" | "cosmos"), "transactions") => &[Column("index")],
+        (_, "blocks") | (Some("evm") | None, _) => row_order_key(table)?,
+        _ => return None,
+    };
+    (has("block_num")
+        && key.iter().all(|part| match part {
+            Column(name) | IsSet(name) => has(name),
+        }))
+    .then_some(key)
+}
+
 /// The tables [`row_order_key`] knows, the EVM tables of `fireparq build`.
-pub const EVM_TABLES: [&str; 22] = [
+pub const EVM_TABLES: [&str; 25] = [
     "blocks",
     "transactions",
     "logs",
@@ -86,4 +117,60 @@ pub const EVM_TABLES: [&str; 22] = [
     "system_gas_changes",
     "system_account_creations",
     "system_keccak_preimages",
+    "uncles",
+    "call_logs",
+    "system_call_logs",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repair_needs_every_source_position() {
+        let old = [
+            "block_num",
+            "index",
+            "block_index",
+            "tx_index",
+            "call_index",
+            "ordinal",
+            "begin_ordinal",
+        ];
+        for family in [Some("evm"), None] {
+            for table in [
+                "transactions",
+                "logs",
+                "withdrawals",
+                "calls",
+                "balance_changes",
+                "system_calls",
+                "system_storage_changes",
+            ] {
+                assert_eq!(
+                    row_order_for_schema(table, family, |col| old.contains(&col)),
+                    None,
+                    "{table}"
+                );
+            }
+            assert!(row_order_for_schema("logs", family, |col| col != "tx_position").is_none());
+            assert!(
+                row_order_for_schema("logs", family, |col| col != "receipt_log_position").is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn transaction_index_order_requires_an_explicit_non_evm_family() {
+        for family in ["antelope", "cosmos"] {
+            assert_eq!(
+                row_order_for_schema("transactions", Some(family), |col| matches!(
+                    col,
+                    "block_num" | "index"
+                )),
+                Some(&[Column("index")][..])
+            );
+        }
+        assert!(row_order_for_schema("transactions", Some("bitcoin"), |_| true).is_none());
+    }
+}

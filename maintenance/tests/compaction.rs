@@ -42,7 +42,8 @@ const DAYS: [(&str, i32); 6] = [
     ("2026-09-25", 20_721),
 ];
 
-/// A `logs` row: its block, its `block_index`, and a payload naming both.
+/// A log's block and in-block position. Two entries per transaction make
+/// both transaction and receipt positions necessary to restore the order.
 type Row = (i64, i64);
 
 async fn create_logs(root: &Path) -> DeltaTable {
@@ -88,7 +89,12 @@ async fn create_table_of(
         .with_columns([
             StructField::new("block_num", DataType::Primitive(PrimitiveType::Long), false),
             StructField::new(
-                "block_index",
+                "tx_position",
+                DataType::Primitive(PrimitiveType::Long),
+                false,
+            ),
+            StructField::new(
+                "receipt_log_position",
                 DataType::Primitive(PrimitiveType::Long),
                 false,
             ),
@@ -104,7 +110,8 @@ async fn create_table_of(
 fn batch(rows: &[Row], day: i32) -> RecordBatch {
     let schema = Arc::new(Schema::new(vec![
         Field::new("block_num", ArrowType::Int64, false),
-        Field::new("block_index", ArrowType::Int64, false),
+        Field::new("tx_position", ArrowType::Int64, false),
+        Field::new("receipt_log_position", ArrowType::Int64, false),
         Field::new("data", ArrowType::Utf8, true),
         Field::new("date", ArrowType::Date32, false),
     ]));
@@ -112,7 +119,12 @@ fn batch(rows: &[Row], day: i32) -> RecordBatch {
         schema,
         vec![
             Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row.0))),
-            Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row.1))),
+            Arc::new(Int64Array::from_iter_values(
+                rows.iter().map(|row| row.1 / 2),
+            )),
+            Arc::new(Int64Array::from_iter_values(
+                rows.iter().map(|row| row.1 % 2),
+            )),
             Arc::new(StringArray::from_iter_values(
                 rows.iter()
                     .map(|(block, index)| format!("log {index} of block {block}")),
@@ -203,7 +215,7 @@ async fn replace_date(mut table: DeltaTable, rows: &[Row], day: i32) -> DeltaTab
 async fn data_file(table: &DeltaTable, rows: &[Row], day: i32, ordered: bool) -> Vec<Action> {
     let date = DAYS.iter().find(|(_, days)| *days == day).unwrap().0;
     // The data file holds no partition column.
-    let data = batch(rows, day).project(&[0, 1, 2]).unwrap();
+    let data = batch(rows, day).project(&[0, 1, 2, 3]).unwrap();
     let snapshot = table.snapshot().unwrap();
     let config = snapshot.table_config();
     let stats_columns = config
@@ -260,8 +272,13 @@ fn file_rows(path: &Path) -> Vec<(Row, String)> {
             .unwrap()
             .as_primitive::<Int64Type>()
             .clone();
-        let index = batch
-            .column_by_name("block_index")
+        let tx = batch
+            .column_by_name("tx_position")
+            .unwrap()
+            .as_primitive::<Int64Type>()
+            .clone();
+        let log = batch
+            .column_by_name("receipt_log_position")
             .unwrap()
             .as_primitive::<Int64Type>()
             .clone();
@@ -271,7 +288,10 @@ fn file_rows(path: &Path) -> Vec<(Row, String)> {
             .as_string::<i32>()
             .clone();
         for i in 0..batch.num_rows() {
-            rows.push(((block.value(i), index.value(i)), data.value(i).to_string()));
+            rows.push((
+                (block.value(i), tx.value(i) * 2 + log.value(i)),
+                data.value(i).to_string(),
+            ));
         }
     }
     rows
@@ -410,7 +430,7 @@ async fn rows_that_tie_on_the_key_are_left_as_they_are() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     // The older date repairs; the newer one has two logs of block 160 with
-    // the same block_index: no order to restore.
+    // identical transaction and receipt positions, so no order to restore.
     let older = writer_order(100, 40, 4);
     let mut newer = scrambled(&writer_order(140, 40, 4), 4);
     let duplicate = newer.iter().position(|row| row.0 == 160).unwrap();
@@ -435,20 +455,24 @@ async fn rows_that_tie_on_the_key_are_left_as_they_are() {
 
 #[tokio::test]
 async fn a_table_without_a_known_order_is_left_as_it_is() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let rows = scrambled(&writer_order(100, 40, 4), 4);
-    let table = create_table(root, "accounts").await;
-    write(table, &rows, DAYS[0].1).await;
+    // The fixture has tx_position but no call_position. Even a recognized
+    // EVM table name needs the full key before a repair can run.
+    for name in ["accounts", "calls"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let rows = scrambled(&writer_order(100, 40, 4), 4);
+        let table = create_table(root, name).await;
+        write(table, &rows, DAYS[0].1).await;
 
-    let (status, lines) = job_on(root, "accounts", &[]).await;
-    assert_eq!(status, 0, "nothing to fail for: {lines:?}");
-    let line = table_line(&lines);
-    assert_eq!(line["repairs_unsupported"], 1, "{line}");
-    assert_eq!(line["compacted"], serde_json::json!([]), "{line}");
-    let (after, _, ordered) = table_rows(root, "accounts", DAYS[0].0).await;
-    assert!(!ordered);
-    assert_eq!(after.len(), rows.len());
+        let (status, lines) = job_on(root, name, &[]).await;
+        assert_eq!(status, 0, "nothing to fail for: {lines:?}");
+        let line = table_line(&lines);
+        assert_eq!(line["repairs_unsupported"], 1, "{line}");
+        assert_eq!(line["compacted"], serde_json::json!([]), "{line}");
+        let (after, _, ordered) = table_rows(root, name, DAYS[0].0).await;
+        assert!(!ordered);
+        assert_eq!(after, expected(&rows));
+    }
 }
 
 #[tokio::test]

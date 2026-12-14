@@ -14,18 +14,15 @@ fn protected_inventory_declares_every_effective_mapper_schema_before_receipt() {
             for fork_steps in [false, true] {
                 for feature in [false, true] {
                     let mut mapper = family.create_mapper(MapperOptions {
-                        extended: feature,
-                        opt_in_tables: if feature {
-                            OptInTables::ALL
-                        } else {
-                            OptInTables::default()
-                        },
                         with_votes: feature,
                         include_fork_step: fork_steps,
                         encode_bytes: encoding.clone(),
                         synthetic_partition_routing: family == ChainKind::Solana && feature,
                         include_failed_transactions: feature,
                     });
+                    if family == ChainKind::Evm {
+                        assert_eq!(mapper.table_names(), blocks::evm::schema::V2_TABLE_NAMES);
+                    }
                     let types = family.profile().delta_types();
                     let first = mapper.flush().unwrap();
                     let inventory = declare_inventory(&first, &mapper.table_names(), &types)
@@ -232,8 +229,6 @@ fn test_default_block_id_encoding_contract() {
 fn test_create_mapper_all_types() {
     for kind in ChainKind::ALL {
         let mut mapper = kind.create_mapper(MapperOptions {
-            extended: false,
-            opt_in_tables: OptInTables::default(),
             with_votes: false,
             include_fork_step: false,
             encode_bytes: kind.default_bytes_encoding(),

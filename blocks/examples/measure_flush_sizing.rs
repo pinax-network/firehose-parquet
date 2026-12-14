@@ -164,7 +164,7 @@ fn main() -> Result<()> {
         .collect::<Result<_>>()?;
     let sources: Vec<_> = fixtures.iter().map(|(bytes, identity)| json!({"block": identity.block_num, "bytes": bytes.len(), "sha256": format!("{:x}", Sha256::digest(bytes))})).collect();
     let mut mapper: Box<dyn BlockMapper> = if args.family == "evm" {
-        Box::new(EvmBlockMapper::new(true, false, EncodeBytes::Hex, true))
+        Box::new(EvmBlockMapper::new(false, EncodeBytes::Hex))
     } else {
         Box::new(SolanaBlockMapper::new(
             true,

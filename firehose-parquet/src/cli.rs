@@ -464,10 +464,10 @@ Examples:
     --start-block 250000000 --stop-block 250001000 \\
     --without-votes
 
-  # Disable extended EVM tables explicitly
+  # Write all 25 raw EVM tables to a fresh v2 root
   fireparq build --network mainnet \\
     --start-block 20000000 --stop-block 20001000 \\
-    --without-extended
+    --output ./mainnet-raw-v2
 
   # Stream Antelope blocks
   fireparq build --block-type antelope \\
@@ -487,12 +487,12 @@ Examples:
 
   # One bucket per network: --output is the dataset root, here the bucket root
   fireparq build --network mainnet \\
-    --output s3://eth-v1-datasets
+    --output s3://eth-v2-datasets
 
   # Several networks in one bucket: {chain} expands to the endpoint's
-  # chain_name, here s3://datasets/v1/mainnet (bound at creation)
+  # chain_name, here s3://datasets/v2/mainnet (bound at creation)
   fireparq build --network mainnet \\
-    --output 's3://datasets/v1/{chain}'
+    --output 's3://datasets/v2/{chain}'
 ")]
 pub struct BuildArgs {
     #[command(flatten)]
@@ -516,6 +516,7 @@ pub struct BuildArgs {
 
     /// Block type to process.
     /// Use "auto" to detect from the Firehose stream.
+    /// EVM writes all 25 raw v2 tables. Use a fresh root when upgrading from 1.x.
     /// Options: auto, evm, bitcoin, solana, near, antelope, cosmos, beacon, sec, hypercore
     #[arg(
         long,
@@ -526,7 +527,7 @@ pub struct BuildArgs {
     )]
     pub block_type: String,
 
-    /// Disable extended detail tables for chains that support them.
+    /// Disable extended detail where supported. EVM requires Extended blocks.
     #[arg(
         long,
         env = "WITHOUT_EXTENDED",
@@ -534,62 +535,6 @@ pub struct BuildArgs {
         help_heading = "Chain"
     )]
     pub without_extended: bool,
-
-    /// Write the EVM extended tables `gas_changes` and `system_gas_changes`.
-    ///
-    /// Off by default: block version 5 of the EVM Firehose tracer records no
-    /// gas changes. A dataset created without it has neither table. A dataset
-    /// that has them (EVM with extended output, created by v1.5.1 or earlier)
-    /// resumes only with this flag.
-    #[arg(
-        long,
-        env = "WITH_GAS_CHANGES",
-        hide_env_values = true,
-        help_heading = "Chain"
-    )]
-    pub with_gas_changes: bool,
-
-    /// Write the EVM extended tables `account_creations` and
-    /// `system_account_creations`.
-    ///
-    /// Off by default: EVM Firehose blocks of version 4 and later record no
-    /// account creations. A dataset created without it has neither table. A
-    /// dataset that has them (EVM with extended output, created by v1.6.0 or
-    /// earlier) resumes only with this flag.
-    #[arg(
-        long,
-        env = "WITH_ACCOUNT_CREATIONS",
-        hide_env_values = true,
-        help_heading = "Chain"
-    )]
-    pub with_account_creations: bool,
-
-    /// Write the EVM extended table `system_nonce_changes`.
-    ///
-    /// Off by default: system calls run from the system address without
-    /// changing a nonce. A dataset created without it has no such table. A
-    /// dataset that has it (EVM with extended output, created by v1.6.0 or
-    /// earlier) resumes only with this flag.
-    #[arg(
-        long,
-        env = "WITH_SYSTEM_NONCE_CHANGES",
-        hide_env_values = true,
-        help_heading = "Chain"
-    )]
-    pub with_system_nonce_changes: bool,
-
-    /// Write the EVM extended tables `keccak_preimages` and
-    /// `system_keccak_preimages`.
-    ///
-    /// Off by default. These tables contain only the preimages supplied by
-    /// the tracer. Enable them when creating a dataset and on every resume.
-    #[arg(
-        long,
-        env = "WITH_KECCAK_PREIMAGES",
-        hide_env_values = true,
-        help_heading = "Chain"
-    )]
-    pub with_keccak_preimages: bool,
 
     /// Disable Solana `vote_transactions` output.
     #[arg(
@@ -611,10 +556,8 @@ pub struct BuildArgs {
     )]
     pub include_failed_transactions: bool,
 
-    /// Drop failed/reverted transactions. EVM includes them by default with
-    /// only their persistent state changes (gas/fee balance changes, the
-    /// sender's nonce, EIP-7702 authorizations). Takes precedence over
-    /// --include-failed-transactions.
+    /// Drop failed/reverted transactions on non-EVM chains, overriding
+    /// --include-failed-transactions. EVM always includes failed execution.
     #[arg(
         long,
         env = "EXCLUDE_FAILED_TRANSACTIONS",

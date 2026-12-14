@@ -23,6 +23,9 @@ that `rust-toolchain.toml` pins. A [Docker image](#docker) is also published.
 
 ## Run
 
+For an existing raw EVM v1 dataset, keep using its pinned 1.x release. To
+upgrade, start a [new v2 root](chains/evm-v2.md) with a separate cursor.
+
 The examples assume `fireparq` is on your `PATH`. Each is a separate run: a
 dataset root keeps the start block, chain and options of its first run, so a
 different start or option needs a new `--output`
@@ -53,31 +56,30 @@ fireparq build \
   --without-votes \
   --output './output/{chain}'
 
-# Disable extended EVM tables explicitly (explicit block type)
+# EVM requires Extended blocks and writes all 25 tables in a fresh v2 root
 fireparq build \
   --block-type evm \
   --endpoint https://eth.firehose.pinax.network:443 \
   --start-block 19000000 \
   --stop-block 19001000 \
-  --without-extended \
-  --output './output/{chain}'
+  --output './output/{chain}-raw-v2'
 
 # Write to S3: the output must be an explicit s3:// URI, and S3 output needs
 # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (or the matching flags). Several
-# networks share this bucket: the dataset is s3://my-bucket/v1/mainnet
+# networks share this bucket: the dataset is s3://my-bucket/v2/mainnet
 fireparq build \
   --network mainnet \
   --start-block 20000000 \
   --stop-block 20001000 \
-  --output 's3://my-bucket/v1/{chain}'
+  --output 's3://my-bucket/v2/{chain}'
 
 # One bucket per network: the dataset is the bucket root
-# (s3://eth-v1-datasets/blocks/..., see single-network buckets)
+# (s3://eth-v2-datasets/blocks/..., see single-network buckets)
 fireparq build \
   --network mainnet \
   --start-block 20000000 \
   --stop-block 20001000 \
-  --output s3://eth-v1-datasets
+  --output s3://eth-v2-datasets
 
 # Stream Antelope blocks
 fireparq build \

@@ -5,21 +5,26 @@
     "account_creations": 0,
     "balance_changes": 737,
     "blocks": 1,
+    "call_logs": 580,
     "calls": 1778,
     "code_changes": 0,
     "gas_changes": 0,
+    "keccak_preimages": 2660,
     "logs": 557,
     "nonce_changes": 182,
     "set_code_authorizations": 0,
-    "storage_changes": 1526,
+    "storage_changes": 1538,
     "system_account_creations": 0,
     "system_balance_changes": 16,
+    "system_call_logs": 0,
     "system_calls": 4,
     "system_code_changes": 0,
     "system_gas_changes": 0,
+    "system_keccak_preimages": 0,
     "system_nonce_changes": 0,
     "system_storage_changes": 5,
     "transactions": 182,
+    "uncles": 0,
     "withdrawals": 16
   },
   "selections": [
@@ -42,7 +47,12 @@
         "excess_blob_gas": 205311426,
         "withdrawals_root": "0x1468480827181acf6a2c2abb7c31ef6617e9a1dc1bc78ff91afd1ae7d6e58a58",
         "parent_beacon_root": "0xcf2f0fb6ff670cdc6cf1c2cc213fccf3331e4692243e7f8b0c64a8f3c7961a34",
-        "requests_hash": "0x5d7881642ab593c2a595de04f2f4710e7f65da2d26e1ddb3b71a3c1d8c80e77d"
+        "requests_hash": "0x5d7881642ab593c2a595de04f2f4710e7f65da2d26e1ddb3b71a3c1d8c80e77d",
+        "ver": 5,
+        "payload_length": 2094485,
+        "num_uncles": 0,
+        "header_timestamp_seconds": 1790280203,
+        "header_timestamp_nanos": 0
       }
     },
     {
@@ -64,7 +74,10 @@
         "blob_gas": null,
         "blob_hashes": [],
         "begin_ordinal": 8,
-        "end_ordinal": 18
+        "end_ordinal": 18,
+        "tx_position": 0,
+        "num_calls": 1,
+        "num_logs": 1
       }
     },
     {
@@ -93,7 +106,10 @@
           "0x01fd50bb409100c83294e3bb8a0b073831ff6ae7587d460428d7c8130a2210d9"
         ],
         "begin_ordinal": 54,
-        "end_ordinal": 60
+        "end_ordinal": 60,
+        "tx_position": 4,
+        "num_calls": 1,
+        "num_logs": 0
       }
     },
     {
@@ -115,7 +131,10 @@
         "blob_gas": null,
         "blob_hashes": [],
         "begin_ordinal": 68,
-        "end_ordinal": 78
+        "end_ordinal": 78,
+        "tx_position": 6,
+        "num_calls": 1,
+        "num_logs": 1
       }
     },
     {
@@ -137,7 +156,10 @@
         "blob_gas": null,
         "blob_hashes": [],
         "begin_ordinal": 791,
-        "end_ordinal": 799
+        "end_ordinal": 799,
+        "tx_position": 12,
+        "num_calls": 1,
+        "num_logs": 0
       }
     },
     {
@@ -159,7 +181,10 @@
         "blob_gas": null,
         "blob_hashes": [],
         "begin_ordinal": 1637,
-        "end_ordinal": 1708
+        "end_ordinal": 1708,
+        "tx_position": 56,
+        "num_calls": 24,
+        "num_logs": 0
       }
     },
     {
@@ -181,7 +206,10 @@
         "blob_gas": null,
         "blob_hashes": [],
         "begin_ordinal": 6955,
-        "end_ordinal": 6964
+        "end_ordinal": 6964,
+        "tx_position": 181,
+        "num_calls": 1,
+        "num_logs": 0
       }
     },
     {
@@ -199,7 +227,9 @@
         "topic0": "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
         "topic1": "0x0000000000000000000000004b0b76ef0ce8755073b3eabcafcd50505b2160a0",
         "topic2": "0x0000000000000000000000001b5f9af4445d13bcf9b289b6fb6f1fef076a1223",
-        "topic3": null
+        "topic3": null,
+        "tx_position": 0,
+        "receipt_log_position": 0
       }
     },
     {
@@ -217,7 +247,9 @@
         "topic0": "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
         "topic1": "0x0000000000000000000000002a48ab207074886703205bc52ece193d0267d4c0",
         "topic2": "0x0000000000000000000000006cdb7776f6a20b9ed4441b791e9541a6fc04e313",
-        "topic3": null
+        "topic3": null,
+        "tx_position": 1,
+        "receipt_log_position": 0
       }
     },
     {
@@ -235,7 +267,9 @@
         "topic0": "0x5e186f09b9c93491f14e277eea7faa5de6a2d4bda75a79af7a3684fbfb42da60",
         "topic1": "0x0000000000000000000000000000000000000000000000000000000000000002",
         "topic2": null,
-        "topic3": null
+        "topic3": null,
+        "tx_position": 53,
+        "receipt_log_position": 0
       }
     },
     {
@@ -253,7 +287,9 @@
         "topic0": "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
         "topic1": "0x0000000000000000000000004c2c0f0bb2631b02ac9299c59690914ee7a200b8",
         "topic2": "0x000000000000000000000000a666c02d4d7582a28d639eefb478757db82d5154",
-        "topic3": null
+        "topic3": null,
+        "tx_position": 179,
+        "receipt_log_position": 0
       }
     },
     {
@@ -264,7 +300,8 @@
         "index": 144233819,
         "validator_index": 1744861,
         "address": "0x8e609ac80f4324e499a6efd24f221a2caa868224",
-        "amount_gwei": "14267015"
+        "amount_gwei": "14267015",
+        "withdrawal_position": 0
       }
     },
     {
@@ -275,7 +312,8 @@
         "index": 144233834,
         "validator_index": 1744955,
         "address": "0x8e609ac80f4324e499a6efd24f221a2caa868224",
-        "amount_gwei": "14255385"
+        "amount_gwei": "14255385",
+        "withdrawal_position": 15
       }
     },
     {
@@ -287,7 +325,8 @@
         "tx_index": 88,
         "access_index": 0,
         "address": "0x136f28d64b658460abdd418da5c156be74d05213",
-        "storage_keys": []
+        "storage_keys": [],
+        "tx_position": 88
       }
     },
     {
@@ -303,7 +342,8 @@
           "0x000000000000000000000000000000000000000000000000000000000000000b",
           "0x4b69a7040fee30f3cffce82e09759f316abcf982440d9f2eede3e06e83fb1f73",
           "0xfb44bcdd0398172ec04229ecdf2731caab3b9195751a90735b5969e03b3bac03"
-        ]
+        ],
+        "tx_position": 96
       }
     },
     {
@@ -324,7 +364,9 @@
         "status_reverted": false,
         "status_failed": false,
         "begin_ordinal": 11,
-        "end_ordinal": 15
+        "end_ordinal": 15,
+        "tx_position": 0,
+        "call_position": 0
       }
     },
     {
@@ -345,7 +387,9 @@
         "status_reverted": true,
         "status_failed": true,
         "begin_ordinal": 1640,
-        "end_ordinal": 1705
+        "end_ordinal": 1705,
+        "tx_position": 56,
+        "call_position": 0
       }
     },
     {
@@ -366,7 +410,9 @@
         "status_reverted": false,
         "status_failed": false,
         "begin_ordinal": 6958,
-        "end_ordinal": 6963
+        "end_ordinal": 6963,
+        "tx_position": 181,
+        "call_position": 0
       }
     },
     {
@@ -382,7 +428,10 @@
         "persisted": true,
         "old_value": "477876415700000",
         "new_value": "237010210510000",
-        "reason": "GAS_BUY"
+        "reason": "GAS_BUY",
+        "tx_position": 0,
+        "call_position": 0,
+        "change_position": 0
       }
     },
     {
@@ -398,7 +447,10 @@
         "persisted": true,
         "key": "0xcf937ae5563cb1477ae9facbc6051117d30b88ed962dbe896b9ce4d7e3c3c4f8",
         "old_value": "0x0000000000000000000000000000000000000000000000000000000017d2f020",
-        "new_value": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        "new_value": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "tx_position": 0,
+        "call_position": 0,
+        "change_position": 0
       }
     },
     {
@@ -413,7 +465,10 @@
         "state_reverted": false,
         "persisted": true,
         "old_value": 0,
-        "new_value": 1
+        "new_value": 1,
+        "tx_position": 0,
+        "call_position": 0,
+        "change_position": 0
       }
     },
     {
@@ -429,7 +484,10 @@
         "new_value": "1965746644711319824",
         "reason": "GAS_BUY",
         "state_reverted": true,
-        "persisted": true
+        "persisted": true,
+        "tx_position": 56,
+        "call_position": 0,
+        "change_position": 0
       }
     },
     {
@@ -443,7 +501,8 @@
         "caller": "0xfffffffffffffffffffffffffffffffffffffffe",
         "address": "0x0000f90827f1c53a10cb7a02335b175320002935",
         "begin_ordinal": 1,
-        "end_ordinal": 3
+        "end_ordinal": 3,
+        "system_call_index": 0
       }
     },
     {
@@ -457,7 +516,8 @@
         "caller": "0xfffffffffffffffffffffffffffffffffffffffe",
         "address": "0x000f3df6d732807ef1319fb7b8bb8522d0beac02",
         "begin_ordinal": 4,
-        "end_ordinal": 7
+        "end_ordinal": 7,
+        "system_call_index": 1
       }
     },
     {
@@ -471,7 +531,8 @@
         "caller": "0xfffffffffffffffffffffffffffffffffffffffe",
         "address": "0x00000961ef480eb55e80d19ad83579a64c007002",
         "begin_ordinal": 6965,
-        "end_ordinal": 6966
+        "end_ordinal": 6966,
+        "system_call_index": 2
       }
     },
     {
@@ -485,7 +546,8 @@
         "caller": "0xfffffffffffffffffffffffffffffffffffffffe",
         "address": "0x0000bbddc7ce488642fb579f8b00f3a590007251",
         "begin_ordinal": 6967,
-        "end_ordinal": 6970
+        "end_ordinal": 6970,
+        "system_call_index": 3
       }
     },
     {
@@ -498,7 +560,11 @@
         "old_value": "9858310117566063506270",
         "new_value": "9858324384581063506270",
         "reason": "WITHDRAWAL",
-        "ordinal": 6971
+        "ordinal": 6971,
+        "change_position": 0,
+        "scope": "BLOCK",
+        "system_call_index": null,
+        "persisted": true
       }
     },
     {
@@ -511,7 +577,47 @@
         "ordinal": 2,
         "key": "0x0000000000000000000000000000000000000000000000000000000000000892",
         "old_value": "0x64255f5f38fe7f6fbfe5e86f89acba21521df57a0d3b34b863702d646acfbafb",
-        "new_value": "0x7c0ed36b9917d618ec237bc7d412bb7eca11b2f3b17c6dab9c0927b944037c66"
+        "new_value": "0x7c0ed36b9917d618ec237bc7d412bb7eca11b2f3b17c6dab9c0927b944037c66",
+        "system_call_index": 0,
+        "change_position": 0,
+        "scope": "SYSTEM_CALL",
+        "persisted": true
+      }
+    },
+    {
+      "table": "storage_changes",
+      "row": 260,
+      "source": "Block.transaction_traces[56].calls[1].storage_changes[0]",
+      "values": {
+        "tx_position": 56,
+        "call_position": 1,
+        "change_position": 0,
+        "state_reverted": true,
+        "persisted": false,
+        "ordinal": 1643
+      }
+    },
+    {
+      "table": "call_logs",
+      "row": 117,
+      "source": "Block.transaction_traces[56].calls[0].logs[0]",
+      "values": {
+        "tx_position": 56,
+        "call_position": 0,
+        "call_log_position": 0,
+        "state_reverted": true,
+        "ordinal": 1641
+      }
+    },
+    {
+      "table": "keccak_preimages",
+      "row": 417,
+      "source": "Block.transaction_traces[56].calls[0].keccak_preimages[\"0ec678060a30f027a5488cd3e15cb2760265e3809303e41d9fec423e72efeaa1\"]",
+      "values": {
+        "tx_position": 56,
+        "call_position": 0,
+        "hash": "0x0ec678060a30f027a5488cd3e15cb2760265e3809303e41d9fec423e72efeaa1",
+        "preimage": "0x9abf4e3b95b7ac156828ede620c41507edafb99a4f16aabe9a606c721365b63bd12491d6aa00b8a4453f91b151d0083f74beced1846375de5cc98e58179f8d2fa7e2b84a149a55d93aa4414dfdb09223773797ff2d41a5681ff460022c336c76"
       }
     }
   ]

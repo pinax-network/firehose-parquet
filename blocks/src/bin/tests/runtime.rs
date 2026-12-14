@@ -93,7 +93,7 @@ fn test_stream_exit_only_materializes_buffers_after_completed_stream() {
 
 #[test]
 fn mapper_memory_metrics_reset_after_flush() {
-    let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, true);
+    let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
     let (_, metrics) = metrics::init();
     assert_eq!(
         update_mapper_buffer_metrics(&metrics, &mut mapper),

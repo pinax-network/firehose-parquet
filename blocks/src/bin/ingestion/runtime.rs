@@ -6,6 +6,7 @@ use setup::IngestionSetup;
 /// the same schemas that later receive blocks. No owner is stored here.
 pub(super) struct MapperState {
     mapper: Option<Box<dyn BlockMapper>>,
+    mapper_kind: Option<ChainKind>,
     current_file_metadata: ParquetFileMetadata,
     sizing: FlushSizing,
     extended: bool,
@@ -53,8 +54,6 @@ impl MapperState {
             log_file_metadata(&metadata);
             current_file_metadata = metadata;
             Some(kind.create_mapper(MapperOptions {
-                extended: setup.extended,
-                opt_in_tables: opt_in_tables(args),
                 with_votes: setup.with_votes,
                 include_fork_step: !config.final_blocks_only,
                 encode_bytes,
@@ -66,6 +65,7 @@ impl MapperState {
         };
         Ok(Self {
             mapper,
+            mapper_kind: block_type,
             current_file_metadata,
             sizing,
             extended: setup.extended,
@@ -353,7 +353,15 @@ impl<'run, 'owner> IngestionRuntime<'run, 'owner> {
         // and chain decoding share slices of this allocation.
         let block_bytes = prost::bytes::Bytes::from(block_bytes);
 
+        // Other protobuf messages can decode as an empty block whose
+        // default detail level happens to be Extended. Check every mapped
+        // envelope, even with a fixed mapper or in a dry run.
         self.ensure_mapper(&type_url)?;
+        if self.state.mapper_kind == Some(ChainKind::Evm)
+            && type_url.rsplit('/').next() != Some("sf.ethereum.type.v2.Block")
+        {
+            bail!("raw EVM v2 requires sf.ethereum.type.v2.Block, received {type_url}");
+        }
 
         let block_number = identity.block_num;
         let ts = identity.timestamp;
@@ -463,6 +471,8 @@ impl<'run, 'owner> IngestionRuntime<'run, 'owner> {
     fn ensure_mapper(&mut self, type_url: &str) -> Result<()> {
         if self.state.mapper.is_none() {
             let detected = detect_block_type(&type_url)?;
+            validate_evm_build(self.args, Some(detected))?;
+            self.state.mapper_kind = Some(detected);
             info!(detected_type = %detected, type_url = %type_url, "auto-detected block type");
             for warning in unsupported_chain_feature_flag_warnings(
                 Some(detected),
@@ -483,13 +493,6 @@ impl<'run, 'owner> IngestionRuntime<'run, 'owner> {
                 self.args.without_extended,
                 &self.setup.endpoint_info,
             );
-            for warning in opt_in_tables_warnings(
-                Some(detected),
-                self.state.extended,
-                opt_in_tables(self.args),
-            ) {
-                warn!("{warning}");
-            }
             if self.setup.failed_transactions_block_type != Some(detected) {
                 let (resolved, warnings) = resolve_include_failed_transactions(
                     Some(detected),
@@ -497,7 +500,7 @@ impl<'run, 'owner> IngestionRuntime<'run, 'owner> {
                     self.args.exclude_failed_transactions,
                     self.setup.existing_cursor_state.as_ref(),
                     self.args.cursor_override,
-                );
+                )?;
                 for warning in warnings {
                     warn!("{}", warning);
                 }
@@ -547,8 +550,6 @@ impl<'run, 'owner> IngestionRuntime<'run, 'owner> {
                 detected,
             );
             self.state.mapper = Some(detected.create_mapper(MapperOptions {
-                extended: self.state.extended,
-                opt_in_tables: opt_in_tables(self.args),
                 with_votes: self.setup.with_votes,
                 include_fork_step: !self.setup.config.final_blocks_only,
                 encode_bytes,

@@ -21,6 +21,7 @@ impl ResolvedEndpoint {
         lanes: bool,
     ) -> Result<Option<Self>> {
         let mut block_type = parse_requested_block_type(&args.block_type)?;
+        validate_evm_build(args, block_type)?;
         // Refuse before any endpoint or storage access, so a new root behaves
         // like every later run instead of silently ignoring the flag once.
         if args.cursor_override && !args.common.dry_run {
@@ -99,9 +100,11 @@ impl ResolvedEndpoint {
 
         // Protected authority must bind the actual mapper before opening Blocks.
         // Unknown custom endpoint metadata therefore requires an explicit family.
+        let inferred = inferred_build_family(&endpoint_info);
+        validate_evm_endpoint(block_type, inferred)?;
+        validate_evm_build(args, block_type.or(inferred))?;
         if !config.dry_run && block_type.is_none() {
-            block_type = Some(inferred_block_type_from_endpoint_info(&endpoint_info)
-            .context("cannot resolve the mapper from EndpointInfo before protected recovery; provide --block-type explicitly")?);
+            block_type = Some(inferred.context("cannot resolve the mapper from EndpointInfo before protected recovery; provide --block-type explicitly")?);
         }
         // A build into a root whose parallel backfill is not sealed (#725) is
         // one of its lanes, or it is refused, before any ownership request.
@@ -294,9 +297,6 @@ impl IngestionSetup {
             &endpoint_info,
             config.dry_run,
         );
-        for warning in opt_in_tables_warnings(block_type, extended, opt_in_tables(args)) {
-            warn!("{warning}");
-        }
 
         // Failed-transaction handling depends on the chain, so resolve it from the
         // best block type known before streaming; auto-detection re-resolves it.
@@ -309,7 +309,7 @@ impl IngestionSetup {
                 args.exclude_failed_transactions,
                 existing_cursor_state.as_ref(),
                 args.cursor_override,
-            );
+            )?;
         for warning in failed_transactions_warnings {
             warn!("{}", warning);
         }
@@ -328,10 +328,6 @@ impl IngestionSetup {
         info!(
             block_type = block_type.map_or("auto", ChainKind::label),
             extended,
-            with_gas_changes = args.with_gas_changes,
-            with_account_creations = args.with_account_creations,
-            with_system_nonce_changes = args.with_system_nonce_changes,
-            with_keccak_preimages = args.with_keccak_preimages,
             with_votes,
             bytes_encoding = %initial_bytes_encoding_label,
             include_failed_transactions,

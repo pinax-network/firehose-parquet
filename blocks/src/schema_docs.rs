@@ -29,12 +29,11 @@ use anyhow::{anyhow, ensure, Context, Result};
 use arrow::datatypes::{DataType, Field, SchemaRef};
 use firehose_parquet::delta::types::{Conversion, DecimalColumn, PARTITION_COLUMN};
 use firehose_parquet::encode::EncodeBytes;
-use firehose_parquet::ingest::EvmOptInGroup;
 use firehose_parquet::traits::timestamp_millis_utc_type;
 use fireparq_derive::daily;
 use fireparq_derive::tables::{Family, TableSpec, Tier, PARTITION};
 
-use crate::chain::{ChainKind, MapperOptions, OptInTables};
+use crate::chain::{ChainKind, MapperOptions};
 
 /// The command that rewrites `docs/schemas/`.
 pub const REGENERATE_COMMAND: &str = "cargo run -p blocks --example dump_schemas";
@@ -71,13 +70,10 @@ pub fn docs_dir() -> PathBuf {
         .join("docs/schemas")
 }
 
-/// Render `README.md`, one file per chain family and one per tier of derived
+/// Render `README.md`, one file per family, and one per tier of derived
 /// tables.
 pub fn render_all() -> Result<Vec<SchemaDoc>> {
-    let references = ChainKind::ALL
-        .into_iter()
-        .map(chain_reference)
-        .collect::<Result<Vec<_>>>()?;
+    let references = all_references()?;
     check_descriptions(&references)?;
     let derived = derived_references()?;
     for reference in &derived {
@@ -89,7 +85,7 @@ pub fn render_all() -> Result<Vec<SchemaDoc>> {
         contents: render_index(&references, &derived),
     }];
     docs.extend(references.iter().map(|reference| SchemaDoc {
-        file_name: format!("{}.md", reference.kind.label()),
+        file_name: reference.file_name(),
         contents: render_chain(reference),
     }));
     docs.extend(derived.iter().map(|reference| SchemaDoc {
@@ -135,8 +131,9 @@ fn chain_title(kind: ChainKind) -> &'static str {
 fn chain_notes(kind: ChainKind) -> &'static [&'static str] {
     match kind {
         ChainKind::Evm => &[
-            "Extended tables are populated only from blocks at the EXTENDED detail level; \
-             the `system_*` tables hold block-level events without `tx_hash`.",
+            "All 25 raw EVM tables require EXTENDED blocks. Failed transactions and reverted frame observations are retained. Use a dedicated v2 dataset root.",
+            "Use block identity, `tx_position` and `call_position` to identify a transaction frame. Use block identity and `system_call_index` for system frames. Positions are zero-based. Include `stream_ordinal` on non-final streams.",
+            "Use `logs` for receipt events. Both frame log tables preserve original executions, including reverted entries. A failed transaction can still commit selected state changes.",
         ],
         ChainKind::Bitcoin => &[
             "`outputs.value_sats` is a checked `long`, not a `decimal(20,0)`: consensus caps \
@@ -191,13 +188,28 @@ fn chain_notes(kind: ChainKind) -> &'static [&'static str] {
 const TABLE_DESCRIPTIONS: &[(ChainKind, &str, &str)] = &[
     (
         ChainKind::Evm,
+        "uncles",
+        "One header per included uncle. The canonical columns identify the containing block. The uncle has its own number, hash and timestamp.",
+    ),
+    (
+        ChainKind::Evm,
+        "call_logs",
+        "Ordered log entries from each transaction frame, including reverted emissions. Read `logs` for canonical receipt events.",
+    ),
+    (
+        ChainKind::Evm,
+        "system_call_logs",
+        "Ordered emissions from system frames. Join to `system_calls` by block identity and `system_call_index`.",
+    ),
+    (
+        ChainKind::Evm,
         "keccak_preimages",
         "Keccak hash and input bytes recorded by the producer, ordered by transaction, call and hash.",
     ),
     (
         ChainKind::Evm,
         "system_keccak_preimages",
-        "Keccak pairs in system calls, ordered by position in the block's system calls and hash. Join with system_calls on block identity and begin_ordinal.",
+        "Keccak pairs recorded in system frames. Join to `system_calls` by block identity and `system_call_index`.",
     ),
     (
         ChainKind::Evm,
@@ -1709,11 +1721,51 @@ fn column_description(kind: ChainKind, table: &str, column: &str) -> Option<&'st
     };
     chain_canonical_description(kind, column)
         .or_else(|| canonical_description(column))
+        .or_else(|| match kind {
+            ChainKind::Evm => evm_column_description(table, column),
+            _ => None,
+        })
         .or_else(|| {
             column_descriptions()
                 .find(|(k, t, c, _)| *k == kind && *t == table && *c == column)
                 .map(|(_, _, _, description)| description)
         })
+}
+
+/// Position columns are specific to the v2 source arrays. Keep their
+/// semantics visible on every parent and child table.
+fn evm_column_description(table: &str, column: &str) -> Option<&'static str> {
+    Some(match (table, column) {
+        ("blocks", "ver") => "Firehose block version supplied by the producer.",
+        ("blocks", "payload_length") => "Length of the delivered protobuf block in bytes, distinct from the chain block size.",
+        ("blocks", "num_uncles") => "Number of supplied uncle headers.",
+        ("blocks", "header_timestamp_seconds" | "header_timestamp_nanos") => "Source header time component. The canonical timestamp uses Firehose delivery metadata.",
+        ("uncles", "uncle_position") => "Position in the containing block's uncle list.",
+        ("uncles", "number" | "hash" | "timestamp_seconds" | "timestamp_nanos") => "From the included uncle's own header.",
+        ("withdrawals", "withdrawal_position") => "Position in the supplied withdrawal array, independent of the protocol withdrawal index.",
+        ("transactions", "num_calls") => "All supplied transaction frames, including reverted calls.",
+        ("transactions", "num_logs") => "Receipt log count. Null when no receipt was supplied.",
+        ("transactions", "committed_phases") => "Number of committed account abstraction phases reported by the receipt.",
+        ("transactions", "payer") => "Resolved gas payer from the account abstraction input.",
+        ("transactions", "num_call_phases") => "Number of signed phases, including phases skipped during execution.",
+        ("transactions", "public_key") => "Source public key. Empty when omitted by the producer.",
+        ("transactions", "receipt_state_root") => "Pre-Byzantium state root. Empty for a receipt without a root and null if the receipt was absent.",
+        ("logs", "receipt_log_position") => "Position in the receipt log list. Independent of log_index and block_index.",
+        ("logs", "call_position" | "call_log_position") => "Link to the matching non-reverted frame log. Null when ownership cannot be proven.",
+        (_, "tx_position") => "Position in the block's transaction trace list.",
+        (_, "call_position") => "Position in the transaction's call list. Retain the producer's call_index separately.",
+        (_, "system_call_index") => "Position in the block's system call list. Null for changes made at block scope.",
+        (_, "change_position") => "Position within the owning change list, including repeated and reverted observations.",
+        (_, "call_log_position") => "Position in the owning frame's log list.",
+        (_, "scope") => "BLOCK for block-level changes or SYSTEM_CALL for frame-local changes.",
+        (_, "state_reverted") => "Producer's frame-level rollback flag, independent of the effect of an individual change.",
+        (_, "persisted") => "Persistence verdict for this change. Null when unknown or inapplicable, including gas observations.",
+        (_, "input_truncated" | "return_data_truncated") => "Producer truncation flag. False can also reflect a legacy producer without this flag.",
+        (_, "call_type_code" | "type_code" | "reason_code" | "detail_level_code" | "status_code") => "Numeric enum value from the source, including unrecognized values.",
+        (_, "block_access_list_rlp") => "Experimental RLP bytes supplied by the producer.",
+        (_, "tx_dependency" | "account_abstraction_trx_input" | "account_abstraction_trx_output" | "morph_trx_input" | "morph_l1_message_trx_input" | "morph_trx_output") => "Re-encoded nested protobuf message, using the schema in `proto/ethereum.proto`.",
+        _ => return None,
+    })
 }
 
 fn table_description(kind: ChainKind, table: &str) -> Option<&'static str> {
@@ -1744,22 +1796,25 @@ fn column_descriptions(
 /// Every description must name a column (or table) that exists, so a renamed or
 /// removed field fails generation instead of leaving a dead entry.
 fn check_descriptions(references: &[ChainReference]) -> Result<()> {
-    let has_table = |kind: ChainKind, table: &str| {
+    let present = |kind: ChainKind, table: &str, column: Option<&str>| {
         references
             .iter()
             .filter(|reference| reference.kind == kind)
             .flat_map(|reference| &reference.tables)
-            .find(|t| t.name == table)
+            .any(|t| {
+                t.name == table
+                    && column.is_none_or(|name| t.columns.iter().any(|c| c.name == name))
+            })
     };
     for (kind, table, _) in table_descriptions() {
         ensure!(
-            has_table(kind, table).is_some(),
+            present(kind, table, None),
             "schema_docs: table description for {kind}.{table} names no table"
         );
     }
     for (kind, table, column, _) in column_descriptions() {
         ensure!(
-            has_table(kind, table).is_some_and(|t| t.columns.iter().any(|c| c.name == column)),
+            present(kind, table, Some(column)),
             "schema_docs: column description for {kind}.{table}.{column} names no column"
         );
     }
@@ -1774,18 +1829,30 @@ struct ChainReference {
     kind: ChainKind,
     encoding: EncodeBytes,
     tables: Vec<TableReference>,
-    /// `ChainProfile::decimal_columns`.
-    decimal_columns: &'static [DecimalColumn],
+}
+
+impl ChainReference {
+    fn file_name(&self) -> String {
+        format!("{}.md", self.kind.label())
+    }
+
+    fn title(&self) -> &'static str {
+        chain_title(self.kind)
+    }
+
+    fn decimal_columns(&self) -> impl Iterator<Item = &'static DecimalColumn> + '_ {
+        self.kind
+            .profile()
+            .decimal_columns
+            .iter()
+            .filter(|d| self.tables.iter().any(|t| t.name == d.table))
+    }
 }
 
 struct TableReference {
     name: String,
-    /// Omitted with `--without-extended`.
-    extended_only: bool,
     /// Omitted with `--without-votes`.
     votes_only: bool,
-    /// The opt-in group whose flag writes it, such as `--with-gas-changes`.
-    opt_in: Option<EvmOptInGroup>,
     /// An earlier table with the same schema.
     same_as: Option<String>,
     /// Every column in file order, `fork_step` and `stream_ordinal` included.
@@ -1817,21 +1884,15 @@ impl TableReference {
 /// The mapper options that could change a chain's tables or schemas.
 #[derive(Clone, Copy, Debug)]
 struct Toggles {
-    extended: bool,
-    opt_in_tables: OptInTables,
     with_votes: bool,
     include_failed_transactions: bool,
     synthetic_partition_routing: bool,
 }
 
 impl Toggles {
-    /// Every table: `--without-extended` and `--without-votes` unset, and
-    /// `--with-gas-changes`, `--with-account-creations` and
-    /// `--with-system-nonce-changes` and `--with-keccak-preimages` set.
+    /// Include every table, including Solana vote transactions.
     fn defaults(kind: ChainKind) -> Self {
         Self {
-            extended: true,
-            opt_in_tables: OptInTables::ALL,
             with_votes: true,
             include_failed_transactions: kind.profile().failed_transactions_by_default,
             synthetic_partition_routing: false,
@@ -1840,8 +1901,6 @@ impl Toggles {
 
     fn options(self, include_fork_step: bool, encoding: &EncodeBytes) -> MapperOptions {
         MapperOptions {
-            extended: self.extended,
-            opt_in_tables: self.opt_in_tables,
             with_votes: self.with_votes,
             include_fork_step,
             encode_bytes: encoding.clone(),
@@ -1849,16 +1908,6 @@ impl Toggles {
             include_failed_transactions: self.include_failed_transactions,
         }
     }
-}
-
-/// Every selection of the opt-in EVM table groups.
-fn opt_in_selections() -> impl Iterator<Item = OptInTables> {
-    (0..16_u8).map(|bits| OptInTables {
-        gas_changes: bits & 1 != 0,
-        account_creations: bits & 2 != 0,
-        system_nonce_changes: bits & 4 != 0,
-        keccak_preimages: bits & 8 != 0,
-    })
 }
 
 type Tables = Vec<(String, SchemaRef)>;
@@ -1893,21 +1942,21 @@ fn table_names(tables: &Tables) -> Vec<&str> {
     tables.iter().map(|(name, _)| name.as_str()).collect()
 }
 
+fn all_references() -> Result<Vec<ChainReference>> {
+    ChainKind::ALL.into_iter().map(chain_reference).collect()
+}
+
 fn chain_reference(kind: ChainKind) -> Result<ChainReference> {
-    let profile = kind.profile();
-    let types = profile.delta_types();
     let encoding = kind.default_bytes_encoding();
     let defaults = Toggles::defaults(kind);
 
     let full = mapper_tables(kind, defaults.options(true, &encoding))?;
-    let without_extended = mapper_tables(
-        kind,
-        Toggles {
-            extended: false,
-            ..defaults
-        }
-        .options(true, &encoding),
-    )?;
+    if kind == ChainKind::Evm {
+        ensure!(
+            table_names(&full) == crate::evm::schema::V2_TABLE_NAMES,
+            "raw EVM inventory differs from V2_TABLE_NAMES"
+        );
+    }
     let without_votes = mapper_tables(
         kind,
         Toggles {
@@ -1916,58 +1965,34 @@ fn chain_reference(kind: ChainKind) -> Result<ChainReference> {
         }
         .options(true, &encoding),
     )?;
-    let extended_only = |name: &str| !table_names(&without_extended).contains(&name);
     let votes_only = |name: &str| !table_names(&without_votes).contains(&name);
-    // The loop below checks that each group's flag selects exactly its
-    // tables.
-    let opt_in = |name: &str| {
-        (kind == ChainKind::Evm)
-            .then(|| {
-                OptInTables::ALL
-                    .groups()
-                    .into_iter()
-                    .map(|(group, _)| group)
-                    .find(|group| group.tables.contains(&name))
-            })
-            .flatten()
-    };
-
-    // Only `extended`, `opt_in_tables` and `with_votes` may change the set of
-    // tables, and no option may change a table's schema; otherwise this
-    // reference would misdescribe some configuration.
-    for extended in [false, true] {
-        for opt_in_tables in opt_in_selections() {
-            for with_votes in [false, true] {
-                for include_failed_transactions in [false, true] {
-                    for synthetic_partition_routing in [false, true] {
-                        let toggles = Toggles {
-                            extended,
-                            opt_in_tables,
-                            with_votes,
-                            include_failed_transactions,
-                            synthetic_partition_routing,
-                        };
-                        let tables = mapper_tables(kind, toggles.options(true, &encoding))?;
-                        let expected: Tables = full
-                            .iter()
-                            .filter(|(name, _)| {
-                                (extended || !extended_only(name))
-                                    && (opt_in(name).is_none() || opt_in_tables.declares(name))
-                                    && (with_votes || !votes_only(name))
-                            })
-                            .cloned()
-                            .collect();
-                        ensure!(
-                            tables == expected,
-                            "{kind} {toggles:?}: tables or schemas differ from the documented \
-                             defaults; teach schema_docs to describe this option"
-                        );
-                    }
-                }
+    // Only Solana votes can change the table inventory. No option changes
+    // a table's schema, or this reference would misdescribe a configuration.
+    for with_votes in [false, true] {
+        for include_failed_transactions in [false, true] {
+            for synthetic_partition_routing in [false, true] {
+                let toggles = Toggles {
+                    with_votes,
+                    include_failed_transactions,
+                    synthetic_partition_routing,
+                };
+                let tables = mapper_tables(kind, toggles.options(true, &encoding))?;
+                let expected: Tables = full
+                    .iter()
+                    .filter(|(name, _)| with_votes || !votes_only(name))
+                    .cloned()
+                    .collect();
+                ensure!(
+                    tables == expected,
+                    "{kind} {toggles:?}: tables or schemas differ from the documented \
+                     defaults; teach schema_docs to describe this option"
+                );
             }
         }
     }
 
+    let profile = kind.profile();
+    let types = profile.delta_types();
     let final_only = mapper_tables(kind, defaults.options(false, &encoding))?;
     let binary = mapper_tables(kind, defaults.options(true, &EncodeBytes::Binary))?;
     ensure!(
@@ -2077,9 +2102,7 @@ fn chain_reference(kind: ChainKind) -> Result<ChainReference> {
 
         tables.push(TableReference {
             name: name.clone(),
-            extended_only: extended_only(name),
             votes_only: votes_only(name),
-            opt_in: opt_in(name),
             same_as: full[..index]
                 .iter()
                 .find(|(earlier_name, earlier)| {
@@ -2095,7 +2118,6 @@ fn chain_reference(kind: ChainKind) -> Result<ChainReference> {
         kind,
         encoding,
         tables,
-        decimal_columns: profile.decimal_columns,
     })
 }
 
@@ -2165,7 +2187,8 @@ fn derived_references() -> Result<Vec<DerivedReference>> {
 fn source_schemas(kind: ChainKind) -> Result<Vec<(String, arrow::datatypes::Schema)>> {
     let encoding = kind.default_bytes_encoding();
     let types = kind.profile().delta_types();
-    mapper_tables(kind, Toggles::defaults(kind).options(false, &encoding))?
+    let toggles = Toggles::defaults(kind);
+    mapper_tables(kind, toggles.options(false, &encoding))?
         .into_iter()
         .map(|(name, schema)| {
             let data = types.data_schema(&name, &schema)?;
@@ -2352,54 +2375,18 @@ fn escape_cell(text: &str) -> String {
 }
 
 fn table_condition(table: &TableReference) -> Option<String> {
-    let text = match (table.extended_only, table.votes_only, table.opt_in) {
-        (false, false, None) => return None,
-        (true, false, None) => "Extended output only: omitted with `--without-extended`.",
-        (false, true, None) => "Votes only: omitted with `--without-votes`.",
-        (true, true, None) => {
-            "Extended output with votes only: omitted with `--without-extended` or \
-             `--without-votes`."
-        }
-        (true, false, Some(group)) => {
-            // `--with-gas-changes` → `Gas changes`.
-            let words = group.flag.trim_start_matches("--with-").replace('-', " ");
-            let mut label = words[..1].to_uppercase();
-            label.push_str(&words[1..]);
-            return Some(format!(
-                "{label} only: written only with `{}` (off by default), and omitted with \
-                 `--without-extended`.",
-                group.flag
-            ));
-        }
-        (_, _, Some(_)) => unreachable!("opt-in tables are EVM extended tables"),
-    };
-    Some(text.to_string())
+    table
+        .votes_only
+        .then(|| "Votes only: omitted with `--without-votes`.".to_owned())
 }
 
-/// `20 (14 extended only, 5 off by default)`.
 fn table_count_summary(reference: &ChainReference) -> String {
     let total = reference.tables.len();
-    let extended = reference.tables.iter().filter(|t| t.extended_only).count();
     let votes = reference.tables.iter().filter(|t| t.votes_only).count();
-    let opt_in = reference
-        .tables
-        .iter()
-        .filter(|t| t.opt_in.is_some())
-        .count();
-    let mut conditional = Vec::new();
-    if extended > 0 {
-        conditional.push(format!("{extended} extended only"));
-    }
-    if opt_in > 0 {
-        conditional.push(format!("{opt_in} off by default"));
-    }
     if votes > 0 {
-        conditional.push(format!("{votes} votes only"));
-    }
-    if conditional.is_empty() {
-        total.to_string()
+        format!("{total} ({votes} votes only)")
     } else {
-        format!("{total} ({})", conditional.join(", "))
+        total.to_string()
     }
 }
 
@@ -2414,7 +2401,7 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
     let mut out = generated_notice();
     out.push_str(
         "\n# Output schema reference\n\n\
-         One file per chain family lists every table `fireparq build` writes and every column \
+         The reference for each chain family lists every table `fireparq build` writes and every column \
          with its Delta type, nullability and, where the code documents it, a description, \
          then the chain's type mapping. The files are rendered from the production mappers \
          (`ChainKind::create_mapper` in `blocks/src/chain.rs`) with every table enabled \
@@ -2427,10 +2414,11 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
     );
     for reference in references {
         let label = reference.kind.label();
+        let file = reference.file_name();
         let _ = writeln!(
             out,
-            "| {} | `{label}` | {} | `{}` | [{label}.md]({label}.md) |",
-            chain_title(reference.kind),
+            "| {} | `{label}` | {} | `{}` | [{file}]({file}) |",
+            reference.title(),
             table_count_summary(reference),
             encoding_label(&reference.encoding),
         );
@@ -2504,12 +2492,8 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
          - Type notation: `array<T>` is a list whose items may be null, \
          `array<non-null T>` one whose items may not; `struct<name: T, ...>` spells out the \
          struct fields the same way. Nullable refers to the column itself.\n\
-         - Conditional tables are marked: EVM extended tables are omitted with \
-         `--without-extended`, and the EVM extended tables marked off by default are \
-         written only with their flag (`--with-gas-changes`, `--with-account-creations`, \
-         `--with-system-nonce-changes` or `--with-keccak-preimages`); Solana `vote_transactions` is omitted with \
-         `--without-votes`. Every \
-         other table is always part of the mapper's output; a table only gets files for \
+         - EVM requires EXTENDED blocks and always includes all 25 raw tables and failed transactions.\n\
+         - Solana `vote_transactions` is omitted with `--without-votes`. A table only gets files for \
          flushes in which it has rows.\n\n\
          ## Regenerating\n\n",
     );
@@ -2581,7 +2565,7 @@ fn render_chain(reference: &ChainReference) -> String {
     let encoding = encoding_label(&reference.encoding);
     let mut out = generated_notice();
 
-    let _ = writeln!(out, "\n# {} schema\n", chain_title(kind));
+    let _ = writeln!(out, "\n# {} schema\n", reference.title());
     let _ = writeln!(
         out,
         "Generated from the `{}` mapper; do not edit by hand. Regenerate with \
@@ -2811,12 +2795,13 @@ fn render_mapping(reference: &ChainReference, out: &mut String) {
          (`ChainProfile::decimal_columns` in `blocks/src/chain.rs`). Every other `UInt64` \
          column is bounded by its protocol.\n\n",
     );
-    if reference.decimal_columns.is_empty() {
+    let mut decimals = reference.decimal_columns().peekable();
+    if decimals.peek().is_none() {
         out.push_str("None: every `UInt64` column of this chain is a checked `long`.\n");
         return;
     }
     out.push_str("| Column | Why not a checked `long` |\n|---|---|\n");
-    for decimal in reference.decimal_columns {
+    for decimal in decimals {
         let _ = writeln!(
             out,
             "| `{}.{}` | {} |",
@@ -3203,10 +3188,7 @@ mod tests {
                 }
             }
         }
-        let references: Vec<_> = ChainKind::ALL
-            .into_iter()
-            .map(|kind| chain_reference(kind).unwrap())
-            .collect();
+        let references = all_references().unwrap();
         let derived = derived_references().unwrap();
         let index = render_index(&references, &derived);
         let list = index
@@ -3250,29 +3232,19 @@ mod tests {
         for kind in ChainKind::ALL {
             let reference = chain_reference(kind).unwrap();
             let encoding = kind.default_bytes_encoding();
-            for extended in [false, true] {
-                for opt_in_tables in opt_in_selections() {
-                    for with_votes in [false, true] {
-                        let toggles = Toggles {
-                            extended,
-                            opt_in_tables,
-                            with_votes,
-                            ..Toggles::defaults(kind)
-                        };
-                        let mapper = kind.create_mapper(toggles.options(false, &encoding));
-                        let rendered: Vec<&str> = reference
-                            .tables
-                            .iter()
-                            .filter(|t| {
-                                (extended || !t.extended_only)
-                                    && (t.opt_in.is_none() || opt_in_tables.declares(&t.name))
-                                    && (with_votes || !t.votes_only)
-                            })
-                            .map(|t| t.name.as_str())
-                            .collect();
-                        assert_eq!(rendered, mapper.table_names(), "{kind} {toggles:?}");
-                    }
-                }
+            for with_votes in [false, true] {
+                let toggles = Toggles {
+                    with_votes,
+                    ..Toggles::defaults(kind)
+                };
+                let mapper = kind.create_mapper(toggles.options(false, &encoding));
+                let rendered: Vec<&str> = reference
+                    .tables
+                    .iter()
+                    .filter(|t| with_votes || !t.votes_only)
+                    .map(|t| t.name.as_str())
+                    .collect();
+                assert_eq!(rendered, mapper.table_names(), "{kind} {toggles:?}");
             }
 
             let markdown = &docs
@@ -3304,29 +3276,11 @@ mod tests {
                 .collect()
         };
         let all = |_: &TableReference| true;
-        let base = |t: &TableReference| !t.extended_only && !t.votes_only;
+        let base = |t: &TableReference| !t.votes_only;
         let expect = |constants: &[&str]| -> Vec<String> {
             constants.iter().map(|name| name.to_string()).collect()
         };
 
-        assert_eq!(
-            names(ChainKind::Evm, all),
-            expect(&evm::schema::EXTENDED_TABLE_NAMES)
-        );
-        assert_eq!(
-            names(ChainKind::Evm, base),
-            expect(&evm::schema::BASE_TABLE_NAMES)
-        );
-        let evm = chain_reference(ChainKind::Evm).unwrap();
-        for (group, _) in OptInTables::ALL.groups() {
-            let opt_in: Vec<String> = evm
-                .tables
-                .iter()
-                .filter(|t| t.opt_in == Some(group))
-                .map(|t| t.name.clone())
-                .collect();
-            assert_eq!(opt_in, expect(group.tables), "{}", group.flag);
-        }
         assert_eq!(
             names(ChainKind::Solana, all),
             expect(&solana::schema::WITH_VOTES_TABLE_NAMES)
@@ -3336,6 +3290,7 @@ mod tests {
             expect(&solana::schema::BASE_TABLE_NAMES)
         );
         for (kind, constants) in [
+            (ChainKind::Evm, &evm::schema::V2_TABLE_NAMES[..]),
             (ChainKind::Antelope, &antelope::schema::TABLE_NAMES[..]),
             (ChainKind::Beacon, &beacon::schema::TABLE_NAMES[..]),
             (ChainKind::Bitcoin, &bitcoin::schema::TABLE_NAMES[..]),
@@ -3485,11 +3440,11 @@ mod tests {
     /// every conversion its tables go through.
     #[test]
     fn every_chain_documents_its_delta_type_mapping() {
-        for kind in ChainKind::ALL {
-            let reference = chain_reference(kind).unwrap();
+        for reference in all_references().unwrap() {
+            let kind = reference.kind;
             let markdown = render_chain(&reference);
             assert!(markdown.contains("\n## Delta type mapping\n"), "{kind}");
-            for decimal in kind.profile().decimal_columns {
+            for decimal in reference.decimal_columns() {
                 assert!(
                     markdown.contains(&format!(
                         "| `{}.{}` | {} |",
@@ -3510,7 +3465,7 @@ mod tests {
             }
             assert_eq!(
                 conversions.contains(&Conversion::Decimal),
-                !kind.profile().decimal_columns.is_empty(),
+                reference.decimal_columns().next().is_some(),
                 "{kind}"
             );
             // Every converted column is in exactly the rows of its conversions.
@@ -3566,9 +3521,8 @@ mod tests {
     fn derived_source_columns_are_evm_mapper_columns_of_the_expected_type() {
         use firehose_parquet::traits::BlockMapper as _;
 
-        // The raw lake a derivation reads: final blocks only, every extended
-        // table, hex.
-        let mut mapper = evm::mapper::EvmBlockMapper::new(true, false, EncodeBytes::Hex, true);
+        // The raw lake a derivation reads uses final blocks only and hex.
+        let mut mapper = evm::mapper::EvmBlockMapper::new(false, EncodeBytes::Hex);
         let types = ChainKind::Evm.profile().delta_types();
         let schemas: std::collections::HashMap<String, arrow::datatypes::Schema> = mapper
             .flush()
@@ -3603,19 +3557,33 @@ mod tests {
                     assert_eq!(field.is_nullable(), column.nullable, "{context}");
                     read.push(format!("{}.{}", source.name, column.name));
                 }
-                // The in-block key is the maintenance job's row-order key.
+                // Derivations require strictly increasing producer indices.
+                // Raw repair uses the independent positions of the supplied arrays.
+                let logical_key: &[&str] = match source.name {
+                    "blocks" => &[],
+                    "transactions" => &["index"],
+                    "logs" => &["block_index"],
+                    "calls" => &["tx_index", "call_index"],
+                    other => panic!("missing expected logical key for {other}"),
+                };
                 assert_eq!(
-                    fireparq_maintenance::row_order::row_order_key(source.name),
-                    Some(
-                        source
-                            .key
-                            .iter()
-                            .copied()
-                            .map(fireparq_maintenance::row_order::KeyPart::Column)
-                            .collect::<Vec<_>>()
-                            .as_slice()
-                    ),
-                    "{}: the key of {}",
+                    source.key, logical_key,
+                    "{}: key of {}",
+                    spec.name, source.name
+                );
+                for name in logical_key {
+                    let field = schema.field_with_name(name).unwrap();
+                    assert_eq!(field.data_type(), &DataType::Int64);
+                    assert!(!field.is_nullable(), "{}.{}", source.name, name);
+                }
+                let key = fireparq_maintenance::row_order::row_order_for_schema(
+                    source.name,
+                    Some("evm"),
+                    |name| schema.field_with_name(name).is_ok(),
+                );
+                assert!(
+                    key.is_some(),
+                    "{}: no repair key for {}",
                     spec.name,
                     source.name
                 );
@@ -4046,6 +4014,8 @@ mod tests {
         let derived = at("\n## Derived tables\n");
         let conventions = at("\n## Conventions\n");
         assert!(chains < derived && derived < conventions);
+        assert!(index[chains..derived].contains("| EVM | `evm` | 25 | `hex` | [evm.md](evm.md) |"));
+        assert_eq!(index[chains..derived].matches("| `evm` |").count(), 1);
         let row = at(
             "| EVM core | `fireparq derive core` | a lake of `--block-type evm` \
              ([evm.md](evm.md)) plus Extended Firehose blocks for balances | 4 | [evm-core.md](evm-core.md) |\n",
@@ -4066,7 +4036,7 @@ mod tests {
 
         // What is true of `build` output only is said of it only.
         assert!(index.starts_with(&format!(
-            "{}\n# Output schema reference\n\nOne file per chain family lists every table \
+            "{}\n# Output schema reference\n\nThe reference for each chain family lists every table \
              `fireparq build` writes",
             generated_notice()
         )));

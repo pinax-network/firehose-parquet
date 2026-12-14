@@ -12,6 +12,7 @@ use firehose_parquet::traits::{
     CanonicalBuilder, ForkStepBuilder, PreparedIdentity, StreamEvent,
 };
 use std::{collections::HashMap, sync::Arc};
+use tiny_keccak::{Hasher, Keccak};
 
 type Entry = ([u8; 32], Vec<u8>);
 
@@ -31,6 +32,14 @@ fn decode(call: &eth::Call) -> Result<Vec<Entry>> {
         hex::decode_to_slice(unprefixed(hash), &mut digest)
             .context("expected a 32-byte Keccak hash")?;
         let bytes = hex::decode(unprefixed(preimage)).context("invalid Keccak preimage hex")?;
+        let mut calculated = [0; 32];
+        let mut hasher = Keccak::v256();
+        hasher.update(&bytes);
+        hasher.finalize(&mut calculated);
+        ensure!(
+            calculated == digest,
+            "Keccak digest does not match preimage"
+        );
         entries.push((digest, bytes));
     }
     entries.sort_unstable_by_key(|e| e.0);
@@ -65,7 +74,6 @@ impl KeccakPreimages {
         block: &eth::Block,
         identity: &PreparedIdentity,
         event: StreamEvent<'_>,
-        include: impl Fn(&eth::TransactionTrace) -> bool,
     ) -> Result<()> {
         // Decode both scopes before mutating either builder. An invalid map
         // cannot leave a partial block in a later flush.
@@ -73,9 +81,6 @@ impl KeccakPreimages {
         let mut transactions = Vec::new();
         let mut system = Vec::new();
         for tx in &block.transaction_traces {
-            if !include(tx) {
-                continue;
-            }
             for call in &tx.calls {
                 if !call.keccak_preimages.is_empty() {
                     let entries = decode(call).with_context(|| {

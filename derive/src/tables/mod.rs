@@ -251,9 +251,8 @@ pub struct SourceTable {
     pub name: &'static str,
     /// The columns read, and so the read's projection.
     pub columns: &'static [SourceColumn],
-    /// The columns that, after `block_num`, strictly increase in the order
-    /// `fireparq build` wrote the table's rows: the in-block key a read
-    /// asserts (`fireparq_maintenance::row_order`).
+    /// The logical key a derivation requires to increase strictly within
+    /// each block. Raw maintenance separately preserves source array order.
     pub key: &'static [&'static str],
 }
 

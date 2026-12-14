@@ -1,16 +1,21 @@
 # Failed transaction filtering
 
-EVM includes failed/reverted transactions by default. Solana, Antelope, Cosmos and NEAR exclude them unless you pass `--include-failed-transactions`. Bitcoin, Beacon, SEC and HyperCore have no failed transactions. `--exclude-failed-transactions` drops them on every chain and takes precedence. The flags select whole transactions: every row that belongs to a dropped transaction is dropped with it. NEAR receipts are not transactions and are always written ([details](near.md#failed-receipts)).
+[Raw EVM v2](evm-v2.md) includes failed and reverted transactions and
+every observed change. Use `persisted IS TRUE` for durable state effects.
+An unknown verdict does not establish whether a change took effect.
 
 | Flag | EVM | Solana, Antelope, Cosmos, NEAR |
 |---|---|---|
-| *(none)* | included, with their persistent state changes | excluded |
-| `--exclude-failed-transactions` | excluded | excluded |
-| `--include-failed-transactions` | deprecated, no effect (warns) | included |
+| *(none)* | All execution | Failed transactions excluded |
+| `--exclude-failed-transactions` | Rejected | Failed transactions excluded |
+| `--include-failed-transactions` | Deprecated, no effect | Failed transactions included |
 
-An EVM output whose resume state records failed transactions as excluded keeps excluding them ([details](evm.md#persistent-state-changes-of-failed-transactions)).
+On chains with optional filtering, exclusion takes precedence and removes
+the transaction and all its child rows. NEAR receipts are always written
+([details](near.md#failed-receipts)). Bitcoin, Beacon, SEC and HyperCore have
+no failed transactions.
 
-Per-chain failure condition, and the columns that label the rows of an included failed transaction:
+## Failure conditions and outcome columns
 
 | Chain | Failed when | Outcome columns |
 |---|---|---|

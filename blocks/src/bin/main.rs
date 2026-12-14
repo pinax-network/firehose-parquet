@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
-use blocks::chain::{ChainKind, ChainProfile, ExtendedOutput, MapperOptions, OptInTables};
+use blocks::chain::{ChainKind, ChainProfile, ExtendedOutput, MapperOptions};
 
 #[cfg(test)]
 mod chain_profile_tests;
@@ -428,6 +428,32 @@ fn inferred_block_type_from_endpoint_info(
     ChainKind::infer_from_chain_names(endpoint_chain_names(endpoint_info))
 }
 
+/// Bare network names can lack a family alias. An explicit endpoint
+/// family match takes precedence over these additional EVM labels.
+fn inferred_build_family(info: &Option<EndpointInfo>) -> Option<ChainKind> {
+    inferred_block_type_from_endpoint_info(info).or_else(|| {
+        endpoint_chain_names(info)
+            .any(|name| {
+                ["eth", "base", "bsc", "unichain"]
+                    .iter()
+                    .any(|alias| name.eq_ignore_ascii_case(alias))
+            })
+            .then_some(ChainKind::Evm)
+    })
+}
+
+/// A custom endpoint can lack family metadata. A contradictory family
+/// must fail before creating the root, even when no payload will be read
+/// (for example, when opening a parallel backfill).
+fn validate_evm_endpoint(requested: Option<ChainKind>, inferred: Option<ChainKind>) -> Result<()> {
+    if let (Some(ChainKind::Evm), Some(actual)) = (requested, inferred) {
+        if actual != ChainKind::Evm {
+            bail!("raw EVM v2 requires an EVM endpoint, received {actual}");
+        }
+    }
+    Ok(())
+}
+
 /// The best family known before streaming (`--block-type`, else endpoint
 /// inference), and the family that decides failed-transaction defaults, which
 /// falls back to the cursor's `block_type` label. An unknown cursor label has
@@ -437,7 +463,7 @@ fn pre_stream_block_types(
     endpoint_info: &Option<EndpointInfo>,
     cursor_state: Option<&CursorState>,
 ) -> (Option<ChainKind>, Option<ChainKind>) {
-    let initial = block_type.or_else(|| inferred_block_type_from_endpoint_info(endpoint_info));
+    let initial = block_type.or_else(|| inferred_build_family(endpoint_info));
     let failed_transactions = initial
         .or_else(|| cursor_metadata_block_type(cursor_state).and_then(ChainKind::from_label));
     (initial, failed_transactions)
@@ -547,55 +573,37 @@ fn maybe_add_synthetic_timestamp_metadata(
     }
 }
 
-/// Logged when resumed EVM state keeps excluding failed transactions.
-const EVM_FAILED_TRANSACTIONS_EXCLUDED_WARNING: &str = "this output's resume state records failed transactions as excluded (--exclude-failed-transactions, or the EVM default before #494); still excluding them so this output stays consistent. Pass --exclude-failed-transactions to keep this and silence the warning. To switch to the new default, rebuild into a new empty output root with an absent cursor mirror; --cursor-override cannot change protected output";
-
-/// Resolve whether failed/reverted transactions are written (#494).
-///
-/// - `--exclude-failed-transactions` always drops them.
-/// - EVM (`ChainProfile::failed_transactions_by_default`) writes them by
-///   default, with only their persistent state changes.
-///   `--include-failed-transactions` is a deprecated no-op there. Resumed EVM
-///   state (protected authority, or a legacy cursor in a dry run) that records
-///   failed transactions as excluded keeps excluding them, so one output does
-///   not mix both modes. Only a read-only dry run's `--cursor-override` ignores
-///   that state; a protected build must use a new empty output root instead.
-/// - Other chains exclude them unless `--include-failed-transactions` is set.
-///
-/// Returns the effective value and the warnings to log.
+/// EVM always writes all executions. A filtered cursor can only be
+/// ignored for a read-only preview. Other families retain their filters.
 fn resolve_include_failed_transactions(
     block_type: Option<ChainKind>,
     include_flag: bool,
     exclude_flag: bool,
     cursor_state: Option<&CursorState>,
     cursor_override: bool,
-) -> (bool, Vec<String>) {
+) -> Result<(bool, Vec<String>)> {
     let mut warnings = Vec::new();
-    if exclude_flag {
-        if include_flag {
-            warnings.push(
-                "--include-failed-transactions is ignored because --exclude-failed-transactions is set"
-                    .to_string(),
-            );
+    if block_type.is_some_and(|kind| kind.profile().failed_transactions_by_default) {
+        if exclude_flag {
+            bail!("raw EVM v2 includes all execution and cannot use --exclude-failed-transactions");
         }
-        return (false, warnings);
+        if !cursor_override
+            && cursor_state.is_some_and(|cursor| !cursor.include_failed_transactions)
+        {
+            bail!("raw EVM v2 requires failed transactions. Use a new empty output root or keep this dataset on fireparq 1.x");
+        }
+        if include_flag {
+            warnings.push("--include-failed-transactions is deprecated for EVM. All transactions are always included".to_string());
+        }
+        return Ok((true, warnings));
     }
-    if !block_type.is_some_and(|kind| kind.profile().failed_transactions_by_default) {
-        return (include_flag, warnings);
-    }
-    if include_flag {
+    if exclude_flag && include_flag {
         warnings.push(
-            "--include-failed-transactions is deprecated and has no effect on EVM: failed transactions are included by default; use --exclude-failed-transactions to drop them"
+            "--include-failed-transactions is ignored because --exclude-failed-transactions is set"
                 .to_string(),
         );
     }
-    if let Some(cursor_state) = cursor_state.filter(|_| !cursor_override) {
-        if !cursor_state.include_failed_transactions {
-            warnings.push(EVM_FAILED_TRANSACTIONS_EXCLUDED_WARNING.to_string());
-            return (false, warnings);
-        }
-    }
-    (true, warnings)
+    Ok((include_flag && !exclude_flag, warnings))
 }
 
 fn add_cursor_compatibility_metadata(
@@ -1427,44 +1435,18 @@ fn resolve_detected_extended(
     }
 }
 
-/// The optional EVM extended tables selected by the build flags.
-fn opt_in_tables(args: &BuildArgs) -> OptInTables {
-    OptInTables {
-        gas_changes: args.with_gas_changes,
-        account_creations: args.with_account_creations,
-        system_nonce_changes: args.with_system_nonce_changes,
-        keccak_preimages: args.with_keccak_preimages,
+/// Refuse incompatible requests before taking ownership. An unresolved
+/// dry-run mapper repeats this check when its first payload identifies it.
+fn validate_evm_build(args: &BuildArgs, kind: Option<ChainKind>) -> Result<()> {
+    if kind == Some(ChainKind::Evm) {
+        if args.without_extended {
+            bail!("raw EVM v2 requires Extended blocks and cannot use --without-extended");
+        }
+        if args.exclude_failed_transactions {
+            bail!("raw EVM v2 includes all execution and cannot use --exclude-failed-transactions");
+        }
     }
-}
-
-/// The opt-in table flags only select tables of an EVM mapper with extended
-/// output. For a known family without them, each flag that is set gets a
-/// warning.
-fn opt_in_tables_warnings(
-    block_type: Option<ChainKind>,
-    extended: bool,
-    tables: OptInTables,
-) -> Vec<String> {
-    if !block_type.is_some_and(|kind| kind != ChainKind::Evm || !extended) {
-        return Vec::new();
-    }
-    tables
-        .groups()
-        .into_iter()
-        .filter(|(_, selected)| *selected)
-        .map(|(group, _)| {
-            let verb = if group.tables.len() == 1 {
-                "is an EVM extended table"
-            } else {
-                "are EVM extended tables"
-            };
-            format!(
-                "{} had no effect because {} {verb}",
-                group.flag,
-                group.tables.join(" and ")
-            )
-        })
-        .collect()
+    Ok(())
 }
 
 fn without_extended_warning_message() -> &'static str {

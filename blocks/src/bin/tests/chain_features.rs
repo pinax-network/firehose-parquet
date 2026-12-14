@@ -5,19 +5,21 @@ use super::*;
 #[test]
 fn test_resolve_include_failed_transactions_evm_defaults_to_include() {
     assert_eq!(
-        resolve_include_failed_transactions(Some(ChainKind::Evm), false, false, None, false),
+        resolve_include_failed_transactions(Some(ChainKind::Evm), false, false, None, false)
+            .unwrap(),
         (true, vec![])
     );
-    let (include, warnings) =
-        resolve_include_failed_transactions(Some(ChainKind::Evm), false, true, None, false);
-    assert!(!include);
-    assert!(warnings.is_empty());
+    assert!(
+        resolve_include_failed_transactions(Some(ChainKind::Evm), false, true, None, false)
+            .is_err()
+    );
 }
 
 #[test]
 fn test_resolve_include_failed_transactions_evm_include_flag_is_deprecated_no_op() {
     let (include, warnings) =
-        resolve_include_failed_transactions(Some(ChainKind::Evm), true, false, None, false);
+        resolve_include_failed_transactions(Some(ChainKind::Evm), true, false, None, false)
+            .unwrap();
     assert!(include);
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("deprecated"));
@@ -25,9 +27,9 @@ fn test_resolve_include_failed_transactions_evm_include_flag_is_deprecated_no_op
 
 #[test]
 fn test_resolve_include_failed_transactions_exclude_wins_over_include() {
-    for block_type in [Some(ChainKind::Evm), Some(ChainKind::Solana), None] {
+    for block_type in [Some(ChainKind::Solana), None] {
         let (include, warnings) =
-            resolve_include_failed_transactions(block_type, true, true, None, false);
+            resolve_include_failed_transactions(block_type, true, true, None, false).unwrap();
         assert!(!include);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("ignored"));
@@ -44,79 +46,36 @@ fn test_resolve_include_failed_transactions_non_evm_unchanged() {
         None,
     ] {
         assert_eq!(
-            resolve_include_failed_transactions(block_type, false, false, None, false),
+            resolve_include_failed_transactions(block_type, false, false, None, false).unwrap(),
             (false, vec![])
         );
         assert_eq!(
-            resolve_include_failed_transactions(block_type, true, false, None, false),
+            resolve_include_failed_transactions(block_type, true, false, None, false).unwrap(),
             (true, vec![])
         );
     }
 }
 
 #[test]
-fn test_resolve_include_failed_transactions_evm_resume_keeps_legacy_exclusion() {
+fn filtered_evm_cursor_requires_a_fresh_root() {
     let legacy_cursor = CursorState {
         include_failed_transactions: false,
         ..CursorState::default()
     };
-    let (include, warnings) = resolve_include_failed_transactions(
-        Some(ChainKind::Evm),
-        false,
-        false,
-        Some(&legacy_cursor),
-        false,
-    );
-    assert!(!include, "resume keeps the stored exclusion");
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("still excluding"));
-    let mut current = CursorState {
-        include_failed_transactions: include,
-        ..CursorState::default()
-    };
-    current.file_metadata.add(
-        "firehose-parquet.include_failed_transactions",
-        include.to_string(),
-    );
-    assert!(legacy_cursor.validate_params(&current).is_empty());
-
-    // An explicit --exclude-failed-transactions matches silently.
-    assert_eq!(
-        resolve_include_failed_transactions(
-            Some(ChainKind::Evm),
-            false,
-            true,
-            Some(&legacy_cursor),
-            false
-        ),
-        (false, vec![])
-    );
-    // A read-only dry run's --cursor-override previews the new default.
-    assert_eq!(
+    let resolve = |preview| {
         resolve_include_failed_transactions(
             Some(ChainKind::Evm),
             false,
             false,
             Some(&legacy_cursor),
-            true
-        ),
-        (true, vec![])
-    );
-    // A cursor written with failed transactions included keeps including them.
-    let included_cursor = CursorState {
-        include_failed_transactions: true,
-        ..CursorState::default()
+            preview,
+        )
     };
-    assert_eq!(
-        resolve_include_failed_transactions(
-            Some(ChainKind::Evm),
-            false,
-            false,
-            Some(&included_cursor),
-            false
-        ),
-        (true, vec![])
-    );
+    assert!(resolve(false)
+        .unwrap_err()
+        .to_string()
+        .contains("fireparq 1.x"));
+    assert_eq!(resolve(true).unwrap(), (true, vec![]));
 }
 
 #[test]

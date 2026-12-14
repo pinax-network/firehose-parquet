@@ -39,12 +39,7 @@ fn decode<M: Message + Default>(raw: &Bytes, borrowed: bool) -> Result<M> {
 }
 fn mapper(chain: Chain) -> Box<dyn BlockMapper> {
     match chain {
-        Chain::Evm => Box::new(evm::mapper::EvmBlockMapper::new(
-            true,
-            false,
-            EncodeBytes::Binary,
-            true,
-        )),
+        Chain::Evm => Box::new(evm::mapper::EvmBlockMapper::new(false, EncodeBytes::Binary)),
         Chain::Solana => Box::new(solana::mapper::SolanaBlockMapper::new(
             true,
             false,
