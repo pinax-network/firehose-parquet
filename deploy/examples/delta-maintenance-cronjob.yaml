@@ -47,7 +47,9 @@ metadata:
   namespace: lake
 data:
   LAKE_BUCKET: eth-v1-datasets
-  # Every table of the network's block type (docs/schemas/evm.md for EVM).
+  # This example uses a v1 EVM root with all optional groups enabled.
+  # For raw EVM v2, use its own bucket and append uncles,call_logs,
+  # system_call_logs to LAKE_TABLES (docs/schemas/evm-v2.md).
   # A HyperCore network has twelve (docs/schemas/hypercore.md):
   # blocks,fills,outcome_fills,liquidations,transfers,bridge_transfers,
   # vault_events,staking_events,other_events,funding_deltas,funding_rates,
@@ -107,7 +109,7 @@ spec:
             - name: maintenance
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production, the writer's.
-              image: ghcr.io/pinax-network/firehose-parquet:1.11.1
+              image: ghcr.io/pinax-network/firehose-parquet:2.0.0
               args: ["maintenance"]
               envFrom:
                 - configMapRef:
@@ -176,7 +178,7 @@ spec:
             - name: maintenance
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production, the writer's.
-              image: ghcr.io/pinax-network/firehose-parquet:1.11.1
+              image: ghcr.io/pinax-network/firehose-parquet:2.0.0
               args: ["maintenance"]
               env:
                 - name: FULL_VACUUM
