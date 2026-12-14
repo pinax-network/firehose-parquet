@@ -129,6 +129,10 @@ fn beacon_block_with_slashings() -> beacon_pb::Block {
 fn evm_block_with_every_table() -> eth::Block {
     let mut block = evm::mapper::tests::make_test_evm_block(BLOCK_NUM);
     let call = &mut block.transaction_traces[0].calls[0];
+    call.keccak_preimages.insert(
+        "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470".into(),
+        String::new(),
+    );
     call.code_changes.push(eth::CodeChange {
         address: vec![0xaa; 20].into(),
         old_hash: vec![0x01; 32].into(),

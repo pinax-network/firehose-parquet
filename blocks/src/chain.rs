@@ -490,7 +490,8 @@ pub struct MapperOptions {
     /// EVM extended tables.
     pub extended: bool,
     /// The opt-in EVM extended tables (`--with-gas-changes`,
-    /// `--with-account-creations`, `--with-system-nonce-changes`), with
+    /// `--with-account-creations`, `--with-system-nonce-changes`,
+    /// `--with-keccak-preimages`), with
     /// `extended` only.
     pub opt_in_tables: OptInTables,
     /// Solana `vote_transactions`.

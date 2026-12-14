@@ -578,6 +578,19 @@ pub struct BuildArgs {
     )]
     pub with_system_nonce_changes: bool,
 
+    /// Write the EVM extended tables `keccak_preimages` and
+    /// `system_keccak_preimages`.
+    ///
+    /// Off by default. These tables contain only the preimages supplied by
+    /// the tracer. Enable them when creating a dataset and on every resume.
+    #[arg(
+        long,
+        env = "WITH_KECCAK_PREIMAGES",
+        hide_env_values = true,
+        help_heading = "Chain"
+    )]
+    pub with_keccak_preimages: bool,
+
     /// Disable Solana `vote_transactions` output.
     #[arg(
         long,

@@ -1,4 +1,5 @@
 use super::decimal;
+use super::keccak::KeccakPreimages;
 use super::proto::eth;
 use super::schema;
 use arrow::array::*;
@@ -247,6 +248,7 @@ pub struct EvmBlockMapper {
     system_nonce_changes: Option<SystemNonceChangesBuilder>,
     system_gas_changes: Option<SystemGasChangesBuilder>,
     system_account_creations: Option<SystemAccountCreationsBuilder>,
+    keccak: Option<KeccakPreimages>,
     // Schemas
     blocks_schema: Schema,
     transactions_schema: Schema,
@@ -360,6 +362,7 @@ impl EvmBlockMapper {
             } else {
                 None
             },
+            keccak: extended.then(|| KeccakPreimages::new(ifs, enc)),
             blocks_schema: schema::blocks_schema(ifs, enc),
             transactions_schema: schema::transactions_schema(ifs, enc),
             logs_schema: schema::logs_schema(ifs, enc),
@@ -399,6 +402,9 @@ impl EvmBlockMapper {
         if !tables.system_nonce_changes {
             self.system_nonce_changes = None;
         }
+        if !tables.keccak_preimages {
+            self.keccak = None;
+        }
         self
     }
 
@@ -408,6 +414,7 @@ impl EvmBlockMapper {
             gas_changes: self.gas_changes.is_some(),
             account_creations: self.account_creations.is_some(),
             system_nonce_changes: self.system_nonce_changes.is_some(),
+            keccak_preimages: self.keccak.is_some(),
         }
     }
 
@@ -839,6 +846,12 @@ impl EvmBlockMapper {
     ) -> anyhow::Result<u64> {
         let tx_count = block.transaction_traces.len() as u64;
         let identity = self.blocks.canonical.prepare(identity)?;
+        // Decode and validate before appending any rows of this block.
+        if let Some(ref mut keccak) = self.keccak {
+            keccak.append_block(&block, &identity, fork_step, |tx| {
+                self.include_failed_transactions || transaction_succeeded(tx)
+            })?;
+        }
         self.map_evm_block(&block, &identity, fork_step);
         Ok(tx_count)
     }
@@ -971,6 +984,9 @@ impl BlockMapper for EvmBlockMapper {
                     b.finish(&self.system_account_creations_schema)?,
                 );
             }
+            if let Some(ref mut keccak) = self.keccak {
+                keccak.flush(&mut result)?;
+            }
         }
         Ok(result)
     }
@@ -1027,6 +1043,9 @@ impl BlockMapper for EvmBlockMapper {
         if let Some(ref b) = self.system_account_creations {
             max = max.max(b.canonical.len());
         }
+        if let Some(ref keccak) = self.keccak {
+            max = max.max(keccak.max_table_rows());
+        }
         max
     }
 
@@ -1078,6 +1097,9 @@ impl BlockMapper for EvmBlockMapper {
         }
         if let Some(ref b) = self.system_account_creations {
             total += b.canonical.len();
+        }
+        if let Some(ref keccak) = self.keccak {
+            total += keccak.total_rows();
         }
         total
     }
@@ -1417,6 +1439,9 @@ impl BlockMapper for EvmBlockMapper {
         if let Some(ref b) = self.account_creations {
             tables.push(("account_creations", est_account_creations!(b)));
         }
+        if let Some(ref keccak) = self.keccak {
+            tables.push(("keccak_preimages", keccak.transaction_bytes()));
+        }
         if let Some(ref b) = self.system_calls {
             tables.push(("system_calls", est_sys_calls!(b)));
         }
@@ -1437,6 +1462,9 @@ impl BlockMapper for EvmBlockMapper {
         }
         if let Some(ref b) = self.system_account_creations {
             tables.push(("system_account_creations", est_sys_account_creations!(b)));
+        }
+        if let Some(ref keccak) = self.keccak {
+            tables.push(("system_keccak_preimages", keccak.system_bytes()));
         }
         tables.into_iter().collect()
     }
@@ -3429,7 +3457,10 @@ pub(crate) mod tests {
         let mapper_base = EvmBlockMapper::new(false, false, EncodeBytes::Hex, false);
         assert_eq!(mapper_base.table_names().len(), 6);
         let mapper_ext = EvmBlockMapper::new(true, false, EncodeBytes::Hex, false);
-        assert_eq!(mapper_ext.table_names().len(), 20);
+        assert_eq!(
+            mapper_ext.table_names().len(),
+            schema::EXTENDED_TABLE_NAMES.len()
+        );
     }
 
     #[test]
@@ -4040,6 +4071,9 @@ pub(crate) mod tests {
     fn test_without_opt_in_tables_drops_only_those_tables() {
         use schema::OptInTables;
         let mut block = make_test_evm_block(403);
+        block.transaction_traces[0].calls[0]
+            .keccak_preimages
+            .insert("ab".repeat(32), "fE".to_string());
         #[allow(deprecated)]
         {
             block.transaction_traces[0].calls[0].account_creations = vec![eth::AccountCreation {
@@ -4052,6 +4086,9 @@ pub(crate) mod tests {
         block.transaction_traces.push(failed);
         let mut system_call = make_failed_set_code_tx().calls.remove(0);
         system_call.index = 5;
+        system_call
+            .keccak_preimages
+            .insert("AC".repeat(32), String::new());
         block.system_calls = vec![system_call];
         let block_bytes = prost::Message::encode_to_vec(&block);
         let map = |extended: bool, tables: OptInTables| {
@@ -4096,6 +4133,7 @@ pub(crate) mod tests {
                 system_nonce_changes: false,
                 ..OptInTables::ALL
             },
+            OptInTables::LEGACY,
             OptInTables::default(),
         ] {
             let (names, batches) = map(true, selection);
@@ -4108,15 +4146,194 @@ pub(crate) mod tests {
             kept.retain(|name, _| selection.declares(name));
             assert_eq!(batches, kept, "{selection:?}");
         }
-        assert_eq!(
-            map(true, OptInTables::default()).0.len(),
-            schema::EXTENDED_TABLE_NAMES.len() - 5
-        );
+        assert_eq!(map(true, OptInTables::default()).0.len(), 15);
+        assert_eq!(map(true, OptInTables::LEGACY).0.len(), 20);
 
         // Base output has no opt-in tables either way.
         for tables in [OptInTables::default(), OptInTables::ALL] {
             assert_eq!(map(false, tables).0, schema::BASE_TABLE_NAMES);
         }
+    }
+
+    #[test]
+    fn keccak_preimages_keep_raw_frames_in_digest_order_and_scope() {
+        let mut block = make_test_evm_block(404);
+        let mut tx = make_successful_tx_with_reverted_child();
+        tx.calls[0].keccak_preimages.extend([
+            ("FF".repeat(32), "00Fe".repeat(65)),
+            (format!("0X{}", "ab".repeat(32)), "0x".into()),
+            ("0c".repeat(32), "0X00".into()),
+        ]);
+        // A reverted child and a failed transaction both recorded the same
+        // digest. Their map entries must remain distinct.
+        tx.calls[1]
+            .keccak_preimages
+            .insert("ab".repeat(32), String::new());
+        let mut failed = make_failed_set_code_tx();
+        failed.index = 8;
+        failed.calls[0].index = 3;
+        failed.calls[0]
+            .keccak_preimages
+            .insert("ab".repeat(32), String::new());
+        block.transaction_traces = vec![tx, failed];
+        // Two system calls repeat their trace-local index, with an empty map
+        // in between. The array position must include the empty call.
+        let mut system = eth::Call {
+            index: 1,
+            begin_ordinal: 5,
+            ..Default::default()
+        };
+        system
+            .keccak_preimages
+            .insert("ab".repeat(32), String::new());
+        block.system_calls = vec![system.clone(), eth::Call::default(), system];
+        block.system_calls[2].begin_ordinal = 15;
+        block.system_calls[2]
+            .keccak_preimages
+            .insert("1B".repeat(32), "Aa".into());
+
+        let bytes = block.encode_to_vec();
+        let identity = BlockIdentity {
+            block_num: 404,
+            ..Default::default()
+        };
+        let mut mapper = EvmBlockMapper::new(true, true, EncodeBytes::Hex, true);
+        mapper
+            .map_block(&bytes, &identity, StreamEvent::new(Some("UNDO"), 19))
+            .unwrap();
+        let total = mapper.total_rows();
+        let max = mapper.max_table_rows();
+        let estimates = mapper
+            .table_estimates()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect::<HashMap<_, _>>();
+        let batches = mapper.flush().unwrap();
+        assert_eq!(
+            total,
+            batches.values().map(RecordBatch::num_rows).sum::<usize>()
+        );
+        assert_eq!(
+            max,
+            batches.values().map(RecordBatch::num_rows).max().unwrap()
+        );
+        assert_eq!(mapper.total_rows(), 0);
+        let tx = &batches["keccak_preimages"];
+        assert_eq!(
+            u32_values(tx, "tx_index"),
+            [Some(7), Some(7), Some(7), Some(7), Some(8)]
+        );
+        assert_eq!(
+            u32_values(tx, "call_index"),
+            [Some(1), Some(1), Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(
+            get_string_value(tx, "tx_hash", 0),
+            hex(&block.transaction_traces[0].hash)
+        );
+        assert_eq!(get_string_value(tx, "hash", 0), hex(&[0x0c; 32]));
+        assert_eq!(get_string_value(tx, "hash", 1), hex(&[0xab; 32]));
+        assert_eq!(get_string_value(tx, "hash", 2), hex(&[0xff; 32]));
+        assert_eq!(get_string_value(tx, "preimage", 0), "0x00");
+        assert_eq!(get_string_value(tx, "preimage", 1), "0x");
+        assert_eq!(
+            get_string_value(tx, "preimage", 2),
+            format!("0x{}", "00fe".repeat(65))
+        );
+        let sys = &batches["system_keccak_preimages"];
+        assert!(sys.column_by_name("tx_hash").is_none());
+        assert_eq!(
+            u32_values(sys, "system_call_index"),
+            [Some(0), Some(2), Some(2)]
+        );
+        assert_eq!(u32_values(sys, "call_index"), [Some(1); 3]);
+        assert_eq!(
+            u64_values(sys, "begin_ordinal"),
+            [Some(5), Some(15), Some(15)]
+        );
+        assert_eq!(get_string_value(sys, "preimage", 1), "0xaa");
+        for name in ["keccak_preimages", "system_keccak_preimages"] {
+            let batch = &batches[name];
+            assert!(estimates[name] >= batch.num_rows() * 66);
+            assert_eq!(
+                u64_values(batch, "block_num"),
+                vec![Some(404); batch.num_rows()]
+            );
+            assert_eq!(
+                u64_values(batch, "block_number"),
+                vec![Some(404); batch.num_rows()]
+            );
+            assert_eq!(
+                u64_values(batch, "stream_ordinal"),
+                vec![Some(19); batch.num_rows()]
+            );
+            assert_eq!(get_string_value(batch, "fork_step", 0), "UNDO");
+        }
+
+        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Binary, false);
+        mapper
+            .map_block_bytes(bytes.into(), &identity, StreamEvent::default())
+            .unwrap();
+        let batches = mapper.flush().unwrap();
+        let tx = &batches["keccak_preimages"];
+        assert_eq!(tx.num_rows(), 4); // failed transaction excluded, reverted child kept
+        assert_eq!(batches["system_keccak_preimages"].num_rows(), 3);
+        assert!(tx.column_by_name("fork_step").is_none());
+        let raw = tx
+            .column_by_name("preimage")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap();
+        assert_eq!(raw.null_count(), 0);
+        assert_eq!(raw.value(0), &[0]);
+        assert!(raw.value(1).is_empty());
+    }
+
+    #[test]
+    fn malformed_keccak_maps_fail_before_any_rows_of_the_block_are_appended() {
+        let mut block = make_test_evm_block(405);
+        block.transaction_traces[0].calls[0]
+            .keccak_preimages
+            .insert("ab".repeat(32), "10".into());
+        block.system_calls.push(eth::Call::default());
+        let mut mapper = EvmBlockMapper::new(true, false, EncodeBytes::Hex, true);
+        let identity = BlockIdentity::default();
+        let event = StreamEvent::default();
+        mapper
+            .map_block(&block.encode_to_vec(), &identity, event)
+            .unwrap();
+        let rows = mapper.total_rows();
+        for (hash, preimage, reason) in [
+            ("aa".repeat(31), "10", "32-byte Keccak hash"),
+            ("gg".repeat(32), "10", "32-byte Keccak hash"),
+            ("bb".repeat(32), "123", "invalid Keccak preimage"),
+            ("bb".repeat(32), "zz", "invalid Keccak preimage"),
+            (
+                format!("0x{}", "AB".repeat(32)),
+                "10",
+                "duplicate Keccak hash",
+            ),
+        ] {
+            let map = &mut block.system_calls[0].keccak_preimages;
+            map.clear();
+            map.insert("ab".repeat(32), "10".to_string());
+            map.insert(hash, preimage.to_string());
+            let error = mapper
+                .map_block(&block.encode_to_vec(), &identity, event)
+                .unwrap_err();
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
+            assert_eq!(mapper.total_rows(), rows);
+        }
+        let mut legacy = EvmBlockMapper::new(true, false, EncodeBytes::Hex, true)
+            .with_opt_in_tables(schema::OptInTables::LEGACY);
+        legacy
+            .map_block(&block.encode_to_vec(), &identity, event)
+            .unwrap();
+        assert!(!legacy
+            .flush()
+            .unwrap()
+            .contains_key("system_keccak_preimages"));
     }
 
     /// [`schema::OptInTables::groups`] lists every group of

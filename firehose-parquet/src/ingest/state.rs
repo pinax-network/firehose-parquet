@@ -16,9 +16,8 @@ pub const FORMAT_VERSION: u32 = 1;
 /// both are refused.
 pub const MAPPER_EPOCH: &str = "fireparq-mapping-v3";
 pub const SOLANA_GENESIS_ROUTING_SECONDS: i64 = 1_584_368_940;
-/// EVM extended tables that `build` declares only with their flag, because
-/// current EVM Firehose blocks never fill them. A stream's `tables` say
-/// whether it has them, so no descriptor field does.
+/// EVM extended tables that `build` declares only with their flag.
+/// The stream's table inventory records each selection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EvmOptInGroup {
     /// The `build` flag that selects the tables.
@@ -50,11 +49,18 @@ pub const EVM_SYSTEM_NONCE_CHANGE_TABLES: EvmOptInGroup = EvmOptInGroup {
     env: "WITH_SYSTEM_NONCE_CHANGES",
     tables: &["system_nonce_changes"],
 };
+/// Call-scoped Keccak preimages supplied by the tracer.
+pub const EVM_KECCAK_PREIMAGE_TABLES: EvmOptInGroup = EvmOptInGroup {
+    flag: "--with-keccak-preimages",
+    env: "WITH_KECCAK_PREIMAGES",
+    tables: &["keccak_preimages", "system_keccak_preimages"],
+};
 /// Every opt-in group of EVM extended tables, in refusal order.
-pub const EVM_OPT_IN_TABLES: [EvmOptInGroup; 3] = [
+pub const EVM_OPT_IN_TABLES: [EvmOptInGroup; 4] = [
     EVM_GAS_CHANGE_TABLES,
     EVM_ACCOUNT_CREATION_TABLES,
     EVM_SYSTEM_NONCE_CHANGE_TABLES,
+    EVM_KECCAK_PREIMAGE_TABLES,
 ];
 const MAX_CURSOR_BYTES: usize = 64 * 1024;
 const MAX_TABLES: usize = 256;

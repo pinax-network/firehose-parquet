@@ -226,13 +226,18 @@ fn map_both_ways(
     fork_step: bool,
 ) -> HashMap<String, RecordBatch> {
     let step = StreamEvent::new(fork_step.then_some("FINAL"), GOLDEN_STREAM_ORDINAL);
-    let mut borrowed = EvmBlockMapper::new(extended, fork_step, encoding.clone(), true);
+    // These pre-Keccak fixtures pin the original twenty-table inventory.
+    let mapper = || {
+        EvmBlockMapper::new(extended, fork_step, encoding.clone(), true)
+            .with_opt_in_tables(blocks::evm::schema::OptInTables::LEGACY)
+    };
+    let mut borrowed = mapper();
     assert_eq!(
         borrowed.map_block(fixture.block, identity, step).unwrap(),
         fixture.transactions
     );
     let borrowed = borrowed.flush().unwrap();
-    let mut owned = EvmBlockMapper::new(extended, fork_step, encoding.clone(), true);
+    let mut owned = mapper();
     assert_eq!(
         owned
             .map_block_bytes(Bytes::from_static(fixture.block), identity, step)

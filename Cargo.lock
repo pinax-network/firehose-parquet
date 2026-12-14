@@ -788,6 +788,7 @@ dependencies = [
  "fireparq-maintenance",
  "fireparq-reference",
  "futures",
+ "hex",
  "http-body-util",
  "hyper",
  "hyper-util",

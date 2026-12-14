@@ -505,6 +505,7 @@ async fn lanes_fill_one_dataset_in_parallel_and_seal_into_an_ordinary_one() {
         "--with-gas-changes",
         "--with-account-creations",
         "--with-system-nonce-changes",
+        "--with-keccak-preimages",
     ] {
         let mut lane = fixture.lane(LANES[1]);
         lane.arg(flag);

@@ -57,7 +57,7 @@ data:
     calls,balance_changes,code_changes,storage_changes,nonce_changes,gas_changes,
     account_creations,system_calls,system_balance_changes,system_code_changes,
     system_storage_changes,system_nonce_changes,system_gas_changes,
-    system_account_creations
+    system_account_creations,keccak_preimages,system_keccak_preimages
   S3_ENDPOINT: https://rgw.example.internal
   AWS_REGION: us-east-1
   AWS_ALLOW_HTTP: "false"

@@ -1427,13 +1427,13 @@ fn resolve_detected_extended(
     }
 }
 
-/// The opt-in EVM extended tables that `--with-gas-changes`,
-/// `--with-account-creations` and `--with-system-nonce-changes` select.
+/// The optional EVM extended tables selected by the build flags.
 fn opt_in_tables(args: &BuildArgs) -> OptInTables {
     OptInTables {
         gas_changes: args.with_gas_changes,
         account_creations: args.with_account_creations,
         system_nonce_changes: args.with_system_nonce_changes,
+        keccak_preimages: args.with_keccak_preimages,
     }
 }
 

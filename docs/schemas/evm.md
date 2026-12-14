@@ -28,6 +28,7 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | [`nonce_changes`](#nonce_changes) | 17 | Extended output only: omitted with `--without-extended`. |
 | [`gas_changes`](#gas_changes) | 16 | Gas changes only: written only with `--with-gas-changes` (off by default), and omitted with `--without-extended`. |
 | [`account_creations`](#account_creations) | 15 | Account creations only: written only with `--with-account-creations` (off by default), and omitted with `--without-extended`. |
+| [`keccak_preimages`](#keccak_preimages) | 13 | Keccak preimages only: written only with `--with-keccak-preimages` (off by default), and omitted with `--without-extended`. |
 | [`system_calls`](#system_calls) | 28 | Extended output only: omitted with `--without-extended`. |
 | [`system_balance_changes`](#system_balance_changes) | 14 | Extended output only: omitted with `--without-extended`. |
 | [`system_code_changes`](#system_code_changes) | 15 | Extended output only: omitted with `--without-extended`. |
@@ -35,6 +36,7 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | [`system_nonce_changes`](#system_nonce_changes) | 13 | System nonce changes only: written only with `--with-system-nonce-changes` (off by default), and omitted with `--without-extended`. |
 | [`system_gas_changes`](#system_gas_changes) | 13 | Gas changes only: written only with `--with-gas-changes` (off by default), and omitted with `--without-extended`. |
 | [`system_account_creations`](#system_account_creations) | 11 | Account creations only: written only with `--with-account-creations` (off by default), and omitted with `--without-extended`. |
+| [`system_keccak_preimages`](#system_keccak_preimages) | 13 | Keccak preimages only: written only with `--with-keccak-preimages` (off by default), and omitted with `--without-extended`. |
 
 ## `blocks`
 
@@ -403,6 +405,30 @@ Account creations only: written only with `--with-account-creations` (off by def
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
 
+## `keccak_preimages`
+
+Keccak preimages only: written only with `--with-keccak-preimages` (off by default), and omitted with `--without-extended`.
+
+Keccak hash and input bytes recorded by the producer, ordered by transaction, call and hash.
+
+| Column | Type | Nullable | Description |
+|---|---|---|---|
+| `block_num` | `long` | no | Block number (Firehose block metadata). |
+| `block_id` | `string` (hex) | no | Block id (hash), in the chain's byte encoding. |
+| `parent_num` | `long` | no | Parent block number (Firehose block metadata). |
+| `parent_id` | `string` (hex) | no | Parent block id, in the chain's byte encoding. |
+| `lib_num` | `long` | no | Last irreversible block number reported with the block. |
+| `timestamp` | `timestamp` | no | Block time, UTC, millisecond precision (stored in microseconds). |
+| `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
+| `block_number` | `long` | no | |
+| `tx_hash` | `string` (hex) | no | |
+| `tx_index` | `long` | no | |
+| `call_index` | `long` | no | |
+| `hash` | `string` (hex) | no | |
+| `preimage` | `string` (hex) | no | |
+| `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
+| `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
+
 ## `system_calls`
 
 Extended output only: omitted with `--without-extended`.
@@ -588,15 +614,39 @@ System table: block-level events without `tx_hash`.
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
 
+## `system_keccak_preimages`
+
+Keccak preimages only: written only with `--with-keccak-preimages` (off by default), and omitted with `--without-extended`.
+
+Keccak pairs in system calls, ordered by position in the block's system calls and hash. Join with system_calls on block identity and begin_ordinal.
+
+| Column | Type | Nullable | Description |
+|---|---|---|---|
+| `block_num` | `long` | no | Block number (Firehose block metadata). |
+| `block_id` | `string` (hex) | no | Block id (hash), in the chain's byte encoding. |
+| `parent_num` | `long` | no | Parent block number (Firehose block metadata). |
+| `parent_id` | `string` (hex) | no | Parent block id, in the chain's byte encoding. |
+| `lib_num` | `long` | no | Last irreversible block number reported with the block. |
+| `timestamp` | `timestamp` | no | Block time, UTC, millisecond precision (stored in microseconds). |
+| `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
+| `block_number` | `long` | no | |
+| `system_call_index` | `long` | no | |
+| `call_index` | `long` | no | |
+| `begin_ordinal` | `long` | no | |
+| `hash` | `string` (hex) | no | |
+| `preimage` | `string` (hex) | no | |
+| `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
+| `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
+
 ## Delta type mapping
 
 The mapper builds Arrow types; every flush maps them onto the Delta types above once, with checked casts, before anything is written (#643, `firehose_parquet::delta::types`). Columns that are not listed are built with their Delta type. A column is listed with its tables unless every table has it (`stream_ordinal` on non-final streams only).
 
 | Mapper Arrow type | Delta type | Conversion | Columns |
 |---|---|---|---|
-| `UInt64` | `long` | checked: a value above 9,223,372,036,854,775,807 (`i64::MAX`) refuses the flush before anything is written | `block_num`; `parent_num`; `lib_num`; `number` (`blocks`); `gas_used` (`blocks`, `transactions`); `gas_limit` (`blocks`, `transactions`, `calls`, `system_calls`); `size` (`blocks`); `blob_gas_used` (`blocks`, `transactions`); `excess_blob_gas` (`blocks`); `stream_ordinal`; `block_number` (every table but `blocks`); `nonce` (`transactions`); `cumulative_gas_used` (`transactions`); `blob_gas` (`transactions`); `begin_ordinal` (`transactions`, `calls`, `system_calls`); `end_ordinal` (`transactions`, `calls`, `system_calls`); `ordinal` (`logs`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_gas_changes`, `system_account_creations`); `index` (`withdrawals`); `validator_index` (`withdrawals`); `gas_consumed` (`calls`, `system_calls`); `old_value` (`nonce_changes`, `gas_changes`, `system_nonce_changes`, `system_gas_changes`); `new_value` (`nonce_changes`, `gas_changes`, `system_nonce_changes`, `system_gas_changes`) |
+| `UInt64` | `long` | checked: a value above 9,223,372,036,854,775,807 (`i64::MAX`) refuses the flush before anything is written | `block_num`; `parent_num`; `lib_num`; `number` (`blocks`); `gas_used` (`blocks`, `transactions`); `gas_limit` (`blocks`, `transactions`, `calls`, `system_calls`); `size` (`blocks`); `blob_gas_used` (`blocks`, `transactions`); `excess_blob_gas` (`blocks`); `stream_ordinal`; `block_number` (every table but `blocks`); `nonce` (`transactions`); `cumulative_gas_used` (`transactions`); `blob_gas` (`transactions`); `begin_ordinal` (`transactions`, `calls`, `system_calls`, `system_keccak_preimages`); `end_ordinal` (`transactions`, `calls`, `system_calls`); `ordinal` (`logs`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_gas_changes`, `system_account_creations`); `index` (`withdrawals`); `validator_index` (`withdrawals`); `gas_consumed` (`calls`, `system_calls`); `old_value` (`nonce_changes`, `gas_changes`, `system_nonce_changes`, `system_gas_changes`); `new_value` (`nonce_changes`, `gas_changes`, `system_nonce_changes`, `system_gas_changes`) |
 | `UInt64` | `decimal(20,0)` | exact: every 64-bit unsigned value fits (currency amounts, and values a sender or signer chooses without a range check) | `nonce` (`blocks`, `set_code_authorizations`); `amount_gwei` (`withdrawals`) |
-| `UInt32` | `long` | lossless | `num_transactions` (`blocks`); `index` (`transactions`); `tx_index` (`logs`, `access_lists`, `set_code_authorizations`, `calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`); `log_index` (`logs`); `block_index` (`logs`); `access_index` (`access_lists`); `authorization_index` (`set_code_authorizations`); `v` (`set_code_authorizations`); `call_index` (`calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `system_calls`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_gas_changes`, `system_account_creations`); `parent_index` (`calls`, `system_calls`); `depth` (`calls`, `system_calls`) |
+| `UInt32` | `long` | lossless | `num_transactions` (`blocks`); `index` (`transactions`); `tx_index` (`logs`, `access_lists`, `set_code_authorizations`, `calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `keccak_preimages`); `log_index` (`logs`); `block_index` (`logs`); `access_index` (`access_lists`); `authorization_index` (`set_code_authorizations`); `v` (`set_code_authorizations`); `call_index` (`calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `keccak_preimages`, `system_calls`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_gas_changes`, `system_account_creations`, `system_keccak_preimages`); `parent_index` (`calls`, `system_calls`); `depth` (`calls`, `system_calls`); `system_call_index` (`system_keccak_preimages`) |
 | `Dictionary(Int32, Utf8)` | `string` | the same labels; Parquet still dictionary-encodes the pages | `detail_level` (`blocks`); `type` (`transactions`); `status` (`transactions`); `call_type` (`calls`, `system_calls`); `reason` (`balance_changes`, `gas_changes`, `system_balance_changes`, `system_gas_changes`) |
 | `Timestamp(Millisecond, "UTC")` | `timestamp` | the same instant, stored as `TIMESTAMP(MICROS, UTC)` (whole milliseconds) | `timestamp` |
 | `date` column (`Date32`) | partition column | stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files | `date` |
