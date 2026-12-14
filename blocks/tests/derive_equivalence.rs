@@ -270,18 +270,18 @@ async fn balances_share_one_final_stream_alongside_transfers_and_skip_an_idle_re
     assert_eq!(server.requests(), 1, "one stream for both projections");
     let date = "2026-09-24";
     let mut versions = Vec::new();
-    for (table, count) in [
-        (ERC20, 190),
-        (NATIVE, 115),
-        ("erc20_balances", 276),
-        ("native_balances", 250),
+    for (table, count, decoder) in [
+        (ERC20, 190, 1),
+        (NATIVE, 115, 1),
+        ("erc20_balances", 276, 2),
+        ("native_balances", 250, 1),
     ] {
         assert_eq!(run.table(table)["state"], "ok", "{run:?}");
         let read = DerivedTable::open(&dir.core(), table).await;
         versions.push((table, read.version));
         assert_eq!(
             read.progress.expect_all(),
-            (1, 26_049_575, date.to_owned(), 26_049_575)
+            (decoder, 26_049_575, date.to_owned(), 26_049_575)
         );
         assert_eq!(read.records_of(date), count);
         if !BALANCES.contains(&table) {

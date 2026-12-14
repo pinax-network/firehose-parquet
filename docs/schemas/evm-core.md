@@ -22,7 +22,7 @@ Generated from the table specifications of `fireparq derive` (`fireparq_derive::
 |---|---|---|---|---|
 | [`erc20_transfers`](#erc20_transfers) | 1 | `(block_num, block_index)` | 15 | `logs` and `transactions` |
 | [`native_transfers`](#native_transfers) | 1 | `(block_num, tx_index, call_index)` | 15 | `calls` and `transactions` |
-| [`erc20_balances`](#erc20_balances) | 1 | `(block_num, contract_address, address)` | 7 | `blocks` and Extended Firehose blocks |
+| [`erc20_balances`](#erc20_balances) | 2 | `(block_num, contract_address, address)` | 7 | `blocks` and Extended Firehose blocks |
 | [`native_balances`](#native_balances) | 1 | `(block_num, address)` | 6 | `blocks` and Extended Firehose blocks |
 | [`erc20_balances_daily`](#erc20_balances_daily) | 1 | `(address, contract_address, valid_from)` | 7 | `erc20_balances` |
 | [`native_balances_daily`](#native_balances_daily) | 1 | `(address, valid_from)` | 6 | `native_balances` |
@@ -110,9 +110,9 @@ Transfers of the chain's native currency by the calls of successful transactions
 
 End-of-block ERC-20 balances inferred by `erc20-balances` from Extended blocks. One observation per token and account the projection can resolve.
 
-- Decoder version: 1.
+- Decoder version: 2.
 - Key: `(block_num, contract_address, address)`.
-- Derived from final Extended EVM blocks using the pinned [substreams-evm-balances projections](https://github.com/pinax-network/substreams-evm-balances/tree/df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4). Each block can produce zero or more rows.
+- Derived from final Extended EVM blocks using the pinned [substreams-evm-balances projections](https://github.com/pinax-network/substreams-evm-balances/tree/2e30091816d1d9b01732bb2ce540aaf376b896d0). Each block can produce zero or more rows.
 - Columns read of `blocks`: `block_num`, `block_id`, `timestamp` and `detail_level`.
 
 | Column | Type | Nullable | From | Description |
@@ -137,7 +137,7 @@ End-of-block native asset balances from `native-balances` on Extended blocks. On
 
 - Decoder version: 1.
 - Key: `(block_num, address)`.
-- Derived from final Extended EVM blocks using the pinned [substreams-evm-balances projections](https://github.com/pinax-network/substreams-evm-balances/tree/df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4). Each block can produce zero or more rows.
+- Derived from final Extended EVM blocks using the pinned [substreams-evm-balances projections](https://github.com/pinax-network/substreams-evm-balances/tree/2e30091816d1d9b01732bb2ce540aaf376b896d0). Each block can produce zero or more rows.
 - Columns read of `blocks`: `block_num`, `block_id`, `timestamp` and `detail_level`.
 
 | Column | Type | Nullable | From | Description |

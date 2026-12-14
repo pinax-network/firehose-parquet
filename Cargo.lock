@@ -1485,8 +1485,8 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
 name = "erc20-balances"
-version = "0.7.6"
-source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4#df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4"
+version = "0.7.7"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=2e30091816d1d9b01732bb2ce540aaf376b896d0#2e30091816d1d9b01732bb2ce540aaf376b896d0"
 dependencies = [
  "buffa",
  "hex",
@@ -1510,7 +1510,7 @@ dependencies = [
 [[package]]
 name = "evm-persist"
 version = "0.1.0"
-source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4#df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=2e30091816d1d9b01732bb2ce540aaf376b896d0#2e30091816d1d9b01732bb2ce540aaf376b896d0"
 dependencies = [
  "substreams",
  "substreams-ethereum",
@@ -2556,7 +2556,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "native-balances"
 version = "0.7.12"
-source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4#df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=2e30091816d1d9b01732bb2ce540aaf376b896d0#2e30091816d1d9b01732bb2ce540aaf376b896d0"
 dependencies = [
  "buffa",
  "evm-persist",
@@ -3164,7 +3164,7 @@ dependencies = [
 [[package]]
 name = "proto"
 version = "0.0.0"
-source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4#df854c56d762e4c4c4ef7ee7d1553a2bf8a0f8a4"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=2e30091816d1d9b01732bb2ce540aaf376b896d0#2e30091816d1d9b01732bb2ce540aaf376b896d0"
 dependencies = [
  "buffa",
 ]
