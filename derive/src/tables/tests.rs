@@ -45,7 +45,7 @@ fn the_core_tier_has_transfers_and_balance_observations() {
         [
             ("erc20_transfers", "evm", "core", 1),
             ("native_transfers", "evm", "core", 1),
-            ("erc20_balances", "evm", "core", 2),
+            ("erc20_balances", "evm", "core", 3),
             ("native_balances", "evm", "core", 1),
         ]
     );
@@ -704,7 +704,7 @@ const PINS: [Pin; 4] = [
     },
     Pin {
         table: "erc20_balances",
-        decoder_version: 2,
+        decoder_version: 3,
         shape: "d3c0051799edab57d783311e528fa9ac429122a6719e31245648d19350d82267",
         rows: "54c8408410c80eb6c14f20b69fd2216d3c6ff0d42e819ed32ff21fbd94318ec1",
     },

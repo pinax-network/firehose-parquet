@@ -16,8 +16,8 @@ test-support = ["firehose-parquet/test-support"]
 [dependencies]
 # Both projections share the same Extended block type. Pin them together
 # so an upstream rule change cannot silently alter historical balances.
-erc20-balances = { git = "https://github.com/pinax-network/substreams-evm-balances", rev = "2e30091816d1d9b01732bb2ce540aaf376b896d0" }
-native-balances = { git = "https://github.com/pinax-network/substreams-evm-balances", rev = "2e30091816d1d9b01732bb2ce540aaf376b896d0" }
+erc20-balances = { git = "https://github.com/pinax-network/substreams-evm-balances", rev = "0e93a206222442553b3465e4258a8eec4a68d7bb" }
+native-balances = { git = "https://github.com/pinax-network/substreams-evm-balances", rev = "0e93a206222442553b3465e4258a8eec4a68d7bb" }
 hex = "0.4"
 firehose-protos = { path = "../firehose-protos" }
 prost.workspace = true

@@ -273,7 +273,7 @@ async fn balances_share_one_final_stream_alongside_transfers_and_skip_an_idle_re
     for (table, count, decoder) in [
         (ERC20, 190, 1),
         (NATIVE, 115, 1),
-        ("erc20_balances", 276, 2),
+        ("erc20_balances", 276, 3),
         ("native_balances", 250, 1),
     ] {
         assert_eq!(run.table(table)["state"], "ok", "{run:?}");

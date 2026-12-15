@@ -76,7 +76,7 @@ pub const ERC20: TableSpec = TableSpec {
     name: "erc20_balances",
     tier: Tier::Core,
     family: Family::Evm,
-    decoder_version: 2,
+    decoder_version: 3,
     description: "End-of-block ERC-20 balances inferred by `erc20-balances` from Extended blocks. \
                   One observation per token and account the projection can resolve.",
     key: &["block_num", "contract_address", "address"],
