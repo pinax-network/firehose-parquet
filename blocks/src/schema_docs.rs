@@ -3032,7 +3032,7 @@ fn render_derived(reference: &DerivedReference) -> String {
         let _ = writeln!(out, "- Decoder version: {}.", spec.decoder_version);
         let _ = writeln!(out, "- Key: {}.", key_tuple(spec.key));
         if spec.needs_extended_stream() {
-            out.push_str("- Derived from final Extended EVM blocks using the pinned [substreams-evm-balances projections](https://github.com/pinax-network/substreams-evm-balances/tree/2e30091816d1d9b01732bb2ce540aaf376b896d0). Each block can produce zero or more rows.\n");
+            out.push_str("- Derived from final Extended EVM blocks using the pinned [substreams-evm-balances projections](https://github.com/pinax-network/substreams-evm-balances/tree/0e93a206222442553b3465e4258a8eec4a68d7bb). Each block can produce zero or more rows.\n");
         } else {
             let _ = writeln!(
                 out,
