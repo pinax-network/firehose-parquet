@@ -6,9 +6,10 @@ network beside the hourly maintenance job. There is no live bucket: non-final
 output is a [CLI capability](non-final-streams.md), not part of this
 deployment.
 
-For EVM, pair the 2.0.0 writer with an empty [raw v2 dataset](chains/evm-v2.md)
-and the corresponding 25-table maintenance configuration. Keep 1.x workers
-on their original roots while the new history is built and checked.
+For a new EVM deployment, pair the 2.1.0 writer with an empty
+[raw v2 dataset](chains/evm-v2.md) and the corresponding 25-table
+maintenance configuration. Keep 1.x workers on their original roots
+while the new history is built and checked.
 
 ```bash
 # One continuous writer per network, at its bucket root, following finalized
