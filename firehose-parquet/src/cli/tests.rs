@@ -2963,3 +2963,25 @@ fn derive_core_usage_errors_are_claps() {
     let error = derive_core(&[]).expect_err("a typo is not a switch");
     assert_eq!(error.kind(), ErrorKind::ValueValidation, "{error}");
 }
+
+#[test]
+fn lending_requires_a_qualification_and_has_no_stream_or_table_menu() {
+    assert!(try_parse(&["test-cli", "derive", "lending"]).is_err());
+    let cli = try_parse(&[
+        "test-cli",
+        "derive",
+        "lending",
+        "--qualification",
+        "one.json",
+    ])
+    .unwrap();
+    let Some(Commands::Derive(derive::DeriveArgs { job })) = cli.command else {
+        panic!()
+    };
+    assert_eq!(job.name(), "lending");
+    let help = try_parse(&["test-cli", "derive", "lending", "--help"])
+        .unwrap_err()
+        .to_string();
+    assert!(help.contains("--qualification"));
+    assert!(!help.contains("--balances-endpoint") && !help.contains("--tables"));
+}

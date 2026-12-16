@@ -10,8 +10,8 @@
 //! balance observations projected from raw v2 Parquet or a final Extended
 //! stream checked against the lake (`fireparq derive core`). The EVM protocols tier, one
 //! table per event of a DEX protocol (#762), is a second job of the same
-//! kind, `fireparq derive protocols`: a job is a tier ([`tables::Tier`]),
-//! the tables it selects from, and nothing else of a run differs.
+//! kind, `fireparq derive protocols`. The bounded `fireparq derive lending`
+//! replay uses a separate root and exact block hashes instead of a tier cursor.
 //!
 //! - [`tables`]: the tables, their decoder versions and the rules that
 //!   derive their rows;
@@ -48,6 +48,7 @@
 pub mod commit;
 pub mod daily;
 mod fault;
+mod lending;
 pub mod plan;
 mod run;
 pub mod scan;
@@ -94,6 +95,8 @@ const OUTPUT: &str = "--output or DERIVE_OUTPUT";
 pub struct Settings {
     /// Roll up existing Core balances instead of decoding source blocks.
     pub daily: bool,
+    /// A bounded, isolated lending replay. No default market or window.
+    pub qualification: Option<std::path::PathBuf>,
     /// The job: the tier whose tables the run derives. Its label is the
     /// events' `mode` and the run id's prefix.
     pub tier: Tier,
@@ -128,6 +131,7 @@ impl Settings {
     pub fn new() -> Self {
         Self {
             daily: false,
+            qualification: None,
             tier: Tier::Core,
             source: None,
             output: None,
@@ -199,6 +203,20 @@ impl Settings {
         let source = Root::parse(settings.source.as_deref().unwrap_or_default(), SOURCE)?;
         let output = Root::parse(settings.output.as_deref().unwrap_or_default(), OUTPUT)?;
         apart(&output, &source)?;
+        if settings.qualification.is_some()
+            && (settings.daily
+                || settings.tier != Tier::Core
+                || output.is_s3()
+                || settings.adopt_source
+                || settings.balances_endpoint.is_some()
+                || settings.max_dates.is_some()
+                || settings.tables.is_some()
+                || settings.concurrency != CONCURRENCY as usize
+                || settings.file_rows != FILE_ROWS
+                || settings.max_seconds != MAX_SECONDS)
+        {
+            return Err(ConfigError("lending requires a new local output and uses only --qualification, --source, --output and optional S3 read settings".into()));
+        }
         let guards = if output.is_s3() {
             Some(S3Guards {
                 command: COMMAND,
@@ -300,10 +318,13 @@ impl From<&DeriveArgs> for Settings {
     /// empty environment value through).
     fn from(args: &DeriveArgs) -> Self {
         let tier = match &args.job {
-            DeriveJob::Core(_) | DeriveJob::Daily(_) => Tier::Core,
+            DeriveJob::Core(_) | DeriveJob::Daily(_) | DeriveJob::Lending { .. } => Tier::Core,
             DeriveJob::Protocols(_) => Tier::Protocols,
         };
         let mut settings = Self::of(tier, args.job.args());
+        if let DeriveJob::Lending { qualification, .. } = &args.job {
+            settings.qualification = Some(qualification.clone());
+        }
         settings.daily = matches!(args.job, DeriveJob::Daily(_));
         settings
     }
@@ -314,6 +335,7 @@ impl Settings {
     fn of(tier: Tier, args: &JobArgs) -> Self {
         Self {
             daily: false,
+            qualification: None,
             tier,
             source: args.source.clone(),
             output: args.output.clone(),
@@ -565,6 +587,9 @@ pub async fn run_with(settings: Settings, rt: Runtime<'_>, out: Box<dyn Write + 
             return 2;
         }
     };
+    if let Some(path) = &settings.qualification {
+        return lending::execute(&config, path, &log).await;
+    }
     if config.daily {
         return daily::execute(&config, &rt, &log, started).await;
     }

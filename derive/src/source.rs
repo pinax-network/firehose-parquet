@@ -876,6 +876,18 @@ impl Source {
                 }
             }
         }
+        Self::with_inputs(store, families, needed)
+    }
+
+    pub(crate) fn qualified(store: DeltaStore) -> Self {
+        Self::with_inputs(
+            store,
+            vec![Family::Evm],
+            crate::scan::balances::qualified_inputs(),
+        )
+    }
+
+    fn with_inputs(store: DeltaStore, families: Vec<Family>, needed: Vec<&'static str>) -> Self {
         Self {
             stream: None,
             inner: Arc::new(Inner {

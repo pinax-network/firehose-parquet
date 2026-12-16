@@ -135,7 +135,13 @@ pub const NATIVE: TableSpec = TableSpec {
 /// Older BSC streams use whole seconds in both places even for a nonzero mix
 /// hash. For a whole-second header with more precise metadata, require the
 /// exact remainder from the BSC mix hash or the BaseTime deposit calldata.
-fn matches_time(chain: &str, seconds: i64, nanos: i32, encoded: &[u8], micros: i64) -> bool {
+pub(crate) fn matches_time(
+    chain: &str,
+    seconds: i64,
+    nanos: i32,
+    encoded: &[u8],
+    micros: i64,
+) -> bool {
     let Some(time) = timestamp_millis(seconds, nanos)
         .ok()
         .and_then(|ms| ms.checked_mul(1_000))

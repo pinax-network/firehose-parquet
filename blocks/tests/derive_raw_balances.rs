@@ -310,3 +310,60 @@ async fn signed_s3_reads_block_level_code_removal_without_writing_any_inputs() {
     assert_eq!(s3.objects("lake/"), before);
     assert!(s3.objects("core/balance_inputs/").is_empty());
 }
+
+/// Synthetic, inactive market at a declared activation boundary. A failure in
+/// the last block must leave neither the clock nor a valid-looking first date.
+#[tokio::test(flavor = "multi_thread")]
+async fn lending_is_a_single_isolated_hash_pinned_snapshot() {
+    use common::derive::derive_job;
+    let dir = Scratch::new();
+    let chain = ProtoChain::new(DAY, 1000, 2).empty(1000..=1001);
+    let mut blocks = Vec::new();
+    for height in 1000..=1001 {
+        let mut b = chain.block(height);
+        b.ver = 5;
+        b.header.as_mut().unwrap().state_root = vec![2; 32].into();
+        b.system_calls.clear();
+        blocks.push(b);
+    }
+    let input: Vec<_> = blocks.iter().map(chain::payload).collect();
+    build_payloads(&dir.lake(), dir.path(), &input, &Build::of_chain("eth")).await;
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../docs/examples/lending/ceth.json")).unwrap();
+    let hex = |b: &[u8]| format!("0x{}", hex::encode(b));
+    let parent = hex(&blocks[0].header.as_ref().unwrap().parent_hash);
+    let hashes: Vec<_> = blocks.iter().map(|b| hex(&b.hash)).collect();
+    manifest["first_block"] = json!(1000);
+    manifest["parameters"]["markets"][0]["activation_block"] = json!(1000);
+    manifest["parent_hash"] = json!(parent);
+    manifest["block_hashes"] = json!([hashes[0], hex(&[9; 32])]);
+    let path = dir.path().join("window.json");
+    let lake = dir.lake();
+    let out = dir.root("lending");
+    let args = ["--qualification", path.to_str().unwrap()];
+    let run = || derive_job("lending", dir.path(), &lake, &out, &args, &[]);
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    let refused = run().await;
+    assert_eq!(refused.status, Some(1), "{refused:?}");
+    assert!(
+        refused.of("failed")[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("1001"),
+        "{refused:?}"
+    );
+    assert!(!out.dir().exists());
+    manifest["block_hashes"] = json!(hashes);
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    let good = run().await;
+    good.assert_ok();
+    let counts = &good.of("done")[0]["rows"];
+    assert_eq!(counts["lending_clocks"], 2);
+    assert_eq!(counts["lending_holder_basis"], 0);
+    assert_eq!(counts["lending_global_state"], 1);
+    for table in counts.as_object().unwrap().keys() {
+        assert!(DerivedTable::exists(&out, table).await);
+    }
+    assert_eq!(run().await.status, Some(1));
+    assert!(!dir.core().dir().exists());
+}
