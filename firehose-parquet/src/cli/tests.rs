@@ -2601,7 +2601,7 @@ fn daily_and_protocols_share_the_options_of_derive_core() {
         .get_subcommands()
         .map(clap::Command::get_name)
         .collect();
-    assert_eq!(jobs, ["core", "daily", "protocols"]);
+    assert_eq!(jobs, ["core", "daily", "protocols", "lending"]);
     let options = |job: &str| -> Vec<(String, Option<String>)> {
         derive
             .find_subcommand(job)
