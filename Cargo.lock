@@ -3,6 +3,40 @@
 version = 4
 
 [[package]]
+name = "aave-balance-state"
+version = "0.2.0"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75#93db9eb6a4a748e37b6bb520d384cd50b52e4d75"
+dependencies = [
+ "evm-epochs",
+ "evm-persist",
+ "hex",
+ "proto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "substreams",
+ "substreams-ethereum",
+ "tiny-keccak",
+]
+
+[[package]]
+name = "aave-governance-balances"
+version = "0.1.0"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75#93db9eb6a4a748e37b6bb520d384cd50b52e4d75"
+dependencies = [
+ "anyhow",
+ "evm-persist",
+ "hex",
+ "proto",
+ "serde",
+ "serde_json",
+ "substreams",
+ "substreams-abis",
+ "substreams-ethereum",
+ "tiny-keccak",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -774,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "blocks"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "arrow 60.2.0",
@@ -1124,6 +1158,40 @@ checksum = "b96a46ad395a5e00676eddaca4a45ed78b29c08be5a878d35e4b071c625637dd"
 dependencies = [
  "unicode-segmentation",
  "unicode-width 0.2.2",
+]
+
+[[package]]
+name = "compound-v2-balance-state"
+version = "0.2.0"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75#93db9eb6a4a748e37b6bb520d384cd50b52e4d75"
+dependencies = [
+ "evm-epochs",
+ "evm-persist",
+ "hex",
+ "proto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "substreams",
+ "substreams-ethereum",
+ "tiny-keccak",
+]
+
+[[package]]
+name = "compound-v3-balance-state"
+version = "0.2.0"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75#93db9eb6a4a748e37b6bb520d384cd50b52e4d75"
+dependencies = [
+ "evm-epochs",
+ "evm-persist",
+ "hex",
+ "proto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "substreams",
+ "substreams-ethereum",
+ "tiny-keccak",
 ]
 
 [[package]]
@@ -1486,7 +1554,7 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 [[package]]
 name = "erc20-balances"
 version = "0.7.8"
-source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=0e93a206222442553b3465e4258a8eec4a68d7bb#0e93a206222442553b3465e4258a8eec4a68d7bb"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75#93db9eb6a4a748e37b6bb520d384cd50b52e4d75"
 dependencies = [
  "buffa",
  "hex",
@@ -1504,13 +1572,52 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "ethabi"
+version = "17.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4966fba78396ff92db3b817ee71143eccd98acf0f876b8d600e585a670c5d1b"
+dependencies = [
+ "ethereum-types",
+ "hex",
+ "sha3",
+]
+
+[[package]]
+name = "ethbloom"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11da94e443c60508eb62cf256243a64da87304c2802ac2528847f79d750007ef"
+dependencies = [
+ "crunchy",
+ "fixed-hash",
+ "tiny-keccak",
+]
+
+[[package]]
+name = "ethereum-types"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2827b94c556145446fcce834ca86b7abf0c39a805883fe20e72c5bfdb5a0dc6"
+dependencies = [
+ "ethbloom",
+ "fixed-hash",
+ "primitive-types",
+ "uint",
+]
+
+[[package]]
+name = "evm-epochs"
+version = "0.1.0"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75#93db9eb6a4a748e37b6bb520d384cd50b52e4d75"
 
 [[package]]
 name = "evm-persist"
 version = "0.1.0"
-source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=0e93a206222442553b3465e4258a8eec4a68d7bb#0e93a206222442553b3465e4258a8eec4a68d7bb"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75#93db9eb6a4a748e37b6bb520d384cd50b52e4d75"
 dependencies = [
  "substreams",
  "substreams-ethereum",
@@ -1530,7 +1637,7 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "firehose-parquet"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "arrow 60.2.0",
@@ -1571,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "firehose-protos"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "prost",
  "prost-types",
@@ -1582,11 +1689,15 @@ dependencies = [
 
 [[package]]
 name = "fireparq-derive"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
+ "aave-balance-state",
+ "aave-governance-balances",
  "anyhow",
  "async-trait",
  "chrono",
+ "compound-v2-balance-state",
+ "compound-v3-balance-state",
  "deltalake-core",
  "erc20-balances",
  "firehose-parquet",
@@ -1599,6 +1710,8 @@ dependencies = [
  "object_store 0.13.2",
  "prost",
  "prost-types",
+ "proto",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
@@ -1609,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "fireparq-maintenance"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1625,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "fireparq-reference"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1644,6 +1757,17 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "fixed-hash"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcf0ed7fe52a17a03854ec54a9f76d6d84508d1c0e66bc1793301c73fc8493c"
+dependencies = [
+ "byteorder",
+ "rustc-hex",
+ "static_assertions",
 ]
 
 [[package]]
@@ -2556,7 +2680,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "native-balances"
 version = "0.7.12"
-source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=0e93a206222442553b3465e4258a8eec4a68d7bb#0e93a206222442553b3465e4258a8eec4a68d7bb"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75#93db9eb6a4a748e37b6bb520d384cd50b52e4d75"
 dependencies = [
  "buffa",
  "evm-persist",
@@ -3055,6 +3179,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "primitive-types"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e28720988bff275df1f51b171e1b2a18c30d194c4d2b61defdacecd625a5d94a"
+dependencies = [
+ "fixed-hash",
+ "uint",
+]
+
+[[package]]
 name = "proc-macro-error-attr2"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3164,7 +3298,7 @@ dependencies = [
 [[package]]
 name = "proto"
 version = "0.0.0"
-source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=0e93a206222442553b3465e4258a8eec4a68d7bb#0e93a206222442553b3465e4258a8eec4a68d7bb"
+source = "git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75#93db9eb6a4a748e37b6bb520d384cd50b52e4d75"
 dependencies = [
  "buffa",
 ]
@@ -3517,6 +3651,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "357703d41365b4b27c590e3ed91eabb1b663f07c4c084095e60cbed4362dff0d"
 
 [[package]]
+name = "rustc-hex"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e75f6a532d0fd9f7f13144f392b6ad56a32696bfcd9c78f797f16bbb6f072d6"
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3535,7 +3675,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3594,7 +3734,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3923,6 +4063,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3970,6 +4116,18 @@ dependencies = [
  "pest_derive",
  "substreams-macro",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "substreams-abis"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "468ac06e22f0d0e42ce394a73ad6a82618b976c495e379a8168679b1af4cfc52"
+dependencies = [
+ "ethabi",
+ "num-bigint 0.4.8",
+ "substreams",
+ "substreams-ethereum",
 ]
 
 [[package]]
@@ -4160,7 +4318,7 @@ dependencies = [
  "getrandom 0.4.1",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4561,6 +4719,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6"
 
 [[package]]
+name = "uint"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76f64bba2c53b04fcab63c01a7d7427eadc821e3bc48c34dc9ba29c501164b52"
+dependencies = [
+ "byteorder",
+ "crunchy",
+ "hex",
+ "static_assertions",
+]
+
+[[package]]
 name = "unicase"
 version = "2.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4882,7 +5052,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

@@ -348,3 +348,65 @@ async fn consume<S: Sink>(
     }
     Ok(counts)
 }
+
+pub(crate) fn qualified_inputs() -> Vec<&'static str> {
+    raw_block::tables_qualified()
+        .iter()
+        .map(|s| s.name)
+        .collect()
+}
+
+/// A qualification covers exactly one contiguous chain of blocks. Read the
+/// pinned Delta files in the same order as Core, including sparse children.
+pub(crate) async fn qualified(
+    source: &Source,
+    step: Step,
+    replay: &mut crate::lending::Replay<'_>,
+) -> anyhow::Result<()> {
+    let open = |table: SourceTable| {
+        Ok::<_, SourceError>(Rows::new(
+            source.object_store(table.name)?,
+            table,
+            super::Pushdown::none(),
+            source.date_files(table.name, step.date)?,
+            (step.after, step.through),
+            super::BATCH_ROWS,
+        ))
+    };
+    let mut lake = open(raw_block::QUALIFIED_BLOCKS)?;
+    let mut children = Vec::new();
+    for table in raw_block::tables_qualified() {
+        let mut rows = open(table)?;
+        rows.order.nested = true;
+        children.push(Cursor {
+            rows,
+            batch: None,
+            offset: 0,
+        });
+    }
+    let mut number = step.after + 1;
+    while let Some(batch) = lake.next().await? {
+        let times = batch
+            .column_by_name("timestamp")
+            .and_then(|a| a.as_any().downcast_ref::<TimestampMicrosecondArray>())
+            .ok_or_else(|| anyhow::anyhow!("invalid block timestamps"))?;
+        for row in 0..batch.num_rows() {
+            let mut block =
+                raw_block::RawBlock::new_qualified(&batch, row).map_err(anyhow::Error::msg)?;
+            for child in &mut children {
+                child.append(number, &mut block).await?;
+            }
+            let (block, length) = block.finish().map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                i64::try_from(block.number)? == number && number <= step.through,
+                "non-contiguous raw v2 block at {number}"
+            );
+            replay
+                .project(number, times.value(row), &block.encode_to_vec(), length)
+                .await?;
+            number += 1;
+        }
+    }
+    anyhow::ensure!(number == step.through + 1, "missing block {number}");
+    Ok(())
+}

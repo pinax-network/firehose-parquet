@@ -63,12 +63,33 @@ pub enum DeriveJob {
         mut_arg("aws_region", |arg| arg.help(AWS_REGION_HELP))
     )]
     Protocols(JobArgs),
+
+    /// Replay a hash-pinned lending window from raw v2 into a new local Delta root
+    #[command(
+        mut_arg("tables", |a| a.hide(true)),
+        mut_arg("balances_endpoint", |a| a.hide(true)),
+        mut_arg("max_seconds", |a| a.hide(true)),
+        mut_arg("max_dates", |a| a.hide(true)),
+        mut_arg("file_rows", |a| a.hide(true)),
+        mut_arg("concurrency", |a| a.hide(true)),
+        mut_arg("adopt_source", |a| a.hide(true)),
+        mut_arg("output", |a| a.help("New absolute local directory for one complete snapshot")),
+        after_long_help = "Preview. Reads a local or S3 raw v2 lake. Supply a reviewed window and model parameters. The output must be a new absolute local path. The qualification file selects every block and table. See docs/lending.md."
+    )]
+    Lending {
+        /// JSON manifest with protocol, first block, parent, block hashes and parameters
+        #[arg(long, value_name = "FILE")]
+        qualification: std::path::PathBuf,
+        #[command(flatten)]
+        args: JobArgs,
+    },
 }
 
 impl DeriveJob {
     /// The job's name on the command line.
     pub const fn name(&self) -> &'static str {
         match self {
+            DeriveJob::Lending { .. } => "lending",
             DeriveJob::Core(_) => "core",
             DeriveJob::Daily(_) => "daily",
             DeriveJob::Protocols(_) => "protocols",
@@ -78,7 +99,10 @@ impl DeriveJob {
     /// The job's options, which every job takes alike.
     pub const fn args(&self) -> &JobArgs {
         match self {
-            DeriveJob::Core(args) | DeriveJob::Daily(args) | DeriveJob::Protocols(args) => args,
+            DeriveJob::Lending { args, .. }
+            | DeriveJob::Core(args)
+            | DeriveJob::Daily(args)
+            | DeriveJob::Protocols(args) => args,
         }
     }
 }

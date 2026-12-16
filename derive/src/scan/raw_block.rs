@@ -17,16 +17,36 @@ use firehose_protos::sf::ethereum::r#type::v2 as eth;
 use tiny_keccak::{Hasher, Keccak};
 
 use crate::source::EXTENDED;
-pub(super) use inputs::{tables, BLOCKS};
+pub(super) use inputs::{tables, tables_qualified, BLOCKS, QUALIFIED_BLOCKS};
 use row::Row;
 
 type Result<T> = std::result::Result<T, String>;
+
+/// A narrowed Core replay cannot stand in for the evidence a qualified
+/// decoder checks, even if both consume the same protobuf type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Projection {
+    Native,
+    Erc20,
+    Qualified,
+}
+
+impl Projection {
+    fn core(erc20: bool) -> Self {
+        if erc20 {
+            Self::Erc20
+        } else {
+            Self::Native
+        }
+    }
+}
 
 struct ExpectedTrace {
     // Keep the canonical text once per transaction. Decoding this hash for
     // every effect would allocate another 32 bytes for every storage row.
     hash: String,
     calls: usize,
+    receipt_logs: usize,
 }
 
 pub(super) struct RawBlock {
@@ -36,12 +56,20 @@ pub(super) struct RawBlock {
     length: usize,
     expected_transactions: usize,
     traces: Vec<ExpectedTrace>,
-    erc20: bool,
+    projection: Projection,
 }
 
 impl RawBlock {
     pub(super) fn new(batch: &RecordBatch, row: usize, native: bool, erc20: bool) -> Result<Self> {
         debug_assert!(native || erc20);
+        Self::from_row(batch, row, Projection::core(erc20))
+    }
+
+    pub(super) fn new_qualified(batch: &RecordBatch, row: usize) -> Result<Self> {
+        Self::from_row(batch, row, Projection::Qualified)
+    }
+
+    fn from_row(batch: &RecordBatch, row: usize, projection: Projection) -> Result<Self> {
         let r = Row(batch, row);
         let number: u64 = r.unsigned("block_num")?;
         let id = r.string("block_id")?;
@@ -59,7 +87,7 @@ impl RawBlock {
         if length == 0 {
             return Err("missing delivered block length".into());
         }
-        let header = eth::BlockHeader {
+        let mut header = eth::BlockHeader {
             number,
             parent_hash: r.bytes("parent_hash")?,
             state_root: r.bytes("state_root")?,
@@ -73,6 +101,14 @@ impl RawBlock {
             gas_used: r.unsigned("gas_used")?,
             ..Default::default()
         };
+        if projection == Projection::Qualified {
+            // Never synthesize this from block_id. Governance verifies the
+            // producer's header independently of the outer block hash.
+            if r.string("header_hash")? != id {
+                return Err("raw v2 header hash mismatch".into());
+            }
+            header.hash = r.bytes("header_hash")?;
+        }
         Ok(Self {
             block: eth::Block {
                 number,
@@ -86,7 +122,7 @@ impl RawBlock {
             length,
             expected_transactions: r.unsigned("num_transactions")?,
             traces: Vec::new(),
-            erc20,
+            projection,
         })
     }
 
@@ -106,12 +142,22 @@ impl RawBlock {
             "transactions" => self.transaction(&r),
             "system_calls" => {
                 r.position("system_call_index", self.block.system_calls.len())?;
-                self.block.system_calls.push(eth::Call {
+                let mut call = eth::Call {
                     index: r.unsigned("call_index")?,
                     state_reverted: r.flag("state_reverted")?,
                     ..Default::default()
-                });
+                };
+                if self.projection == Projection::Qualified {
+                    call.address = r.bytes("address")?;
+                    call.caller = r.bytes("caller")?;
+                    call.begin_ordinal = r.unsigned("begin_ordinal")?;
+                }
+                self.block.system_calls.push(call);
                 Ok(())
+            }
+            "system_call_logs" | "system_keccak_preimages" => {
+                let call = self.system_call(&r, table)?;
+                effect(table, &r, call, Projection::Qualified)
             }
             "system_balance_changes" | "system_storage_changes" | "system_code_changes" => {
                 self.system_effect(table, &r)
@@ -125,9 +171,24 @@ impl RawBlock {
         if self.traces.len() >= self.expected_transactions {
             return Err("extra transaction in raw v2 block".into());
         }
+        let (receipt, receipt_logs) = if self.projection == Projection::Qualified {
+            if !r.flag("receipt_present")? {
+                return Err("missing raw v2 receipt".into());
+            }
+            (
+                Some(eth::TransactionReceipt {
+                    cumulative_gas_used: r.unsigned("cumulative_gas_used")?,
+                    ..Default::default()
+                }),
+                r.unsigned("num_logs")?,
+            )
+        } else {
+            (None, 0)
+        };
         self.traces.push(ExpectedTrace {
             hash: r.string("hash")?.to_owned(),
             calls: r.unsigned("num_calls")?,
+            receipt_logs,
         });
         self.block.transaction_traces.push(eth::TransactionTrace {
             index: r.unsigned("index")?,
@@ -144,6 +205,7 @@ impl RawBlock {
             status: r.int("status_code")?,
             begin_ordinal: r.unsigned("begin_ordinal")?,
             end_ordinal: r.unsigned("end_ordinal")?,
+            receipt,
             ..Default::default()
         });
         Ok(())
@@ -161,6 +223,14 @@ impl RawBlock {
             return Err("inconsistent transaction identity".into());
         }
         match table {
+            "logs" => {
+                let receipt = tx.receipt.as_mut().ok_or("missing raw v2 receipt")?;
+                r.position("receipt_log_position", receipt.logs.len())?;
+                if receipt.logs.len() >= trace.receipt_logs {
+                    return Err("extra log in raw v2 receipt".into());
+                }
+                receipt.logs.push(log(r, Projection::Qualified, true)?);
+            }
             "set_code_authorizations" => {
                 r.position("authorization_index", tx.set_code_authorizations.len())?;
                 tx.set_code_authorizations.push(authorization(r)?);
@@ -170,7 +240,7 @@ impl RawBlock {
                 if tx.calls.len() >= trace.calls {
                     return Err("extra call in raw v2 transaction".into());
                 }
-                tx.calls.push(frame(r, self.erc20)?);
+                tx.calls.push(frame(r, self.projection)?);
             }
             _ => {
                 let call = tx
@@ -178,10 +248,20 @@ impl RawBlock {
                     .get_mut(r.unsigned::<usize>("call_position")?)
                     .ok_or("missing parent call at call_position")?;
                 check_frame(call, r, table)?;
-                effect(table, r, call, self.erc20)?;
+                effect(table, r, call, self.projection)?;
             }
         }
         Ok(())
+    }
+
+    fn system_call(&mut self, r: &Row<'_>, table: &str) -> Result<&mut eth::Call> {
+        let call = self
+            .block
+            .system_calls
+            .get_mut(r.unsigned::<usize>("system_call_index")?)
+            .ok_or("missing parent system call")?;
+        check_frame(call, r, table)?;
+        Ok(call)
     }
 
     fn system_effect(&mut self, table: &str, r: &Row<'_>) -> Result<()> {
@@ -202,13 +282,8 @@ impl RawBlock {
                 }
             }
             "SYSTEM_CALL" => {
-                let call = self
-                    .block
-                    .system_calls
-                    .get_mut(r.unsigned::<usize>("system_call_index")?)
-                    .ok_or("missing parent system call")?;
-                check_frame(call, r, table)?;
-                effect(table, r, call, self.erc20)?;
+                let projection = self.projection;
+                effect(table, r, self.system_call(r, table)?, projection)?;
             }
             _ => return Err("invalid system change scope".into()),
         }
@@ -219,22 +294,58 @@ impl RawBlock {
         if self.block.transaction_traces.len() != self.expected_transactions {
             return Err("raw v2 transaction count mismatch".into());
         }
-        for (tx, trace) in self.block.transaction_traces.iter().zip(self.traces) {
+        let mut gas = 0u64;
+        for (position, (tx, trace)) in self
+            .block
+            .transaction_traces
+            .iter()
+            .zip(self.traces)
+            .enumerate()
+        {
             if tx.calls.len() != trace.calls {
                 return Err(format!(
                     "raw v2 call count mismatch for transaction {}",
                     tx.index
                 ));
             }
+            if self.projection == Projection::Qualified {
+                // A filtered block can keep its original hash. A coherent
+                // prefix still must account for all gas in the header.
+                if tx.index as usize != position || tx.hash.len() != 32 || tx.gas_used == 0 {
+                    return Err(format!(
+                        "incomplete raw v2 transaction at position {position}"
+                    ));
+                }
+                let receipt = tx.receipt.as_ref().ok_or("missing raw v2 receipt")?;
+                if receipt.logs.len() != trace.receipt_logs {
+                    return Err(format!(
+                        "raw v2 receipt log count mismatch for transaction {position}"
+                    ));
+                }
+                gas = gas.checked_add(tx.gas_used).ok_or("raw v2 gas overflow")?;
+                if receipt.cumulative_gas_used != gas {
+                    return Err(format!(
+                        "inconsistent cumulative gas for transaction {position}"
+                    ));
+                }
+            }
+        }
+        if self.projection == Projection::Qualified
+            && self.block.header.as_ref().map(|h| h.gas_used) != Some(gas)
+        {
+            return Err("raw v2 transaction gas total disagrees with header".into());
         }
         Ok((self.block, self.length))
     }
 }
 
 fn check_frame(call: &eth::Call, r: &Row<'_>, table: &str) -> Result<()> {
-    if r.unsigned::<u32>("call_index")? != call.index
-        || (table != "keccak_preimages" && r.flag("state_reverted")? != call.state_reverted)
-    {
+    let matches = match table {
+        "keccak_preimages" => true,
+        "system_keccak_preimages" => r.unsigned::<u64>("begin_ordinal")? == call.begin_ordinal,
+        _ => r.flag("state_reverted")? == call.state_reverted,
+    };
+    if r.unsigned::<u32>("call_index")? != call.index || !matches {
         return Err(format!("{table} identity disagrees with parent call"));
     }
     Ok(())
@@ -260,7 +371,7 @@ fn authorization(r: &Row<'_>) -> Result<eth::SetCodeAuthorization> {
     })
 }
 
-fn frame(r: &Row<'_>, erc20: bool) -> Result<eth::Call> {
+fn frame(r: &Row<'_>, projection: Projection) -> Result<eth::Call> {
     let mut call = eth::Call {
         index: r.unsigned("call_index")?,
         parent_index: r.unsigned("parent_index")?,
@@ -277,11 +388,22 @@ fn frame(r: &Row<'_>, erc20: bool) -> Result<eth::Call> {
         end_ordinal: r.unsigned("end_ordinal")?,
         ..Default::default()
     };
-    if erc20 {
+    if projection != Projection::Native {
         call.return_data = r.bytes("output")?;
         call.status_failed = r.flag("status_failed")?;
         call.status_reverted = r.flag("status_reverted")?;
         call.executed_code = r.flag("executed_code")?;
+    }
+    if projection == Projection::Qualified {
+        call.address_delegates_to = match (
+            r.flag("address_delegates_to_present")?,
+            r.null("address_delegates_to")?,
+        ) {
+            (false, true) => None,
+            (false, false) => return Err("unexpected EIP-7702 delegation".into()),
+            (true, true) => Some(Default::default()),
+            (true, false) => Some(r.bytes("address_delegates_to")?),
+        };
     }
     Ok(call)
 }
@@ -307,9 +429,35 @@ fn code(r: &Row<'_>) -> Result<eth::CodeChange> {
     })
 }
 
-fn effect(table: &str, r: &Row<'_>, call: &mut eth::Call, erc20: bool) -> Result<()> {
-    if table == "keccak_preimages" {
+/// Receipt and call logs are independent sequences. Only the receipt
+/// table encodes empty byte payloads as null.
+fn log(r: &Row<'_>, projection: Projection, receipt: bool) -> Result<eth::Log> {
+    let mut log = eth::Log {
+        ordinal: r.unsigned("ordinal")?,
+        ..Default::default()
+    };
+    if projection != Projection::Native {
+        log.address = r.bytes("address")?;
+        log.topics = r.topics()?;
+        if !receipt || !r.null("data")? {
+            log.data = r.bytes("data")?;
+        }
+    }
+    if projection == Projection::Qualified {
+        log.index = r.unsigned("log_index")?;
+        log.block_index = r.unsigned("block_index")?;
+    }
+    Ok(log)
+}
+
+fn effect(table: &str, r: &Row<'_>, call: &mut eth::Call, projection: Projection) -> Result<()> {
+    if matches!(table, "keccak_preimages" | "system_keccak_preimages") {
         return preimage(r, call);
+    }
+    if matches!(table, "call_logs" | "system_call_logs") {
+        r.position("call_log_position", call.logs.len())?;
+        call.logs.push(log(r, projection, false)?);
+        return Ok(());
     }
     let ordinal = r.unsigned("ordinal")?;
     match table {
@@ -347,26 +495,13 @@ fn effect(table: &str, r: &Row<'_>, call: &mut eth::Call, erc20: bool) -> Result
             r.position("change_position", call.code_changes.len())?;
             call.code_changes.push(code(r)?);
         }
-        "call_logs" => {
-            r.position("call_log_position", call.logs.len())?;
-            let mut log = eth::Log {
-                ordinal,
-                ..Default::default()
-            };
-            if erc20 {
-                log.address = r.bytes("address")?;
-                log.topics = r.topics()?;
-                log.data = r.bytes("data")?;
-            }
-            call.logs.push(log);
-        }
         "storage_changes" | "system_storage_changes" => {
             r.position("change_position", call.storage_changes.len())?;
             let mut change = eth::StorageChange {
                 ordinal,
                 ..Default::default()
             };
-            if erc20 {
+            if projection != Projection::Native {
                 change.address = r.bytes("address")?;
                 change.key = r.bytes("key")?;
                 change.old_value = r.bytes("old_value")?;
