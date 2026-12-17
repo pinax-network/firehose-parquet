@@ -89,7 +89,8 @@ macro_rules! calls {
             req("caller", String), req("address", String), req("value", String),
             req("value_present", Boolean), req("gas_limit", Long), req("input", String),
             req("state_reverted", Boolean), req("suicide", Boolean),
-            req("begin_ordinal", Long), req("end_ordinal", Long) $(, $column)*)
+            req("begin_ordinal", Long), req("end_ordinal", Long),
+            req("set_code_gas_ordinals", Longs) $(, $column)*)
     };
 }
 
@@ -198,7 +199,6 @@ fn children(projection: Projection) -> Vec<SourceTable> {
             REVERTED,
             req("account", String)
         ),
-        frame!("gas_changes", CHANGE, ORDINAL, REVERTED),
         frame!(
             "code_changes",
             CHANGE,

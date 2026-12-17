@@ -640,7 +640,7 @@ async fn protected_origin_mode_and_override_changes_are_refused_before_blocks() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn all_25_tables_are_bound_by_default_and_keccak_rows_resume() {
+async fn all_23_tables_are_bound_by_default_and_keccak_rows_resume() {
     let event = |number| {
         let mut response = response(number, 3);
         let mut call = eth::Call::default();
@@ -674,7 +674,7 @@ async fn all_25_tables_are_bound_by_default_and_keccak_rows_resume() {
     success(command(&server, dir.path(), 100, 102)).await;
     let before = (authority(&root), parts(&root));
     let tables = before.0["descriptor"]["tables"].as_object().unwrap();
-    assert_eq!(tables.len(), 25);
+    assert_eq!(tables.len(), 23);
     for table in blocks::evm::schema::V2_TABLE_NAMES {
         assert!(tables.contains_key(table), "{table}");
     }
@@ -706,7 +706,7 @@ async fn all_25_tables_are_bound_by_default_and_keccak_rows_resume() {
     server.assert_drained();
 }
 
-/// Seed the protected inventory of a 1.x root without retaining a second
+/// Seed the protected inventories of older roots without retaining a second
 /// mapper. Even if the common tables had identical digests, the inventory
 /// alone must stop an upgrade before requesting any blocks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -722,7 +722,11 @@ async fn raw_v2_refuses_legacy_authority_before_streaming() {
         traits::BlockMapper,
     };
     let server = MockFirehose::start(vec![response(100, 3)], vec![]).await;
-    for with_optional in [false, true] {
+    for (count, hint) in [
+        (15, "fireparq 1.x"),
+        (22, "fireparq 1.x"),
+        (25, "gas-change tables"),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let root = root(dir.path());
         let config = Config {
@@ -733,13 +737,19 @@ async fn raw_v2_refuses_legacy_authority_before_streaming() {
         };
         let mut mapper = blocks::evm::mapper::EvmBlockMapper::new(false, EncodeBytes::Hex);
         let mut legacy = mapper.flush().unwrap();
-        for name in ["uncles", "call_logs", "system_call_logs"] {
-            legacy.remove(name);
+        if count != 25 {
+            for name in ["uncles", "call_logs", "system_call_logs"] {
+                legacy.remove(name);
+            }
         }
-        if !with_optional {
+        if count > 15 {
+            // Inventory mismatch alone must suffice. Use existing empty
+            // batches as stand-ins for the retired tables' schemas.
+            for name in ["gas_changes", "system_gas_changes"] {
+                legacy.insert(name.into(), legacy["balance_changes"].clone());
+            }
+        } else {
             for name in [
-                "gas_changes",
-                "system_gas_changes",
                 "account_creations",
                 "system_account_creations",
                 "system_nonce_changes",
@@ -750,7 +760,7 @@ async fn raw_v2_refuses_legacy_authority_before_streaming() {
             }
         }
         let names: Vec<_> = legacy.keys().map(String::as_str).collect();
-        assert_eq!(names.len(), if with_optional { 22 } else { 15 });
+        assert_eq!(names.len(), count);
         let delta_types = ChainKind::Evm.profile().delta_types();
         let semantics = MapperSemantics {
             chain: CHAIN.into(),
@@ -781,11 +791,7 @@ async fn raw_v2_refuses_legacy_authority_before_streaming() {
         build.args(["--cursor", "none"]);
         let refused = run(build).await;
         assert!(!refused.status.success(), "{}", logs(&refused));
-        assert!(
-            logs(&refused).contains("fireparq 1.x"),
-            "{}",
-            logs(&refused)
-        );
+        assert!(logs(&refused).contains(hint), "{}", logs(&refused));
         assert_eq!(server.calls(), 0);
         assert_eq!(authority(&root), before);
         assert!(parts(&root).is_empty());

@@ -15,7 +15,7 @@ Non-final output (`--final-blocks-only=false`) is described in [Non-final stream
 | Area | Common flags |
 |---|---|
 | Connection | `--network <NETWORK>` or `--endpoint <ENDPOINT>` |
-| Raw EVM v2 | Every EVM build writes [all 25 tables](chains/evm-v2.md) from Extended blocks, including failed transactions. Start a separate root when upgrading. Continue using 1.x for a v1 root. |
+| Raw EVM v2 | Every EVM build writes [all 23 tables](chains/evm-v2.md) from Extended blocks, including failed transactions. Start a separate root when upgrading. Keep 25-table roots on their 2.0–2.2 releases and v1 roots on 1.x. |
 | Range | `--start-block <START_BLOCK>` (default: the endpoint's first streamable block, or the network's data origin when later, such as HyperCore's 846903317; [start and stop blocks](cursor-and-resume.md#start-and-stop-blocks)), `--stop-block <STOP_BLOCK>` (exclusive; omit it for live mode) |
 | Resume | Rerun the same original range; output authority selects progress and repairs the bound optional cursor mirror (`--cursor`, default `_fireparq/cursor.parquet` in the dataset root, or `none`) |
 | Output | `--output <OUTPUT>` (`OUTPUT`, default `.`; an explicit `s3://bucket/prefix` for S3): the dataset root, used exactly as given, with an opt-in `{chain}` placeholder for the endpoint's chain name, for example `--output 's3://datasets/{chain}'` ([dataset layout](output-layout.md#output-directory-layout)); every table is a Delta table at `<table>/`, with its data files in `<table>/date=YYYY-MM-DD/`; `--compression <COMPRESSION>` (default `zstd`) |

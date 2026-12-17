@@ -413,7 +413,6 @@ fn mainnet_reverted_set_code_transaction_marks_persistent_changes() {
     assert_eq!(rows_for_tx("balance_changes"), 3);
     assert_eq!(rows_for_tx("code_changes"), 0);
     assert_eq!(rows_for_tx("storage_changes"), 0);
-    assert_eq!(rows_for_tx("gas_changes"), 0);
     assert_eq!(rows_for_tx("calls"), 3);
     assert_eq!(rows_for_tx("keccak_preimages"), 1);
 }

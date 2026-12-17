@@ -131,7 +131,7 @@ fn chain_title(kind: ChainKind) -> &'static str {
 fn chain_notes(kind: ChainKind) -> &'static [&'static str] {
     match kind {
         ChainKind::Evm => &[
-            "All 25 raw EVM tables require EXTENDED blocks. Failed transactions and reverted frame observations are retained. Use a dedicated v2 dataset root.",
+            "All 23 raw EVM tables require EXTENDED blocks. Failed transactions and reverted frame observations are retained. Use a dedicated v2 dataset root.",
             "Use block identity, `tx_position` and `call_position` to identify a transaction frame. Use block identity and `system_call_index` for system frames. Positions are zero-based. Include `stream_ordinal` on non-final streams.",
             "Use `logs` for receipt events. Both frame log tables preserve original executions, including reverted entries. A failed transaction can still commit selected state changes.",
         ],
@@ -234,11 +234,6 @@ const TABLE_DESCRIPTIONS: &[(ChainKind, &str, &str)] = &[
     (
         ChainKind::Evm,
         "system_nonce_changes",
-        "System table: block-level events without `tx_hash`.",
-    ),
-    (
-        ChainKind::Evm,
-        "system_gas_changes",
         "System table: block-level events without `tx_hash`.",
     ),
     (
@@ -1759,7 +1754,8 @@ fn evm_column_description(table: &str, column: &str) -> Option<&'static str> {
         (_, "call_log_position") => "Position in the owning frame's log list.",
         (_, "scope") => "BLOCK for block-level changes or SYSTEM_CALL for frame-local changes.",
         (_, "state_reverted") => "Producer's frame-level rollback flag, independent of the effect of an individual change.",
-        (_, "persisted") => "Persistence verdict for this change. Null when unknown or inapplicable, including gas observations.",
+        ("calls", "set_code_gas_ordinals") => "Per-frame gas-change ordinals in source order, only for non-successful EIP-7702 SetCode transactions missing the root begin ordinal. Empty otherwise. Used to check the inferred execution boundary.",
+        (_, "persisted") => "Persistence verdict for this change. Null when unknown or inapplicable.",
         (_, "input_truncated" | "return_data_truncated") => "Producer truncation flag. False can also reflect a legacy producer without this flag.",
         (_, "call_type_code" | "type_code" | "reason_code" | "detail_level_code" | "status_code") => "Numeric enum value from the source, including unrecognized values.",
         (_, "block_access_list_rlp") => "Experimental RLP bytes supplied by the producer.",
@@ -2492,7 +2488,7 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
          - Type notation: `array<T>` is a list whose items may be null, \
          `array<non-null T>` one whose items may not; `struct<name: T, ...>` spells out the \
          struct fields the same way. Nullable refers to the column itself.\n\
-         - EVM requires EXTENDED blocks and always includes all 25 raw tables and failed transactions.\n\
+         - EVM requires EXTENDED blocks and always includes all 23 raw tables and failed transactions.\n\
          - Solana `vote_transactions` is omitted with `--without-votes`. A table only gets files for \
          flushes in which it has rows.\n\n\
          ## Regenerating\n\n",
@@ -3496,6 +3492,11 @@ mod tests {
             ColumnType::Long => DataType::Int64,
             ColumnType::Integer => DataType::Int32,
             ColumnType::Decimal20 => DataType::Decimal128(20, 0),
+            ColumnType::Longs => DataType::List(std::sync::Arc::new(Field::new(
+                "element",
+                DataType::Int64,
+                false,
+            ))),
             ColumnType::Strings => DataType::List(std::sync::Arc::new(Field::new(
                 "element",
                 DataType::Utf8,
@@ -4021,7 +4022,7 @@ mod tests {
         let derived = at("\n## Derived tables\n");
         let conventions = at("\n## Conventions\n");
         assert!(chains < derived && derived < conventions);
-        assert!(index[chains..derived].contains("| EVM | `evm` | 25 | `hex` | [evm.md](evm.md) |"));
+        assert!(index[chains..derived].contains("| EVM | `evm` | 23 | `hex` | [evm.md](evm.md) |"));
         assert_eq!(index[chains..derived].matches("| `evm` |").count(), 1);
         let row = at(
             "| EVM core | `fireparq derive core` | a lake of `--block-type evm` \

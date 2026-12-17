@@ -906,7 +906,7 @@ fn decimal_columns_name_unsigned_columns_of_their_family() {
     assert!(ChainKind::Bitcoin.profile().decimal_columns.is_empty());
 }
 
-/// Keep the raw v2 mapper and Delta digests pinned across the switch to a single format.
+/// Pin the 23-table EVM mapper and Delta layout with SetCode gas ordinals on calls.
 #[test]
 fn raw_evm_v2_schema_contracts() {
     let evm = |kind| kind == ChainKind::Evm;
@@ -923,8 +923,8 @@ fn raw_evm_v2_schema_contracts() {
     assert_eq!(
         (mapper.as_str(), delta.as_str()),
         (
-            "8c699b4e2351e98af7c41987d2ad5dcd88884f0f5fe392b1e0ea29feeca24ccb",
-            "56a389fa1464a38a0267ce1f46f8ffdbe5aa1a87e38c84d3beb3a5ad54e72467"
+            "f27050733946fb56600b3512016611c88611cbe981fc144b2f820dec9c43673e",
+            "9862ff1f06bd2e1ff238cd700a4af139482f3e4e5d0c6bb1c6818a611f90cf50"
         ),
     );
 }
@@ -1023,26 +1023,26 @@ fn each_later_family_reproduces_its_own_pinned_digests() {
     }
 }
 
-// EVM now has one fixed inventory. Only aggregate digests that included
-// the old EVM writer change. The standalone EVM v2, SEC and HyperCore
-// contracts retain their original pins.
+// 2.3 removes both EVM gas-change tables and appends a list of ordinals
+// to calls. The EVM pin above and the aggregates that include EVM change.
+// Standalone SEC and HyperCore pins are unaffected.
 const DELTA_DATA_SCHEMA_DIGEST: &str =
-    "ebdb292f8b1b78e0349f5055bb1ffa7ff94679118d4d6addb9b98e87598e048a";
+    "da3b0a08b3133827ae53b251c0fd13b95e30173956e3bf36c76adfbff5d0404d";
 
 const CURRENT_SCHEMA_DIGEST: &str =
-    "33113894445929cc292e3c82ea173302392e090f84bbfc510f9749f4e6ac25d1";
+    "448a511488424e8b884473e971c46bcefa9eba6c7790a04ab9882868de6c9881";
 
 const FINAL_ONLY_SCHEMA_DIGEST: &str =
-    "0a555103f45493ba8eb5501792d520f41f95d855b2a540f9d90a285eaaee9bd1";
+    "008ee3745528f2228bf78078c6112a5b1afec8215dee6e4e1d1d30d9af1a3a3b";
 
 const PRE_550_SCHEMA_DIGEST_WITHOUT_RESTRUCTURED: &str =
-    "5c56bcfd1e2001168cc4f3e66602fca103b81970d77235a567ae008861d05828";
+    "f296ef1d43af904976c642bd39aa77ac9a44e309f3252f75057b0823706944d8";
 
 const PRE_SEC_SCHEMA_DIGEST: &str =
-    "8462378d4206a5914c8a9c3ccf92750614b082467317d19773f14c831435bba8";
+    "f50571dbcea0f5a2f6185e278f318c9a6926ed74b8214b3e59b6f9866368f88e";
 
 const PRE_SEC_DELTA_DATA_SCHEMA_DIGEST: &str =
-    "c5e7181b29ed5644235f8546cb33fb074c039b84a36fdb0b63af3ac4cdd67fbb";
+    "053819aae19b56722b5fdc0cc6eee767ef1d8067adea2c873a65718bd37b8084";
 
 /// The HyperCore schemas (`docs/chains/hypercore.md`), derivation version 1.
 const HYPERCORE_SCHEMA_DIGEST: &str =

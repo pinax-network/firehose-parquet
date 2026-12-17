@@ -464,7 +464,7 @@ Examples:
     --start-block 250000000 --stop-block 250001000 \\
     --without-votes
 
-  # Write all 25 raw EVM tables to a fresh v2 root
+  # Write all 23 raw EVM tables to a fresh v2 root
   fireparq build --network mainnet \\
     --start-block 20000000 --stop-block 20001000 \\
     --output ./mainnet-raw-v2
@@ -516,7 +516,7 @@ pub struct BuildArgs {
 
     /// Block type to process.
     /// Use "auto" to detect from the Firehose stream.
-    /// EVM writes all 25 raw v2 tables. Use a fresh root when upgrading from 1.x.
+    /// EVM writes 23 raw tables. Use a fresh root when upgrading from 1.x or 2.0–2.2.
     /// Options: auto, evm, bitcoin, solana, near, antelope, cosmos, beacon, sec, hypercore
     #[arg(
         long,

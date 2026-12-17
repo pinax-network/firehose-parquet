@@ -9,7 +9,10 @@ use super::{
 };
 use anyhow::Result;
 use arrow::{
-    array::{ArrayRef, BooleanBuilder, Int32Builder, StringBuilder, UInt32Builder},
+    array::{
+        ArrayRef, BooleanBuilder, Int32Builder, ListBuilder, StringBuilder, UInt32Builder,
+        UInt64Builder,
+    },
     datatypes::{Field, Schema},
     record_batch::RecordBatch,
 };
@@ -70,13 +73,9 @@ columns! {
     }
 }
 columns! {
-    TxGasFields {
-        persisted: BooleanBuilder => true,
-        reason_code: Int32Builder => false,
+    SetCodeEvidence {
+        set_code_gas_ordinals: ListBuilder<UInt64Builder> => false,
     }
-}
-columns! {
-    GasFields { reason_code: Int32Builder => false }
 }
 
 impl CallFields {
@@ -115,7 +114,7 @@ impl TxChange {
 }
 
 impl SystemChange {
-    fn append(&mut self, frame: Option<(u32, bool)>, pos: usize, gas: bool) {
+    fn append(&mut self, frame: Option<(u32, bool)>, pos: usize) {
         self.scope.append_value(if frame.is_some() {
             "SYSTEM_CALL"
         } else {
@@ -125,9 +124,8 @@ impl SystemChange {
         self.change_position.append_value(pos as u32);
         self.state_reverted
             .append_option(frame.map(|(_, reverted)| reverted));
-        // A gas observation isn't a persistent state mutation.
         self.persisted
-            .append_option((!gas).then(|| !frame.is_some_and(|(_, reverted)| reverted)));
+            .append_value(!frame.is_some_and(|(_, reverted)| reverted));
     }
 }
 
@@ -139,6 +137,7 @@ pub(super) struct V2 {
     auth: Authorization,
     calls: TxFrame,
     call_fields: CallFields,
+    set_code: SetCodeEvidence,
     preimages: TxFrame,
     call_logs: FrameLogs,
     balances: TxChange,
@@ -146,8 +145,6 @@ pub(super) struct V2 {
     storage: TxChange,
     code: TxChange,
     nonce: TxChange,
-    gas: TxChange,
-    gas_fields: TxGasFields,
     creations: TxChange,
     system: SystemFrame,
     system_fields: CallFields,
@@ -157,8 +154,6 @@ pub(super) struct V2 {
     system_storage: SystemChange,
     system_code: SystemChange,
     system_nonce: SystemChange,
-    system_gas: SystemChange,
-    system_gas_fields: GasFields,
     system_creations: SystemChange,
 }
 
@@ -172,6 +167,7 @@ impl V2 {
             auth: Authorization::new(enc),
             calls: TxFrame::new(enc),
             call_fields: CallFields::new(enc),
+            set_code: SetCodeEvidence::new(enc),
             preimages: TxFrame::new(enc),
             call_logs: FrameLogs::new(false, fork, enc),
             balances: TxChange::new(enc),
@@ -179,8 +175,6 @@ impl V2 {
             storage: TxChange::new(enc),
             code: TxChange::new(enc),
             nonce: TxChange::new(enc),
-            gas: TxChange::new(enc),
-            gas_fields: TxGasFields::new(enc),
             creations: TxChange::new(enc),
             system: SystemFrame::new(enc),
             system_fields: CallFields::new(enc),
@@ -190,8 +184,6 @@ impl V2 {
             system_storage: SystemChange::new(enc),
             system_code: SystemChange::new(enc),
             system_nonce: SystemChange::new(enc),
-            system_gas: SystemChange::new(enc),
-            system_gas_fields: GasFields::new(enc),
             system_creations: SystemChange::new(enc),
         }
     }
@@ -221,10 +213,23 @@ impl V2 {
                     .tx_position
                     .append_value_n(t, receipt.logs.len());
             }
+            // Substreams infers a missing root begin for failed SetCode
+            // transactions. An ordinal in *any* frame can disprove the
+            // inferred boundary. Only that path inspects gas observations.
+            let needs_ordinals = tx.r#type == eth::transaction_trace::Type::TrxTypeSetCode as i32
+                && tx.status != eth::TransactionTraceStatus::Succeeded as i32
+                && tx.calls.first().is_some_and(|root| root.begin_ordinal == 0);
             for (j, call) in tx.calls.iter().enumerate() {
                 let c = j as u32;
                 self.calls.append(t, c);
                 self.call_fields.append(call);
+                let ordinals = &mut self.set_code.set_code_gas_ordinals;
+                if needs_ordinals {
+                    for change in &call.gas_changes {
+                        ordinals.values().append_value(change.ordinal);
+                    }
+                }
+                ordinals.append(true);
                 self.call_logs
                     .append(block.number, Some((t, tx)), c, call, id, event);
                 for _ in 0..call.keccak_preimages.len() {
@@ -243,11 +248,6 @@ impl V2 {
                 for k in 0..call.nonce_changes.len() {
                     self.nonce.append(t, c, k);
                 }
-                for (k, change) in call.gas_changes.iter().enumerate() {
-                    self.gas.append(t, c, k);
-                    self.gas_fields.persisted.append_null();
-                    self.gas_fields.reason_code.append_value(change.reason);
-                }
                 #[allow(deprecated)]
                 for k in 0..call.account_creations.len() {
                     self.creations.append(t, c, k);
@@ -256,11 +256,11 @@ impl V2 {
         }
 
         for (k, change) in block.balance_changes.iter().enumerate() {
-            self.system_balances.append(None, k, false);
+            self.system_balances.append(None, k);
             self.system_balance_fields.append(change);
         }
         for k in 0..block.code_changes.len() {
-            self.system_code.append(None, k, false);
+            self.system_code.append(None, k);
         }
         for (j, call) in block.system_calls.iter().enumerate() {
             let c = j as u32;
@@ -270,27 +270,21 @@ impl V2 {
                 .append(block.number, None, c, call, id, event);
             let frame = Some((c, call.state_reverted));
             for (k, change) in call.balance_changes.iter().enumerate() {
-                self.system_balances.append(frame, k, false);
+                self.system_balances.append(frame, k);
                 self.system_balance_fields.append(change);
             }
             for k in 0..call.code_changes.len() {
-                self.system_code.append(frame, k, false);
+                self.system_code.append(frame, k);
             }
             for k in 0..call.storage_changes.len() {
-                self.system_storage.append(frame, k, false);
+                self.system_storage.append(frame, k);
             }
             for k in 0..call.nonce_changes.len() {
-                self.system_nonce.append(frame, k, false);
-            }
-            for (k, change) in call.gas_changes.iter().enumerate() {
-                self.system_gas.append(frame, k, true);
-                self.system_gas_fields
-                    .reason_code
-                    .append_value(change.reason);
+                self.system_nonce.append(frame, k);
             }
             #[allow(deprecated)]
             for k in 0..call.account_creations.len() {
-                self.system_creations.append(frame, k, false);
+                self.system_creations.append(frame, k);
             }
         }
     }
@@ -345,20 +339,18 @@ impl V2 {
             "access_lists" => columns_for!(access),
             "set_code_authorizations" => columns_for!(auth),
             "logs" => columns_for!(receipt_tx, logs),
-            "calls" => columns_for!(calls, call_fields),
+            "calls" => columns_for!(calls, call_fields, set_code),
             "keccak_preimages" => columns_for!(preimages),
             "balance_changes" => columns_for!(balances, balance_fields),
             "code_changes" => columns_for!(code),
             "storage_changes" => columns_for!(storage),
             "nonce_changes" => columns_for!(nonce),
-            "gas_changes" => columns_for!(gas, gas_fields),
             "account_creations" => columns_for!(creations),
             "system_calls" => columns_for!(system, system_fields),
             "system_balance_changes" => columns_for!(system_balances, system_balance_fields),
             "system_code_changes" => columns_for!(system_code),
             "system_storage_changes" => columns_for!(system_storage),
             "system_nonce_changes" => columns_for!(system_nonce),
-            "system_gas_changes" => columns_for!(system_gas, system_gas_fields),
             "system_account_creations" => columns_for!(system_creations),
             // Already keyed by the zero-based system call position.
             "system_keccak_preimages" => 0,

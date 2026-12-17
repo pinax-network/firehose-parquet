@@ -1,7 +1,7 @@
 # Replay lending positions from raw v2
 
 `fireparq derive lending` is a preview for **one reviewed window, one network
-and one protocol**. It reads the existing [raw v2 lake](chains/evm-v2.md)
+and one protocol**. It reads the [23-table raw v2 lake](chains/evm-v2.md#gas-and-balance-replay)
 through the Delta log. It needs no Firehose connection, RPC or sink. A new
 local root holds the [Delta tables](lending-schemas.md) and a `snapshot.json`
 with the input table identity, pinned version, qualification digest, range

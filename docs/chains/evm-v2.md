@@ -1,6 +1,6 @@
 # Raw EVM v2
 
-Starting with v2.0.0, `fireparq build` writes the [25-table schema](../schemas/evm.md)
+Starting with v2.3.0, `fireparq build` writes the [23-table schema](../schemas/evm.md)
 for every EVM network. It records failed attempts as well as successful
 execution. See [EVM source coverage](evm.md) for tables that can be empty.
 
@@ -19,7 +19,9 @@ All tables are part of the inventory, including on resume. Remove old table
 selection arguments from your commands. The writer rejects
 `--without-extended` and `--exclude-failed-transactions` on EVM.
 
-Keep a 1.x binary for any process that still needs v1. Copying or rebinding
+Keep a 1.x binary for any process that still needs v1. Pin the original
+2.0–2.2 writer and maintenance image for existing 25-table roots. Do not
+remove tables or replace a live backfill plan. Copying or rebinding
 an old root cannot supply the missing fields. Rebuild the desired range
 from Extended blocks and check reader results before switching sources.
 
@@ -81,12 +83,31 @@ ORDER BY block_num, tx_position, call_position, change_position
 LIMIT 20;
 ```
 
+## Gas and balance replay
+
+The 23-table layout omits `gas_changes` and `system_gas_changes`. Transaction
+and receipt gas usage, fee fields and fee-related balance changes remain.
+Firehose block version 5 no longer supplies the two event streams.
+
+Some producers omit the root call's start ordinal. On a non-successful
+SetCode transaction (type 4) with a zero root begin ordinal, the balance
+modules infer the boundary between EIP-7702 authorizations and execution.
+A gas change in any frame can occupy that boundary and invalidate the
+inference. Each transaction frame in this case stores its supplied gas
+ordinals in `calls.set_code_gas_ordinals` in source order, including zeros
+and duplicates. All other calls store an empty list. System frames do
+not participate. An empty list gives no information about gas usage.
+
+For a rebuild, pin one release across all lanes, seal and catch up, and
+verify the new Core balances against the Substreams output before moving
+readers. Keep the prior root intact. A missing evidence column must fail
+the new balance reader even when the source has no recent SetCode rows.
+
 ### Persistence rules, revision 1
 
 `state_reverted` is a frame observation. `persisted` is the mapper's
 classification of a change. True and false mean durable and rolled back
-respectively. Null means insufficient evidence or a gas observation,
-which describes consumption. A no-op can still be classified as durable.
+respectively. Null means insufficient evidence. A no-op can still be classified as durable.
 
 The mapper follows frame reversion for successful transactions and for
 Base account abstraction (type 121), where earlier phases can commit even

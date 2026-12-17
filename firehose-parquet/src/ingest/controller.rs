@@ -178,7 +178,7 @@ pub(super) fn stream_mismatch(
     anyhow::anyhow!("{STREAM_MISMATCH}")
 }
 
-/// Help operators encountering a 1.x root, including open backfill plans.
+/// Help operators encountering a prior EVM root, including open backfill plans.
 /// The inventory is only a diagnostic. Resume still requires full descriptor
 /// equality, including the schema digest of every table.
 pub(super) fn legacy_evm_root(
@@ -187,11 +187,19 @@ pub(super) fn legacy_evm_root(
 ) -> Option<&'static str> {
     use super::state::BlockFamily;
     let additions = ["uncles", "call_logs", "system_call_logs"];
-    (stored.family == BlockFamily::Evm
-        && expected.family == BlockFamily::Evm
-        && additions.iter().all(|name| expected.tables.contains_key(*name)
-            && !stored.tables.contains_key(*name)))
-        .then_some("this dataset uses raw EVM v1. Use a new empty output root for raw EVM v2 or keep this dataset on fireparq 1.x")
+    if stored.family != BlockFamily::Evm || expected.family != BlockFamily::Evm {
+        return None;
+    }
+    if additions
+        .iter()
+        .all(|name| expected.tables.contains_key(*name) && !stored.tables.contains_key(*name))
+    {
+        return Some("this dataset uses raw EVM v1. Use a new empty output root for raw EVM v2 or keep this dataset on fireparq 1.x");
+    }
+    let gas = ["gas_changes", "system_gas_changes"];
+    (additions.iter().all(|name| stored.tables.contains_key(*name) && expected.tables.contains_key(*name))
+        && gas.iter().all(|name| stored.tables.contains_key(*name) && !expected.tables.contains_key(*name)))
+        .then_some("this raw EVM dataset includes gas-change tables. Keep the original writer pinned to its 2.0–2.2 release or rebuild with fireparq 2.3 in a new empty output root. Do not delete individual tables")
 }
 
 impl<'a, M: MirrorAction> TransactionController<'a, M> {

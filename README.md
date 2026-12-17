@@ -40,15 +40,16 @@ tables.
 
 ## Raw EVM v2
 
-**Starting with v2.0.0, every EVM build writes the same [25 raw tables](docs/schemas/evm.md).**
+**Starting with v2.3.0, every EVM build writes the same [23 raw tables](docs/schemas/evm.md).**
 The writer reads Extended Firehose blocks, including failed transactions,
 reverted changes, uncle headers, frame logs and both Keccak preimage maps.
 Use `persisted IS TRUE` to select changes classified as durable.
 
-When upgrading, give each network a **new empty root and its own cursor**.
-Rebuild the history you need from Extended blocks. Keep any process that
-still writes a v1 dataset pinned to its 1.x release. A v2 writer refuses
-to append to a v1 root.
+For each network, rebuild into a **new empty root and its own cursor**.
+Keep existing 25-table roots on their pinned 2.0–2.2 releases and v1 roots
+on 1.x. The [new layout](docs/chains/evm-v2.md#gas-and-balance-replay)
+retains transaction gas usage and the call evidence needed for balance
+replay without storing the two per-event gas tables.
 
 ```sh
 fireparq build --network mainnet --start-block 26049570 --stop-block 26049580 \
@@ -204,15 +205,15 @@ Each GitHub release attaches the `fireparq` binary for Linux and macOS
 (`x86_64` and `aarch64`), with build provenance attestations:
 
 ```bash
-curl -LO https://github.com/pinax-network/firehose-parquet/releases/download/v2.2.0/fireparq-linux-x86_64.tar.gz
+curl -LO https://github.com/pinax-network/firehose-parquet/releases/download/v2.3.0/fireparq-linux-x86_64.tar.gz
 tar xzf fireparq-linux-x86_64.tar.gz
 ./fireparq-linux-x86_64/fireparq --version
 ```
 
 Each release also publishes the image `ghcr.io/pinax-network/firehose-parquet`
 to GitHub Container Registry, with `fireparq` as its entrypoint
-([Docker](docs/getting-started.md#docker)); this release is tagged `2.2.0`,
-`2.2`, `2` and `latest`. The writer runs it as `fireparq build`, the
+([Docker](docs/getting-started.md#docker)); this release is tagged `2.3.0`,
+`2.3`, `2` and `latest`. The writer runs it as `fireparq build`, the
 [Delta maintenance](docs/delta-maintenance.md) job as `fireparq maintenance`
 and the [derived tables](docs/derived-tables.md) job as `fireparq derive`.
 
@@ -321,7 +322,7 @@ the derived tables' CronJobs.
 | | [Audit records](docs/audit/README.md) | Implementation and validation records of the September 2026 audit (#463) |
 | Development | [Development](docs/development.md) | Build and test, repository structure, CLI architecture |
 | | [Repository navigation](docs/repo-navigation.md) | Module map, data flow and where to edit |
-| Releases | [v2.2.0](docs/releases/v2.2.0.md), [v2.1.0](docs/releases/v2.1.0.md), [v2.0.0](docs/releases/v2.0.0.md), [v1.11.1](docs/releases/v1.11.1.md), [v1.11.0](docs/releases/v1.11.0.md), [v1.10.0](docs/releases/v1.10.0.md), [v1.9.0](docs/releases/v1.9.0.md), [v1.8.0](docs/releases/v1.8.0.md), [v1.7.0](docs/releases/v1.7.0.md), [v1.6.0](docs/releases/v1.6.0.md), [v1.5.1](docs/releases/v1.5.1.md), [v1.5.0](docs/releases/v1.5.0.md), [v1.4.0](docs/releases/v1.4.0.md), [v1.3.1](docs/releases/v1.3.1.md), [v1.3.0](docs/releases/v1.3.0.md), [v1.2.0](docs/releases/v1.2.0.md), [v1.1.2](docs/releases/v1.1.2.md), [v1.1.1](docs/releases/v1.1.1.md), [v1.1.0](docs/releases/v1.1.0.md), [v1.0.7](docs/releases/v1.0.7.md), [v1.0.6](docs/releases/v1.0.6.md), [v1.0.5](docs/releases/v1.0.5.md), [v1.0.4](docs/releases/v1.0.4.md), [v1.0.3](docs/releases/v1.0.3.md), [v1.0.2](docs/releases/v1.0.2.md), [v1.0.1](docs/releases/v1.0.1.md), [v1.0.0](docs/releases/v1.0.0.md) | Release notes; v1.0.0 has the [upgrade guide](docs/releases/v1.0.0.md#upgrade-guide-read-first) from v0.7 |
+| Releases | [v2.3.0](docs/releases/v2.3.0.md), [v2.2.0](docs/releases/v2.2.0.md), [v2.1.0](docs/releases/v2.1.0.md), [v2.0.0](docs/releases/v2.0.0.md), [v1.11.1](docs/releases/v1.11.1.md), [v1.11.0](docs/releases/v1.11.0.md), [v1.10.0](docs/releases/v1.10.0.md), [v1.9.0](docs/releases/v1.9.0.md), [v1.8.0](docs/releases/v1.8.0.md), [v1.7.0](docs/releases/v1.7.0.md), [v1.6.0](docs/releases/v1.6.0.md), [v1.5.1](docs/releases/v1.5.1.md), [v1.5.0](docs/releases/v1.5.0.md), [v1.4.0](docs/releases/v1.4.0.md), [v1.3.1](docs/releases/v1.3.1.md), [v1.3.0](docs/releases/v1.3.0.md), [v1.2.0](docs/releases/v1.2.0.md), [v1.1.2](docs/releases/v1.1.2.md), [v1.1.1](docs/releases/v1.1.1.md), [v1.1.0](docs/releases/v1.1.0.md), [v1.0.7](docs/releases/v1.0.7.md), [v1.0.6](docs/releases/v1.0.6.md), [v1.0.5](docs/releases/v1.0.5.md), [v1.0.4](docs/releases/v1.0.4.md), [v1.0.3](docs/releases/v1.0.3.md), [v1.0.2](docs/releases/v1.0.2.md), [v1.0.1](docs/releases/v1.0.1.md), [v1.0.0](docs/releases/v1.0.0.md) | Release notes; v1.0.0 has the [upgrade guide](docs/releases/v1.0.0.md#upgrade-guide-read-first) from v0.7 |
 | | [Unreleased](docs/releases/unreleased.md), [all releases](docs/releases/) | Changes since the last release, and older notes |
 
 ## License

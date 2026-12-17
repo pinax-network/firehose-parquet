@@ -13,6 +13,33 @@ updates. Full-history coverage and independent chain-state accuracy remain unver
 | Unichain | 66285205–66285243 | 66371605–66371645 | 756 | 24 | 24 | 24 |
 | Total | | | 8,746 | 10,384 | 10,443 | 10,446 |
 
+## 23-table replay on 2026-12-17
+
+We replayed all eight windows into fresh 2.3.0 candidate roots from the
+same saved Extended blocks. All 23 tables were present. We resumed each
+window and reran its completed range without another stream request.
+The 8,746 native and 10,446 ERC-20 rows matched the pinned modules and
+the per-block digests in [v078.csv](v078.csv). There were no missing,
+extra or duplicate rows.
+
+All 91,004 calls in these windows carried an empty
+`set_code_gas_ordinals` list. This sample alone cannot test the occupied
+boundary check. The [SetCode regression](../../../blocks/tests/derive_raw_balances.rs)
+compares an accepted transaction against a second trace with a child
+gas ordinal at the inferred boundary. Both Core readers reject the
+collision as the direct Extended projections do, before publishing rows.
+[Mapper tests](../../../blocks/tests/evm_v2.rs) cover zero and repeated
+ordinals, input order and a known root boundary.
+
+We also replayed a synthetic two-block dataset with 42 calls and 145
+ordinals, including duplicates and the maximum signed 64-bit value.
+We compared each list with the source through Delta before compaction,
+after combining two files and after repairing deliberately reversed input
+order in an isolated copy. The lists and both balance projections agreed
+at each step. Compaction on the eight real windows also preserved all
+19,192 rows. These checks exercise the reader and maintenance paths.
+They do not measure production storage savings.
+
 ## ERC-20 revision 3
 
 [v078.csv](v078.csv) uses the [merged Linux packages](https://github.com/pinax-network/substreams-evm-balances/tree/0e93a206222442553b3465e4258a8eec4a68d7bb/spkg)

@@ -240,7 +240,18 @@ impl RawBlock {
                 if tx.calls.len() >= trace.calls {
                     return Err("extra call in raw v2 transaction".into());
                 }
-                tx.calls.push(frame(r, self.projection)?);
+                let call = frame(r, self.projection)?;
+                // A failed SetCode transaction with no recorded root begin
+                // checks the candidate ordinal across every frame, even a
+                // reverted child. Other traces must have empty lists.
+                if !call.gas_changes.is_empty()
+                    && (tx.r#type != eth::transaction_trace::Type::TrxTypeSetCode as i32
+                        || tx.status == eth::TransactionTraceStatus::Succeeded as i32
+                        || tx.calls.first().unwrap_or(&call).begin_ordinal != 0)
+                {
+                    return Err("unexpected set_code_gas_ordinals on raw v2 call".into());
+                }
+                tx.calls.push(call);
             }
             _ => {
                 let call = tx
@@ -384,6 +395,7 @@ fn frame(r: &Row<'_>, projection: Projection) -> Result<eth::Call> {
         input: r.bytes("input")?,
         state_reverted: r.flag("state_reverted")?,
         suicide: r.flag("suicide")?,
+        gas_changes: r.set_code_gas_changes()?,
         begin_ordinal: r.unsigned("begin_ordinal")?,
         end_ordinal: r.unsigned("end_ordinal")?,
         ..Default::default()
@@ -482,13 +494,6 @@ fn effect(table: &str, r: &Row<'_>, call: &mut eth::Call, projection: Projection
             creations.push(eth::AccountCreation {
                 account: r.bytes("account")?,
                 ordinal,
-            });
-        }
-        "gas_changes" => {
-            r.position("change_position", call.gas_changes.len())?;
-            call.gas_changes.push(eth::GasChange {
-                ordinal,
-                ..Default::default()
             });
         }
         "code_changes" | "system_code_changes" => {

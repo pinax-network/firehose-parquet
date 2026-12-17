@@ -59,7 +59,9 @@ fn project(bytes: &[u8], enc: EncodeBytes, fork: bool) -> HashMap<String, Record
         }
     }
     let batches = m.flush().unwrap();
-    assert_eq!(batches.len(), 25);
+    assert_eq!(batches.len(), 23);
+    assert!(!batches.contains_key("gas_changes"));
+    assert!(!batches.contains_key("system_gas_changes"));
     assert_eq!(batches.values().map(|b| b.num_rows()).sum::<usize>(), total);
     assert_eq!(batches.values().map(|b| b.num_rows()).max().unwrap(), max);
     assert_eq!(m.total_rows(), 0);
@@ -225,7 +227,9 @@ fn every_table_survives_delta_conversion_and_repeated_source_indexes() {
             verdicts(&b["system_code_changes"]),
             [Some(true), Some(true), Some(false)]
         );
-        assert_eq!(verdicts(&b["gas_changes"]), [None, None]);
+        assert!(b["system_calls"]
+            .column_by_name("set_code_gas_ordinals")
+            .is_none());
         assert_eq!(
             column::<Int32Array>(&b["calls"], "call_type_code").value(0),
             880
@@ -312,5 +316,49 @@ fn mainnet_preserves_every_call_log_change_and_preimage() {
         ),
     ] {
         assert_eq!(b[table].num_rows(), count, "{table}");
+    }
+}
+
+#[test]
+fn only_unresolved_failed_set_code_keeps_per_frame_gas_ordinals() {
+    use eth::{transaction_trace::Type, TransactionTraceStatus as Status};
+    let mut block = fixture();
+    let mut failed = block.transaction_traces.remove(0);
+    failed.r#type = Type::TrxTypeSetCode as i32;
+    failed.status = Status::Reverted as i32;
+    failed.calls[0].begin_ordinal = 0;
+    let changes = |ordinals: &[u64]| {
+        ordinals
+            .iter()
+            .map(|&ordinal| eth::GasChange {
+                ordinal,
+                ..Default::default()
+            })
+            .collect()
+    };
+    failed.calls[0].gas_changes = changes(&[0, 11, 11]);
+    failed.calls[1].gas_changes = changes(&[23, 17]);
+    let mut ordinary = failed.clone();
+    ordinary.r#type = Type::TrxTypeLegacy as i32;
+    let mut recorded = failed.clone();
+    recorded.calls[0].begin_ordinal = 5;
+    let mut successful = failed.clone();
+    successful.status = Status::Succeeded as i32;
+    let mut missing = failed.clone();
+    missing.status = Status::Failed as i32;
+    missing.calls[0].gas_changes.clear();
+    block.transaction_traces = vec![ordinary, failed, recorded, successful, missing];
+    for enc in [EncodeBytes::Hex, EncodeBytes::Binary] {
+        let b = project(&block.encode_to_vec(), enc, false);
+        let lists = column::<ListArray>(&b["calls"], "set_code_gas_ordinals");
+        assert_eq!(lists.null_count(), 0);
+        assert_eq!(lists.value_offsets(), &[0, 0, 0, 3, 5, 5, 5, 5, 5, 5, 7]);
+        let values = lists
+            .values()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(values.null_count(), 0);
+        assert_eq!(values.values().as_ref(), &[0, 11, 11, 23, 17, 23, 17]);
     }
 }

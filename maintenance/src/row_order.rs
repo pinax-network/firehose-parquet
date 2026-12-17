@@ -62,12 +62,11 @@ pub fn row_order_key(table: &str) -> Option<&'static [KeyPart]> {
         ],
         "system_keccak_preimages" => &[Column("system_call_index"), Column("hash")],
         "balance_changes" | "code_changes" | "storage_changes" | "nonce_changes"
-        | "gas_changes" | "account_creations" => CHANGE_ORDER,
+        | "account_creations" => CHANGE_ORDER,
         "system_balance_changes"
         | "system_code_changes"
         | "system_storage_changes"
         | "system_nonce_changes"
-        | "system_gas_changes"
         | "system_account_creations" => SYSTEM_CHANGE_ORDER,
         _ => return None,
     })
@@ -94,7 +93,7 @@ pub fn row_order_for_schema(
 }
 
 /// The tables [`row_order_key`] knows, the EVM tables of `fireparq build`.
-pub const EVM_TABLES: [&str; 25] = [
+pub const EVM_TABLES: [&str; 23] = [
     "blocks",
     "transactions",
     "logs",
@@ -106,7 +105,6 @@ pub const EVM_TABLES: [&str; 25] = [
     "code_changes",
     "storage_changes",
     "nonce_changes",
-    "gas_changes",
     "account_creations",
     "keccak_preimages",
     "system_calls",
@@ -114,7 +112,6 @@ pub const EVM_TABLES: [&str; 25] = [
     "system_code_changes",
     "system_storage_changes",
     "system_nonce_changes",
-    "system_gas_changes",
     "system_account_creations",
     "system_keccak_preimages",
     "uncles",

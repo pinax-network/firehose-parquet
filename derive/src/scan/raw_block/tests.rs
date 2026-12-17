@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use deltalake_core::arrow::array::{
-    Array, ArrayRef, BooleanArray, Decimal128Array, Int32Array, Int64Array, ListBuilder,
-    StringArray, StringBuilder, TimestampMicrosecondArray,
+    Array, ArrayRef, BooleanArray, Decimal128Array, Int32Array, Int64Array, Int64Builder,
+    ListBuilder, StringArray, StringBuilder, TimestampMicrosecondArray,
 };
 
 use super::*;
@@ -10,6 +10,24 @@ use crate::tables::ColumnType;
 
 fn col(values: impl Array + 'static) -> ArrayRef {
     Arc::new(values)
+}
+
+fn ordinals(values: &[i64]) -> ArrayRef {
+    let mut builder = ListBuilder::new(Int64Builder::new());
+    builder.values().append_slice(values);
+    builder.append(true);
+    col(builder.finish())
+}
+
+#[test]
+fn all_balance_projections_use_only_call_local_gas_evidence() {
+    for sources in [tables(true, false), tables(false, true), tables_qualified()] {
+        assert!(!sources.iter().any(|s| s.name.ends_with("gas_changes")));
+        let calls = sources.iter().find(|s| s.name == "calls").unwrap();
+        let field = calls.column("set_code_gas_ordinals").unwrap();
+        assert_eq!(field.ty, ColumnType::Longs);
+        assert!(!field.nullable);
+    }
 }
 
 #[test]
@@ -79,6 +97,7 @@ fn sample(table: &str, edits: &[(&str, ArrayRef)]) -> RecordBatch {
                     _ => 0,
                 }])),
                 ColumnType::Integer => col(Int32Array::from(vec![0])),
+                ColumnType::Longs => ordinals(&[]),
                 ColumnType::Timestamp => {
                     col(TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC"))
                 }
@@ -281,7 +300,7 @@ fn an_ordinal_is_not_a_list_position() {
     let mut call = eth::Call::default();
     let mut append = |row| {
         effect(
-            "gas_changes",
+            "storage_changes",
             &Row(&batch, row),
             &mut call,
             Projection::Native,
@@ -291,5 +310,61 @@ fn an_ordinal_is_not_a_list_position() {
     assert!(append(0).is_err());
     append(1).unwrap();
     assert!(append(2).is_err());
-    assert_eq!(call.gas_changes.len(), 2);
+    assert_eq!(call.storage_changes.len(), 2);
+}
+
+#[test]
+fn missing_null_or_negative_set_code_ordinals_fail_closed() {
+    let missing =
+        RecordBatch::try_from_iter([("ordinal", col(Int64Array::from(vec![0])))]).unwrap();
+    assert!(Row(&missing, 0).set_code_gas_changes().is_err());
+    let mut builder = ListBuilder::new(Int64Builder::new());
+    builder.append(false);
+    builder.values().append_null();
+    builder.append(true);
+    builder.values().append_value(-1);
+    builder.append(true);
+    builder.values().append_slice(&[8, 0, 8, 5]);
+    builder.append(true);
+    let batch =
+        RecordBatch::try_from_iter([("set_code_gas_ordinals", col(builder.finish()))]).unwrap();
+    for row in 0..3 {
+        assert!(Row(&batch, row).set_code_gas_changes().is_err());
+    }
+    let restored = Row(&batch, 3).set_code_gas_changes().unwrap();
+    assert_eq!(
+        restored.iter().map(|c| c.ordinal).collect::<Vec<_>>(),
+        [8, 0, 8, 5]
+    );
+}
+
+#[test]
+fn gas_evidence_requires_an_unrecorded_root_on_failed_set_code() {
+    let call = |begin| {
+        sample(
+            "calls",
+            &[
+                ("begin_ordinal", col(Int64Array::from(vec![begin]))),
+                ("set_code_gas_ordinals", ordinals(&[8])),
+            ],
+        )
+    };
+    let succeeded = eth::TransactionTraceStatus::Succeeded as i32;
+    let reverted = eth::TransactionTraceStatus::Reverted as i32;
+    let set_code = eth::transaction_trace::Type::TrxTypeSetCode as i32;
+    let mut raw = RawBlock::new_qualified(&sample("blocks", &[]), 0).unwrap();
+    raw.push("transactions", &sample("transactions", &[]), 0)
+        .unwrap();
+    raw.block.transaction_traces[0].status = reverted;
+    assert!(raw.push("calls", &call(0), 0).is_err());
+    raw.block.transaction_traces[0].r#type = set_code;
+    assert!(raw.push("calls", &call(1), 0).is_err());
+    raw.block.transaction_traces[0].status = succeeded;
+    assert!(raw.push("calls", &call(0), 0).is_err());
+    raw.block.transaction_traces[0].status = reverted;
+    raw.push("calls", &call(0), 0).unwrap();
+    assert_eq!(
+        raw.block.transaction_traces[0].calls[0].gas_changes[0].ordinal,
+        8
+    );
 }
