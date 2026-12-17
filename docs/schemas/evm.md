@@ -9,7 +9,7 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 - Columns typed `string` (hex) or `array<string>` (hex) hold binary values written as text in that encoding.
 - `fork_step` and `stream_ordinal` are listed where they sit on non-final streams (`--final-blocks-only=false`); with the default `--final-blocks-only=true` they are absent.
 - Types are the Delta types of the data files; [Delta type mapping](#delta-type-mapping) lists how each mapper column gets its type.
-- All 25 raw EVM tables require EXTENDED blocks. Failed transactions and reverted frame observations are retained. Use a dedicated v2 dataset root.
+- All 23 raw EVM tables require EXTENDED blocks. Failed transactions and reverted frame observations are retained. Use a dedicated v2 dataset root.
 - Use block identity, `tx_position` and `call_position` to identify a transaction frame. Use block identity and `system_call_index` for system frames. Positions are zero-based. Include `stream_ordinal` on non-final streams.
 - Use `logs` for receipt events. Both frame log tables preserve original executions, including reverted entries. A failed transaction can still commit selected state changes.
 
@@ -23,12 +23,11 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | [`withdrawals`](#withdrawals) | 13 | Always. |
 | [`access_lists`](#access_lists) | 14 | Always. |
 | [`set_code_authorizations`](#set_code_authorizations) | 21 | Always. |
-| [`calls`](#calls) | 37 | Always. |
+| [`calls`](#calls) | 38 | Always. |
 | [`balance_changes`](#balance_changes) | 24 | Always. |
 | [`code_changes`](#code_changes) | 22 | Always. |
 | [`storage_changes`](#storage_changes) | 21 | Always. |
 | [`nonce_changes`](#nonce_changes) | 20 | Always. |
-| [`gas_changes`](#gas_changes) | 21 | Always. |
 | [`account_creations`](#account_creations) | 18 | Always. |
 | [`keccak_preimages`](#keccak_preimages) | 15 | Always. |
 | [`system_calls`](#system_calls) | 34 | Always. |
@@ -36,7 +35,6 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | [`system_code_changes`](#system_code_changes) | 20 | Always. |
 | [`system_storage_changes`](#system_storage_changes) | 19 | Always. |
 | [`system_nonce_changes`](#system_nonce_changes) | 18 | Always. |
-| [`system_gas_changes`](#system_gas_changes) | 19 | Always. |
 | [`system_account_creations`](#system_account_creations) | 16 | Always. |
 | [`system_keccak_preimages`](#system_keccak_preimages) | 13 | Always. |
 | [`uncles`](#uncles) | 38 | Always. |
@@ -298,6 +296,7 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | `address_delegates_to_present` | `boolean` | no | |
 | `input_truncated` | `boolean` | no | Producer truncation flag. False can also reflect a legacy producer without this flag. |
 | `return_data_truncated` | `boolean` | no | Producer truncation flag. False can also reflect a legacy producer without this flag. |
+| `set_code_gas_ordinals` | `array<non-null long>` | no | Per-frame gas-change ordinals in source order, only for non-successful EIP-7702 SetCode transactions missing the root begin ordinal. Empty otherwise. Used to check the inferred execution boundary. |
 
 ## `balance_changes`
 
@@ -320,7 +319,7 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | `new_value` | `string` | no | |
 | `reason` | `string` | no | |
 | `state_reverted` | `boolean` | no | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
 | `tx_position` | `long` | no | Position in the block's transaction trace list. |
@@ -352,7 +351,7 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | `old_code` | `string` (hex) | no | |
 | `new_code` | `string` (hex) | no | |
 | `state_reverted` | `boolean` | no | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
 | `tx_position` | `long` | no | Position in the block's transaction trace list. |
@@ -380,7 +379,7 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | `old_value` | `string` (hex) | no | |
 | `new_value` | `string` (hex) | no | |
 | `state_reverted` | `boolean` | no | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
 | `tx_position` | `long` | no | Position in the block's transaction trace list. |
@@ -407,40 +406,12 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | `old_value` | `long` | no | |
 | `new_value` | `long` | no | |
 | `state_reverted` | `boolean` | no | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
 | `tx_position` | `long` | no | Position in the block's transaction trace list. |
 | `call_position` | `long` | no | Position in the transaction's call list. Retain the producer's call_index separately. |
 | `change_position` | `long` | no | Position within the owning change list, including repeated and reverted observations. |
-
-## `gas_changes`
-
-| Column | Type | Nullable | Description |
-|---|---|---|---|
-| `block_num` | `long` | no | Block number (Firehose block metadata). |
-| `block_id` | `string` (hex) | no | Block id (hash), in the chain's byte encoding. |
-| `parent_num` | `long` | no | Parent block number (Firehose block metadata). |
-| `parent_id` | `string` (hex) | no | Parent block id, in the chain's byte encoding. |
-| `lib_num` | `long` | no | Last irreversible block number reported with the block. |
-| `timestamp` | `timestamp` | no | Block time, UTC, millisecond precision (stored in microseconds). |
-| `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `block_number` | `long` | no | |
-| `tx_hash` | `string` (hex) | no | |
-| `tx_index` | `long` | no | |
-| `call_index` | `long` | no | |
-| `ordinal` | `long` | no | |
-| `old_value` | `long` | no | |
-| `new_value` | `long` | no | |
-| `reason` | `string` | no | |
-| `state_reverted` | `boolean` | no | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
-| `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
-| `tx_position` | `long` | no | Position in the block's transaction trace list. |
-| `call_position` | `long` | no | Position in the transaction's call list. Retain the producer's call_index separately. |
-| `change_position` | `long` | no | Position within the owning change list, including repeated and reverted observations. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
-| `reason_code` | `integer` | no | Numeric enum value from the source, including unrecognized values. |
 
 ## `account_creations`
 
@@ -460,7 +431,7 @@ Generated from the `evm` mapper; do not edit by hand. Regenerate with `cargo run
 | `ordinal` | `long` | no | |
 | `account` | `string` (hex) | no | |
 | `state_reverted` | `boolean` | no | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
 | `tx_position` | `long` | no | Position in the block's transaction trace list. |
@@ -560,7 +531,7 @@ System table: block-level events without `tx_hash`.
 | `system_call_index` | `long` | yes | Position in the block's system call list. Null for changes made at block scope. |
 | `change_position` | `long` | no | Position within the owning change list, including repeated and reverted observations. |
 | `state_reverted` | `boolean` | yes | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 | `old_value_present` | `boolean` | no | |
 | `new_value_present` | `boolean` | no | |
 | `reason_code` | `integer` | no | Numeric enum value from the source, including unrecognized values. |
@@ -592,7 +563,7 @@ System table: block-level events without `tx_hash`.
 | `system_call_index` | `long` | yes | Position in the block's system call list. Null for changes made at block scope. |
 | `change_position` | `long` | no | Position within the owning change list, including repeated and reverted observations. |
 | `state_reverted` | `boolean` | yes | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 
 ## `system_storage_changes`
 
@@ -620,7 +591,7 @@ System table: block-level events without `tx_hash`.
 | `system_call_index` | `long` | yes | Position in the block's system call list. Null for changes made at block scope. |
 | `change_position` | `long` | no | Position within the owning change list, including repeated and reverted observations. |
 | `state_reverted` | `boolean` | yes | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 
 ## `system_nonce_changes`
 
@@ -647,35 +618,7 @@ System table: block-level events without `tx_hash`.
 | `system_call_index` | `long` | yes | Position in the block's system call list. Null for changes made at block scope. |
 | `change_position` | `long` | no | Position within the owning change list, including repeated and reverted observations. |
 | `state_reverted` | `boolean` | yes | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
-
-## `system_gas_changes`
-
-System table: block-level events without `tx_hash`.
-
-| Column | Type | Nullable | Description |
-|---|---|---|---|
-| `block_num` | `long` | no | Block number (Firehose block metadata). |
-| `block_id` | `string` (hex) | no | Block id (hash), in the chain's byte encoding. |
-| `parent_num` | `long` | no | Parent block number (Firehose block metadata). |
-| `parent_id` | `string` (hex) | no | Parent block id, in the chain's byte encoding. |
-| `lib_num` | `long` | no | Last irreversible block number reported with the block. |
-| `timestamp` | `timestamp` | no | Block time, UTC, millisecond precision (stored in microseconds). |
-| `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `block_number` | `long` | no | |
-| `call_index` | `long` | yes | |
-| `ordinal` | `long` | no | |
-| `old_value` | `long` | no | |
-| `new_value` | `long` | no | |
-| `reason` | `string` | no | |
-| `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
-| `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
-| `scope` | `string` | no | BLOCK for block-level changes or SYSTEM_CALL for frame-local changes. |
-| `system_call_index` | `long` | yes | Position in the block's system call list. Null for changes made at block scope. |
-| `change_position` | `long` | no | Position within the owning change list, including repeated and reverted observations. |
-| `state_reverted` | `boolean` | yes | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
-| `reason_code` | `integer` | no | Numeric enum value from the source, including unrecognized values. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 
 ## `system_account_creations`
 
@@ -700,7 +643,7 @@ System table: block-level events without `tx_hash`.
 | `system_call_index` | `long` | yes | Position in the block's system call list. Null for changes made at block scope. |
 | `change_position` | `long` | no | Position within the owning change list, including repeated and reverted observations. |
 | `state_reverted` | `boolean` | yes | Producer's frame-level rollback flag, independent of the effect of an individual change. |
-| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable, including gas observations. |
+| `persisted` | `boolean` | yes | Persistence verdict for this change. Null when unknown or inapplicable. |
 
 ## `system_keccak_preimages`
 
@@ -838,10 +781,11 @@ The mapper builds Arrow types; every flush maps them onto the Delta types above 
 
 | Mapper Arrow type | Delta type | Conversion | Columns |
 |---|---|---|---|
-| `UInt64` | `long` | checked: a value above 9,223,372,036,854,775,807 (`i64::MAX`) refuses the flush before anything is written | `block_num`; `parent_num`; `lib_num`; `number` (`blocks`, `uncles`); `gas_used` (`blocks`, `transactions`, `uncles`); `gas_limit` (`blocks`, `transactions`, `calls`, `system_calls`, `uncles`); `size` (`blocks`); `blob_gas_used` (`blocks`, `transactions`, `uncles`); `excess_blob_gas` (`blocks`, `uncles`); `stream_ordinal`; `payload_length` (`blocks`); `header_number` (`blocks`); `slot_number` (`blocks`, `uncles`); `morph_next_l1_msg_index` (`blocks`, `uncles`); `block_number` (every table but `blocks`); `nonce` (`transactions`); `cumulative_gas_used` (`transactions`); `blob_gas` (`transactions`); `begin_ordinal` (`transactions`, `calls`, `system_calls`, `system_keccak_preimages`); `end_ordinal` (`transactions`, `calls`, `system_calls`); `committed_phases` (`transactions`); `ordinal` (`logs`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_gas_changes`, `system_account_creations`, `call_logs`, `system_call_logs`); `index` (`withdrawals`); `validator_index` (`withdrawals`); `gas_consumed` (`calls`, `system_calls`); `old_value` (`nonce_changes`, `gas_changes`, `system_nonce_changes`, `system_gas_changes`); `new_value` (`nonce_changes`, `gas_changes`, `system_nonce_changes`, `system_gas_changes`) |
+| `UInt64` | `long` | checked: a value above 9,223,372,036,854,775,807 (`i64::MAX`) refuses the flush before anything is written | `block_num`; `parent_num`; `lib_num`; `number` (`blocks`, `uncles`); `gas_used` (`blocks`, `transactions`, `uncles`); `gas_limit` (`blocks`, `transactions`, `calls`, `system_calls`, `uncles`); `size` (`blocks`); `blob_gas_used` (`blocks`, `transactions`, `uncles`); `excess_blob_gas` (`blocks`, `uncles`); `stream_ordinal`; `payload_length` (`blocks`); `header_number` (`blocks`); `slot_number` (`blocks`, `uncles`); `morph_next_l1_msg_index` (`blocks`, `uncles`); `block_number` (every table but `blocks`); `nonce` (`transactions`); `cumulative_gas_used` (`transactions`); `blob_gas` (`transactions`); `begin_ordinal` (`transactions`, `calls`, `system_calls`, `system_keccak_preimages`); `end_ordinal` (`transactions`, `calls`, `system_calls`); `committed_phases` (`transactions`); `ordinal` (`logs`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `account_creations`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_account_creations`, `call_logs`, `system_call_logs`); `index` (`withdrawals`); `validator_index` (`withdrawals`); `gas_consumed` (`calls`, `system_calls`); `old_value` (`nonce_changes`, `system_nonce_changes`); `new_value` (`nonce_changes`, `system_nonce_changes`) |
+| `List<non-null UInt64>` | `array<non-null long>` | checked: a value above 9,223,372,036,854,775,807 (`i64::MAX`) refuses the flush before anything is written | `set_code_gas_ordinals` (`calls`) |
 | `UInt64` | `decimal(20,0)` | exact: every 64-bit unsigned value fits (currency amounts, and values a sender or signer chooses without a range check) | `nonce` (`blocks`, `set_code_authorizations`, `uncles`); `amount_gwei` (`withdrawals`) |
-| `UInt32` | `long` | lossless | `num_transactions` (`blocks`); `num_uncles` (`blocks`); `index` (`transactions`); `tx_position` (`transactions`, `logs`, `access_lists`, `set_code_authorizations`, `calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `keccak_preimages`, `call_logs`); `num_calls` (`transactions`); `num_logs` (`transactions`); `num_call_phases` (`transactions`); `tx_index` (`logs`, `access_lists`, `set_code_authorizations`, `calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `keccak_preimages`, `call_logs`); `log_index` (`logs`, `call_logs`, `system_call_logs`); `block_index` (`logs`, `call_logs`, `system_call_logs`); `receipt_log_position` (`logs`); `call_position` (`logs`, `calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `keccak_preimages`, `call_logs`); `call_log_position` (`logs`, `call_logs`, `system_call_logs`); `withdrawal_position` (`withdrawals`); `access_index` (`access_lists`); `authorization_index` (`set_code_authorizations`); `v` (`set_code_authorizations`); `call_index` (`calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `keccak_preimages`, `system_calls`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_gas_changes`, `system_account_creations`, `system_keccak_preimages`, `call_logs`, `system_call_logs`); `parent_index` (`calls`, `system_calls`); `depth` (`calls`, `system_calls`); `change_position` (`balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `gas_changes`, `account_creations`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_gas_changes`, `system_account_creations`); `system_call_index` (`system_calls`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_gas_changes`, `system_account_creations`, `system_keccak_preimages`, `system_call_logs`); `uncle_position` (`uncles`) |
-| `Dictionary(Int32, Utf8)` | `string` | the same labels; Parquet still dictionary-encodes the pages | `detail_level` (`blocks`); `type` (`transactions`); `status` (`transactions`); `call_type` (`calls`, `system_calls`); `reason` (`balance_changes`, `gas_changes`, `system_balance_changes`, `system_gas_changes`) |
+| `UInt32` | `long` | lossless | `num_transactions` (`blocks`); `num_uncles` (`blocks`); `index` (`transactions`); `tx_position` (`transactions`, `logs`, `access_lists`, `set_code_authorizations`, `calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `account_creations`, `keccak_preimages`, `call_logs`); `num_calls` (`transactions`); `num_logs` (`transactions`); `num_call_phases` (`transactions`); `tx_index` (`logs`, `access_lists`, `set_code_authorizations`, `calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `account_creations`, `keccak_preimages`, `call_logs`); `log_index` (`logs`, `call_logs`, `system_call_logs`); `block_index` (`logs`, `call_logs`, `system_call_logs`); `receipt_log_position` (`logs`); `call_position` (`logs`, `calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `account_creations`, `keccak_preimages`, `call_logs`); `call_log_position` (`logs`, `call_logs`, `system_call_logs`); `withdrawal_position` (`withdrawals`); `access_index` (`access_lists`); `authorization_index` (`set_code_authorizations`); `v` (`set_code_authorizations`); `call_index` (`calls`, `balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `account_creations`, `keccak_preimages`, `system_calls`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_account_creations`, `system_keccak_preimages`, `call_logs`, `system_call_logs`); `parent_index` (`calls`, `system_calls`); `depth` (`calls`, `system_calls`); `change_position` (`balance_changes`, `code_changes`, `storage_changes`, `nonce_changes`, `account_creations`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_account_creations`); `system_call_index` (`system_calls`, `system_balance_changes`, `system_code_changes`, `system_storage_changes`, `system_nonce_changes`, `system_account_creations`, `system_keccak_preimages`, `system_call_logs`); `uncle_position` (`uncles`) |
+| `Dictionary(Int32, Utf8)` | `string` | the same labels; Parquet still dictionary-encodes the pages | `detail_level` (`blocks`); `type` (`transactions`); `status` (`transactions`); `call_type` (`calls`, `system_calls`); `reason` (`balance_changes`, `system_balance_changes`) |
 | `Timestamp(Millisecond, "UTC")` | `timestamp` | the same instant, stored as `TIMESTAMP(MICROS, UTC)` (whole milliseconds) | `timestamp` |
 | `date` column (`Date32`) | partition column | stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files | `date` |
 

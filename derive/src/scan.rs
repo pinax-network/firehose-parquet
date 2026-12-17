@@ -412,12 +412,15 @@ fn read_error(table: &str, file: &str, error: &ParquetError) -> SourceError {
 fn check_column(schema: &Schema, column: &str, ty: ColumnType) -> Result<(), Option<String>> {
     let field = schema.field_with_name(column).map_err(|_| None)?;
     // The raw Arrow writer and Delta compactor can name a list's child
-    // differently. Its type and each individual topic are still checked.
-    if ty == ColumnType::Strings
-        && matches!(field.data_type(), deltalake_core::arrow::datatypes::DataType::List(item)
-            if item.data_type() == &ColumnType::String.arrow())
-    {
-        return Ok(());
+    // differently. Each projected value is still checked when decoded.
+    if let deltalake_core::arrow::datatypes::DataType::List(item) = field.data_type() {
+        if (ty == ColumnType::Strings && item.data_type() == &ColumnType::String.arrow())
+            || (ty == ColumnType::Longs
+                && item.data_type() == &ColumnType::Long.arrow()
+                && !item.is_nullable())
+        {
+            return Ok(());
+        }
     }
     if field.data_type() == &ty.arrow() {
         Ok(())

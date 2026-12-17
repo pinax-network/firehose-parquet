@@ -85,6 +85,10 @@ Ethereum's 2026-11-28, 621,377 of 4,198,408 ERC-20 candidates were rejected by
 Use an explicit table list to derive one or both balances from a finalized
 [raw v2 lake](chains/evm-v2.md). Leave `DERIVE_BALANCES_ENDPOINT` unset.
 No Firehose connection, private capture table or RPC is needed.
+The 2.3 balance and lending readers require
+[`calls.set_code_gas_ordinals`](chains/evm-v2.md#gas-and-balance-replay).
+Keep readers of 25-table lakes on their matching releases. Rebuild into a
+fresh raw root before changing sources, then qualify the new table identities.
 
 ```sh
 fireparq derive core --source "$PWD/raw-v2" --output "$PWD/core" \
@@ -675,7 +679,7 @@ date stands.
 - Every `commitInfo` carries `fireparq.derive.commit` (an id per attempt,
   which tells derive whether a commit whose answer was lost landed),
   `fireparq.derive.run_id`, `fireparq.derive.version` (the release of the
-  binary, for example `2.2.0`; not the decoder version, which is
+  binary, for example `2.3.0`; not the decoder version, which is
   `fireparq.derive.decoder_version`), `fireparq.derive.step`
   (`start`, `append`, `whole`, `refill`, `seal`, `backfill` or `adopt`),
   `fireparq.derive.source_frontier` and `fireparq.derive.source_table_id`.
@@ -683,7 +687,7 @@ date stands.
 The seal of 2026-09-22 in a test lake, as its log entry records it (shortened):
 
 ```json
-{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"2.2.0", ...}}
+{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"2.3.0", ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-9468…-c000.zstd.parquet","dataChange":false, ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-c25d…-c000.zstd.parquet","dataChange":false, ...}}
 {"add":{"path":"date=2026-09-22/part-00000-5f74…-c000.zstd.parquet","dataChange":false,"stats":"{\"numRecords\":24, ...}","tags":{"fireparq.derive.decoderVersion":"1","fireparq.derive.kind":"whole"}, ...}}

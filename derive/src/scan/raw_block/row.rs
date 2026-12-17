@@ -82,6 +82,30 @@ impl<'a> Row<'a> {
             .collect()
     }
 
+    /// Only SetCode boundary detection consumes gas observations. Keep the
+    /// original order and repetitions, avoiding a list slice per empty frame.
+    pub fn set_code_gas_changes(&self) -> Result<Vec<eth::GasChange>> {
+        let list = self.array::<ListArray>("set_code_gas_ordinals")?;
+        let offsets = list.value_offsets();
+        let values = list
+            .values()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .ok_or("invalid set_code_gas_ordinals array")?;
+        (offsets[self.1] as usize..offsets[self.1 + 1] as usize)
+            .map(|i| {
+                if values.is_null(i) {
+                    return Err("null set_code_gas_ordinals element".into());
+                }
+                Ok(eth::GasChange {
+                    ordinal: u64::try_from(values.value(i))
+                        .map_err(|_| "negative set_code_gas_ordinals element")?,
+                    ..Default::default()
+                })
+            })
+            .collect()
+    }
+
     /// A missing amount and a present zero can both be written as "0".
     /// Restore the presence bit before calling the upstream projector.
     pub fn amount(&self, key: &str, bit: &str) -> Result<Option<eth::BigInt>> {

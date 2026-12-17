@@ -273,24 +273,6 @@ pub(super) fn nonce_changes_schema(include_fork_step: bool, encoding: &EncodeByt
     Schema::new(fields)
 }
 
-pub(super) fn gas_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
-    let bd = bytes_data_type(encoding);
-    let mut fields = canonical_fields_with_encoding(encoding);
-    fields.extend(vec![
-        Field::new("block_number", DataType::UInt64, false),
-        Field::new("tx_hash", bd, false),
-        Field::new("tx_index", DataType::UInt32, false),
-        Field::new("call_index", DataType::UInt32, false),
-        Field::new("ordinal", DataType::UInt64, false),
-        Field::new("old_value", DataType::UInt64, false),
-        Field::new("new_value", DataType::UInt64, false),
-        Field::new("reason", enum_data_type(), false),
-        Field::new("state_reverted", DataType::Boolean, false),
-    ]);
-    push_fork_step_field(&mut fields, include_fork_step);
-    Schema::new(fields)
-}
-
 pub(super) fn account_creations_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
     let bd = bytes_data_type(encoding);
     let mut fields = canonical_fields_with_encoding(encoding);
@@ -418,20 +400,6 @@ pub(super) fn system_nonce_changes_schema(
     Schema::new(fields)
 }
 
-pub(super) fn system_gas_changes_schema(include_fork_step: bool, encoding: &EncodeBytes) -> Schema {
-    let mut fields = canonical_fields_with_encoding(encoding);
-    fields.extend(vec![
-        Field::new("block_number", DataType::UInt64, false),
-        Field::new("call_index", DataType::UInt32, true),
-        Field::new("ordinal", DataType::UInt64, false),
-        Field::new("old_value", DataType::UInt64, false),
-        Field::new("new_value", DataType::UInt64, false),
-        Field::new("reason", enum_data_type(), false),
-    ]);
-    push_fork_step_field(&mut fields, include_fork_step);
-    Schema::new(fields)
-}
-
 pub(super) fn system_account_creations_schema(
     include_fork_step: bool,
     encoding: &EncodeBytes,
@@ -481,8 +449,8 @@ pub(super) fn system_keccak_preimages_schema(
     Schema::new(fields)
 }
 
-/// The complete raw EVM inventory. All 25 tables require Extended input.
-pub const V2_TABLE_NAMES: [&str; 25] = [
+/// The complete raw EVM inventory. All 23 tables require Extended input.
+pub const V2_TABLE_NAMES: [&str; 23] = [
     "blocks",
     "transactions",
     "logs",
@@ -494,7 +462,6 @@ pub const V2_TABLE_NAMES: [&str; 25] = [
     "code_changes",
     "storage_changes",
     "nonce_changes",
-    "gas_changes",
     "account_creations",
     "keccak_preimages",
     "system_calls",
@@ -502,7 +469,6 @@ pub const V2_TABLE_NAMES: [&str; 25] = [
     "system_code_changes",
     "system_storage_changes",
     "system_nonce_changes",
-    "system_gas_changes",
     "system_account_creations",
     "system_keccak_preimages",
     "uncles",

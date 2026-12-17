@@ -12,7 +12,7 @@ checksum. It contains no response cursor, credential or request header.
 The payload has 182 transactions (181 succeeded, one reverted), including
 legacy, dynamic-fee and blob transactions. It has 557 receipt logs, 580 frame
 logs, 2,660 Keccak preimages, 16 withdrawals and four system calls.
-`expected.json` pins counts for all 25 raw EVM tables (8,301 rows) and 364
+`expected.json` pins counts for all 23 raw EVM tables (8,301 rows) and 364
 selected values on 31 rows. Each selected row names its protobuf source.
 Integers represented as decimal strings are computed from the raw big-endian
 bytes. Delta `decimal(20,0)` columns such as `blocks.nonce` and
@@ -48,8 +48,8 @@ the mapper under test.
 | `evm-mainnet/` | 26,049,575 | Legacy, dynamic-fee and blob transactions, one reverted transaction, withdrawals and system calls. |
 | `evm-mainnet-26000004/` | 26,000,004 | EIP-7702 `SET_CODE` transactions, 16 authorizations, 10 code changes and a reverted `SET_CODE` transaction with two authorizations from one authority. Stored as `block.pb.zst`. |
 
-Neither payload records a gas change, so `gas_changes` has no real-data
-coverage yet.
+Neither payload records a gas change. Synthetic tests exercise the
+SetCode ordinal evidence on root and child calls.
 
 ## Refresh or add a fixture
 

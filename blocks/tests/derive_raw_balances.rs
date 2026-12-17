@@ -139,7 +139,6 @@ async fn offline_replay_matches_extended_across_compaction_append_and_idle_resum
 
 #[tokio::test(flavor = "multi_thread")]
 async fn zero_call_op_post_exec_refuses_the_same_block_without_committing_the_date() {
-    let dir = Scratch::new();
     let [first, empty, _] = payloads();
     // The first block emits both balances. An OP post-execution trace
     // without calls in its successor must not publish that partial date.
@@ -150,11 +149,98 @@ async fn zero_call_op_post_exec_refuses_the_same_block_without_committing_the_da
         status: eth::TransactionTraceStatus::Succeeded as i32,
         ..Default::default()
     });
+    assert_refused_like_firehose("base", first, last).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_gas_ordinal_can_veto_a_failed_set_code_boundary() {
+    let [first, empty, _] = payloads();
+    let mut last = chain::decode(&empty);
+    last.ver = 3;
+    let sender = vec![0xa; 20];
+    let authority = vec![0xb; 20];
+    // Missing root begin. The sender's nonce at 2 and the authorization's
+    // nonce and code clear at 3 and 4 imply a candidate boundary of 5.
+    last.transaction_traces.push(eth::TransactionTrace {
+        hash: vec![7; 32].into(),
+        from: sender.clone().into(),
+        r#type: eth::transaction_trace::Type::TrxTypeSetCode as i32,
+        status: eth::TransactionTraceStatus::Reverted as i32,
+        begin_ordinal: 1,
+        end_ordinal: 21,
+        set_code_authorizations: vec![eth::SetCodeAuthorization {
+            authority: Some(authority.clone().into()),
+            nonce: 3,
+            address: vec![0; 20].into(),
+            ..Default::default()
+        }],
+        calls: vec![
+            eth::Call {
+                state_reverted: true,
+                end_ordinal: 20,
+                nonce_changes: vec![
+                    eth::NonceChange {
+                        address: sender.into(),
+                        ordinal: 2,
+                        old_value: 0,
+                        new_value: 1,
+                    },
+                    eth::NonceChange {
+                        address: authority.clone().into(),
+                        ordinal: 3,
+                        old_value: 3,
+                        new_value: 4,
+                    },
+                ],
+                code_changes: vec![eth::CodeChange {
+                    address: authority.into(),
+                    ordinal: 4,
+                    old_hash: vec![1; 32].into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            eth::Call {
+                index: 1,
+                depth: 1,
+                state_reverted: true,
+                begin_ordinal: 8,
+                end_ordinal: 12,
+                gas_changes: vec![eth::GasChange {
+                    ordinal: 9,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+
+    let dir = Scratch::new();
+    build_payloads(
+        &dir.lake(),
+        dir.path(),
+        &[first.clone(), chain::payload(&last)],
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    let tables = common::delta_tables(dir.lake().dir());
+    assert!(!tables.iter().any(|s| s.ends_with("gas_changes")));
+    offline(&dir, &dir.core(), BOTH).await.assert_ok();
+
+    // Changing only a reverted child's gas ordinal occupies the inferred
+    // boundary. Dropping that evidence would incorrectly publish the date.
+    last.transaction_traces[0].calls[1].gas_changes[0].ordinal = 5;
+    assert_refused_like_firehose("mainnet", first, last).await;
+}
+
+async fn assert_refused_like_firehose(network: &str, first: Vec<u8>, last: eth::Block) {
+    let dir = Scratch::new();
     let blocks = [first, chain::payload(&last)];
-    build_payloads(&dir.lake(), dir.path(), &blocks, &Build::of_chain("base")).await;
+    build_payloads(&dir.lake(), dir.path(), &blocks, &Build::of_chain(network)).await;
     let direct = dir.root("direct");
     let raw = dir.core();
-    let server = Firehose::start("base", &blocks);
+    let server = Firehose::start(network, &blocks);
     // Run individually so a refusal by one projector cannot mask the other.
     for table in [NATIVE, ERC20] {
         let reference = derive_core(
@@ -187,6 +273,29 @@ async fn zero_call_op_post_exec_refuses_the_same_block_without_committing_the_da
         }
     }
     assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_set_code_evidence_is_never_read_as_an_empty_list() {
+    let dir = Scratch::new();
+    let lake = Lake::new(dir.lake().dir());
+    let day = date(DAY);
+    build_payloads(
+        &dir.lake(),
+        dir.path(),
+        &[chain::mainnet_26049575()],
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    // Earlier raw v2 calls had no ordinal list. Refuse that layout even
+    // on dates whose calls would all have empty lists after a rebuild.
+    let mut calls = lake.rows("calls", day).await;
+    calls.remove_column(calls.schema().index_of("set_code_gas_ordinals").unwrap());
+    lake.replace("calls", day, vec![FileSpec::tagged(day, calls)])
+        .await;
+    for table in [NATIVE, ERC20] {
+        assert_refused(&dir, table).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -212,7 +212,7 @@ time.
   ([Overlapping runs](#overlapping-runs)).
 - Memory and CPU grow with N. Each running day takes about one CPU and what one
   day at a time takes (a concatenation stayed under 1 GiB on BSC and Base
-  `gas_changes` and `calls`; a repair window peaks at about 1.3 GiB on Ethereum
+  the historical `gas_changes` table and `calls`; a repair window peaks at about 1.3 GiB on Ethereum
   `calls`), plus its own copy of the table's file list, about 40 MB per 100,000
   active files. Raise the job's CPUs and memory limit with N.
 
@@ -311,7 +311,7 @@ In a container, the writer's image runs it, `fireparq` being its entrypoint:
 ```bash
 docker run --rm -e DRY_RUN=1 -e LAKE_BUCKET=eth-v2-datasets -e LAKE_TABLES=blocks \
   -e S3_ENDPOINT=https://rgw.example.internal -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
-  ghcr.io/pinax-network/firehose-parquet:2.2.0 maintenance
+  ghcr.io/pinax-network/firehose-parquet:2.3.0 maintenance
 ```
 
 Up to v1.0.7 the job was a separate binary, `fireparq-maintenance`, published

@@ -68,6 +68,8 @@ pub enum ColumnType {
     Decimal20,
     /// Raw EVM log topics in frame order.
     Strings,
+    /// Raw EVM SetCode gas ordinals with no null elements.
+    Longs,
     /// `long`: a 64-bit signed integer.
     Long,
     /// `string`. Byte values are `0x` and lowercase hex ([`hex`]).
@@ -98,6 +100,7 @@ impl ColumnType {
             ColumnType::Strings => {
                 DataType::Array(Box::new(ArrayType::new(DataType::STRING, true)))
             }
+            ColumnType::Longs => DataType::Array(Box::new(ArrayType::new(DataType::LONG, false))),
             ColumnType::String => DataType::STRING,
             ColumnType::Boolean => DataType::BOOLEAN,
             ColumnType::Array(item) => {
@@ -126,6 +129,9 @@ impl ColumnType {
             ColumnType::Decimal20 => ArrowType::Decimal128(20, 0),
             ColumnType::Strings => {
                 ArrowType::List(Arc::new(Field::new("element", ArrowType::Utf8, true)))
+            }
+            ColumnType::Longs => {
+                ArrowType::List(Arc::new(Field::new("element", ArrowType::Int64, false)))
             }
             ColumnType::String => ArrowType::Utf8,
             ColumnType::Boolean => ArrowType::Boolean,

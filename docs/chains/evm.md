@@ -1,9 +1,8 @@
 # EVM notes
 
-Starting with `fireparq` v2.0.0, an EVM build requires Extended Firehose blocks
-and always writes the [25-table raw schema](../schemas/evm.md). Start in a
-fresh dataset root. Keep processes that write a v1 dataset pinned to a v1.x
-release. The [v2 guide](evm-v2.md) covers creation, resume, join keys and
+The 2.3 writer requires Extended Firehose blocks and writes the
+[23-table raw schema](../schemas/evm.md). Use a fresh root. Keep v1 and
+25-table roots pinned to their original releases. The [v2 guide](evm-v2.md) covers creation, resume, join keys and
 migration.
 
 The examples below use finalized data from one network. Read all tables up to
@@ -14,11 +13,10 @@ delivery events directly, include `stream_ordinal` in each join.
 ## Persistent state changes of failed transactions
 
 Reverted execution can leave a durable fee payment, nonce increment or
-accepted EIP-7702 authorization. The raw tables preserve every supplied change.
+accepted EIP-7702 authorization. The raw tables preserve every supplied state change.
 `state_reverted` describes its frame. Use `persisted IS TRUE` to select
 durable changes, and check how many rows have an unknown verdict before
-reconstructing state. Gas observations have a null verdict because they
-describe consumption. The [persistence rules](evm-v2.md#persistence-rules-revision-1)
+reconstructing state. The [persistence rules](evm-v2.md#persistence-rules-revision-1)
 describe special cases such as partially committed account abstraction phases.
 
 For example, in the [retained Ethereum block 26,000,004](../../blocks/tests/fixtures/evm-mainnet-26000004/README.md),
@@ -114,7 +112,7 @@ ORDER BY p.call_position, p.hash;
 
 ## Tables that can be empty
 
-A new build creates all 25 Delta tables. Until a table receives rows,
+A new build creates all 23 Delta tables. Until a table receives rows,
 `delta_scan` returns an empty relation and the table has no data files or
 `date=` directories. An absent table in an initialized v2 root warrants
 investigation. Empty tables can be expected for some networks and eras.
@@ -136,12 +134,13 @@ They are independent of the `fireparq` release.
 - `uncles` needs supplied uncle headers. The retained proof-of-stake
   Ethereum blocks have none.
 
-### Gas-change tables
+### Gas usage
 
-Firehose block version 5 omits the gas-change records, including when older
-blocks are converted to version 5. Empty `gas_changes` or
-`system_gas_changes` says nothing about the gas consumed. Read transaction
-and receipt gas fields for usage.
+Read transaction and receipt gas fields for usage. Firehose block version 5
+omits gas-change records, even when a producer converts older traces.
+The 23-table layout omits `gas_changes` and `system_gas_changes`. See
+[gas and balance replay](evm-v2.md#gas-and-balance-replay) for the narrow
+EIP-7702 exception on `calls`.
 
 ### Account-creation tables
 

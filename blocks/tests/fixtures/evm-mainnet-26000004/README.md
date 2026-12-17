@@ -36,7 +36,7 @@ its third call. Transaction 193 shows why raw v2 preserves each change in source
 order. Its failed transfer at change position 1 has `persisted = false`, while
 its transaction fee at position 3 has `persisted = true`.
 
-`expected.json` contains counts for all 25 raw EVM tables (21,512 rows) and
+`expected.json` contains counts for all 23 raw EVM tables (21,512 rows) and
 391 selected values on 30 rows. Each selected row names its original protobuf
 source path. Delta `decimal(20,0)` values of `blocks.nonce` and
 `set_code_authorizations.nonce` are exact decimal strings. Counts and source
@@ -45,9 +45,9 @@ payload. The 2,700 balance changes and 2,621 storage changes include all
 observations from failed and reverted transactions. There are 2,829 frame
 logs and 4,621 transaction-frame Keccak preimages.
 
-Nine tables have no source rows in this block. They are `account_creations`,
-`gas_changes`, `uncles`, `system_account_creations`, `system_code_changes`,
-`system_gas_changes`, `system_nonce_changes`, `system_call_logs` and
+Seven tables have no source rows in this block. They are `account_creations`,
+`uncles`, `system_account_creations`, `system_code_changes`,
+`system_nonce_changes`, `system_call_logs` and
 `system_keccak_preimages`. Synthetic tests cover those mappings.
 
 `blocks/tests/evm_golden.rs` checks this fixture like the first one (all

@@ -797,7 +797,6 @@ async fn blocks_is_refreshed_before_every_other_table_and_no_data_file_is_read()
         "balance_changes",
         "nonce_changes",
         "account_creations",
-        "gas_changes",
         "code_changes",
         "system_calls",
         "system_balance_changes",

@@ -2,12 +2,14 @@
 //! Keep field order, Arrow arrays and flush sizing tied to one declaration.
 
 use arrow::array::{
-    ArrayRef, BooleanBuilder, Int32Builder, Int64Builder, StringBuilder, UInt32Builder,
-    UInt64Builder,
+    ArrayRef, BooleanBuilder, Int32Builder, Int64Builder, ListBuilder, StringBuilder,
+    UInt32Builder, UInt64Builder,
 };
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Field};
 use firehose_parquet::encode::{bytes_data_type, BytesColumn, BytesListColumn, EncodeBytes};
-use firehose_parquet::traits::{est_bool, est_i32, est_i64, est_str, est_u32, est_u64};
+use firehose_parquet::traits::{
+    est_bool, est_i32, est_i64, est_list_u64, est_str, est_u32, est_u64,
+};
 use std::sync::Arc;
 
 pub(super) trait Column: Sized {
@@ -41,6 +43,24 @@ arrow_column!(UInt32Builder, UInt32, est_u32);
 arrow_column!(Int64Builder, Int64, est_i64);
 arrow_column!(UInt64Builder, UInt64, est_u64);
 arrow_column!(StringBuilder, Utf8, est_str);
+
+impl Column for ListBuilder<UInt64Builder> {
+    fn builder(_: &EncodeBytes) -> Self {
+        Self::new(UInt64Builder::new()).with_field(Field::new("element", DataType::UInt64, false))
+    }
+
+    fn data_type(_: &EncodeBytes) -> DataType {
+        DataType::List(Arc::new(Field::new("element", DataType::UInt64, false)))
+    }
+
+    fn finish_array(&mut self) -> ArrayRef {
+        Arc::new(self.finish())
+    }
+
+    fn estimate(&mut self) -> usize {
+        est_list_u64(self)
+    }
+}
 
 macro_rules! encoded_column {
     ($builder:ty, $data_type:path) => {

@@ -6,7 +6,7 @@ The reference for each chain family lists every table `fireparq build` writes an
 
 | Chain | `--block-type` | Tables | Byte encoding | Reference |
 |---|---|---|---|---|
-| EVM | `evm` | 25 | `hex` | [evm.md](evm.md) |
+| EVM | `evm` | 23 | `hex` | [evm.md](evm.md) |
 | Bitcoin | `bitcoin` | 4 | `hex` | [bitcoin.md](bitcoin.md) |
 | Solana | `solana` | 8 (1 votes only) | `base58` | [solana.md](solana.md) |
 | NEAR | `near` | 7 | `base58` | [near.md](near.md) |
@@ -41,7 +41,7 @@ The conventions of the tables `fireparq build` writes, which the per-chain refer
 - Byte encoding: binary values (hashes, addresses, keys) are written as text in the chain's encoding, fixed per chain (`ChainProfile` in `blocks/src/chain.rs`): in v1.0.0 for the families that existed then, and since its addition for a family added later. Their type is suffixed with the encoding, for example `string` (hex); other `string` columns hold chain-native text and do not depend on the encoding. `binary` columns hold raw bytes whatever the encoding.
 - Enum columns are `string` columns holding stable protobuf labels (the Parquet enum convention in `docs/repo-navigation.md`). The mappers build them as `Dictionary(Int32, Utf8)`, and Parquet still dictionary-encodes their pages.
 - Type notation: `array<T>` is a list whose items may be null, `array<non-null T>` one whose items may not; `struct<name: T, ...>` spells out the struct fields the same way. Nullable refers to the column itself.
-- EVM requires EXTENDED blocks and always includes all 25 raw tables and failed transactions.
+- EVM requires EXTENDED blocks and always includes all 23 raw tables and failed transactions.
 - Solana `vote_transactions` is omitted with `--without-votes`. A table only gets files for flushes in which it has rows.
 
 ## Regenerating

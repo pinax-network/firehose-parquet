@@ -107,12 +107,6 @@ fn balance_change_reason_text(value: i32) -> &'static str {
         .unwrap_or("UNKNOWN")
 }
 
-fn gas_change_reason_text(value: i32) -> &'static str {
-    eth::gas_change::Reason::try_from(value)
-        .map(|reason| strip_enum_prefix(reason.as_str_name(), "REASON_"))
-        .unwrap_or("UNKNOWN")
-}
-
 // ---------------------------------------------------------------------------
 // EVM BlockMapper
 // ---------------------------------------------------------------------------
@@ -132,7 +126,6 @@ pub struct EvmBlockMapper {
     code_changes: EvmCodeChangesBuilder,
     storage_changes: EvmStorageChangesBuilder,
     nonce_changes: EvmNonceChangesBuilder,
-    gas_changes: EvmGasChangesBuilder,
     account_creations: EvmAccountCreationsBuilder,
     // System builders (block-level, no tx_hash)
     system_calls: SystemCallsBuilder,
@@ -140,7 +133,6 @@ pub struct EvmBlockMapper {
     system_code_changes: SystemCodeChangesBuilder,
     system_storage_changes: SystemStorageChangesBuilder,
     system_nonce_changes: SystemNonceChangesBuilder,
-    system_gas_changes: SystemGasChangesBuilder,
     system_account_creations: SystemAccountCreationsBuilder,
     keccak: KeccakPreimages,
     // Schemas
@@ -155,14 +147,12 @@ pub struct EvmBlockMapper {
     code_changes_schema: Schema,
     storage_changes_schema: Schema,
     nonce_changes_schema: Schema,
-    gas_changes_schema: Schema,
     account_creations_schema: Schema,
     system_calls_schema: Schema,
     system_balance_changes_schema: Schema,
     system_code_changes_schema: Schema,
     system_storage_changes_schema: Schema,
     system_nonce_changes_schema: Schema,
-    system_gas_changes_schema: Schema,
     system_account_creations_schema: Schema,
 }
 
@@ -184,14 +174,12 @@ impl EvmBlockMapper {
             code_changes: EvmCodeChangesBuilder::new(ifs, enc),
             storage_changes: EvmStorageChangesBuilder::new(ifs, enc),
             nonce_changes: EvmNonceChangesBuilder::new(ifs, enc),
-            gas_changes: EvmGasChangesBuilder::new(ifs, enc),
             account_creations: EvmAccountCreationsBuilder::new(ifs, enc),
             system_calls: SystemCallsBuilder::new(ifs, enc),
             system_balance_changes: SystemBalanceChangesBuilder::new(ifs, enc),
             system_code_changes: SystemCodeChangesBuilder::new(ifs, enc),
             system_storage_changes: SystemStorageChangesBuilder::new(ifs, enc),
             system_nonce_changes: SystemNonceChangesBuilder::new(ifs, enc),
-            system_gas_changes: SystemGasChangesBuilder::new(ifs, enc),
             system_account_creations: SystemAccountCreationsBuilder::new(ifs, enc),
             keccak: KeccakPreimages::new(ifs, enc),
             blocks_schema: schema::blocks_schema(ifs, enc),
@@ -205,14 +193,12 @@ impl EvmBlockMapper {
             code_changes_schema: schema::code_changes_schema(ifs, enc),
             storage_changes_schema: schema::storage_changes_schema(ifs, enc),
             nonce_changes_schema: schema::nonce_changes_schema(ifs, enc),
-            gas_changes_schema: schema::gas_changes_schema(ifs, enc),
             account_creations_schema: schema::account_creations_schema(ifs, enc),
             system_calls_schema: schema::system_calls_schema(ifs, enc),
             system_balance_changes_schema: schema::system_balance_changes_schema(ifs, enc),
             system_code_changes_schema: schema::system_code_changes_schema(ifs, enc),
             system_storage_changes_schema: schema::system_storage_changes_schema(ifs, enc),
             system_nonce_changes_schema: schema::system_nonce_changes_schema(ifs, enc),
-            system_gas_changes_schema: schema::system_gas_changes_schema(ifs, enc),
             system_account_creations_schema: schema::system_account_creations_schema(ifs, enc),
         }
     }
@@ -545,10 +531,6 @@ impl EvmBlockMapper {
                 fork_step,
             );
         }
-        for gc in &call.gas_changes {
-            self.gas_changes
-                .append(block_number, &ctx, gc, identity, fork_step);
-        }
         #[allow(deprecated)]
         for ac in &call.account_creations {
             self.account_creations.append(
@@ -605,10 +587,6 @@ impl EvmBlockMapper {
                 identity,
                 fork_step,
             );
-        }
-        for gc in &call.gas_changes {
-            self.system_gas_changes
-                .append(block_number, Some(call.index), gc, identity, fork_step);
         }
         #[allow(deprecated)]
         for ac in &call.account_creations {
@@ -715,10 +693,6 @@ impl BlockMapper for EvmBlockMapper {
             self.nonce_changes.finish(&self.nonce_changes_schema)?,
         );
         result.insert(
-            "gas_changes".to_string(),
-            self.gas_changes.finish(&self.gas_changes_schema)?,
-        );
-        result.insert(
             "account_creations".to_string(),
             self.account_creations
                 .finish(&self.account_creations_schema)?,
@@ -748,11 +722,6 @@ impl BlockMapper for EvmBlockMapper {
                 .finish(&self.system_nonce_changes_schema)?,
         );
         result.insert(
-            "system_gas_changes".to_string(),
-            self.system_gas_changes
-                .finish(&self.system_gas_changes_schema)?,
-        );
-        result.insert(
             "system_account_creations".to_string(),
             self.system_account_creations
                 .finish(&self.system_account_creations_schema)?,
@@ -776,14 +745,12 @@ impl BlockMapper for EvmBlockMapper {
             .max(self.code_changes.canonical.len())
             .max(self.storage_changes.canonical.len())
             .max(self.nonce_changes.canonical.len())
-            .max(self.gas_changes.canonical.len())
             .max(self.account_creations.canonical.len())
             .max(self.system_calls.canonical.len())
             .max(self.system_balance_changes.canonical.len())
             .max(self.system_code_changes.canonical.len())
             .max(self.system_storage_changes.canonical.len())
             .max(self.system_nonce_changes.canonical.len())
-            .max(self.system_gas_changes.canonical.len())
             .max(self.system_account_creations.canonical.len())
             .max(self.keccak.max_table_rows())
             .max(self.v2.max_table_rows())
@@ -801,14 +768,12 @@ impl BlockMapper for EvmBlockMapper {
             + self.code_changes.canonical.len()
             + self.storage_changes.canonical.len()
             + self.nonce_changes.canonical.len()
-            + self.gas_changes.canonical.len()
             + self.account_creations.canonical.len()
             + self.system_calls.canonical.len()
             + self.system_balance_changes.canonical.len()
             + self.system_code_changes.canonical.len()
             + self.system_storage_changes.canonical.len()
             + self.system_nonce_changes.canonical.len()
-            + self.system_gas_changes.canonical.len()
             + self.system_account_creations.canonical.len()
             + self.keccak.total_rows()
             + self.v2.total_rows()
@@ -1077,33 +1042,6 @@ impl BlockMapper for EvmBlockMapper {
                     + est_fork_step(&$b.fork_step)
             };
         }
-        macro_rules! est_gas_changes {
-            ($b:expr) => {
-                $b.canonical.estimated_bytes()
-                    + est_u64(&$b.block_number)
-                    + $b.tx_hash.estimated_bytes()
-                    + est_u32(&$b.tx_index)
-                    + est_u32(&$b.call_index)
-                    + est_u64(&$b.ordinal)
-                    + est_u64(&$b.old_value)
-                    + est_u64(&$b.new_value)
-                    + estimated_dictionary_index_bytes($b.reason.len())
-                    + est_bool(&$b.state_reverted)
-                    + est_fork_step(&$b.fork_step)
-            };
-        }
-        macro_rules! est_sys_gas_changes {
-            ($b:expr) => {
-                $b.canonical.estimated_bytes()
-                    + est_u64(&$b.block_number)
-                    + est_u32(&$b.call_index)
-                    + est_u64(&$b.ordinal)
-                    + est_u64(&$b.old_value)
-                    + est_u64(&$b.new_value)
-                    + estimated_dictionary_index_bytes($b.reason.len())
-                    + est_fork_step(&$b.fork_step)
-            };
-        }
         macro_rules! est_account_creations {
             ($b:expr) => {
                 $b.canonical.estimated_bytes()
@@ -1139,7 +1077,6 @@ impl BlockMapper for EvmBlockMapper {
             est_storage_changes!(self.storage_changes),
         ));
         tables.push(("nonce_changes", est_nonce_changes!(self.nonce_changes)));
-        tables.push(("gas_changes", est_gas_changes!(self.gas_changes)));
         tables.push((
             "account_creations",
             est_account_creations!(self.account_creations),
@@ -1161,10 +1098,6 @@ impl BlockMapper for EvmBlockMapper {
         tables.push((
             "system_nonce_changes",
             est_sys_nonce_changes!(self.system_nonce_changes),
-        ));
-        tables.push((
-            "system_gas_changes",
-            est_sys_gas_changes!(self.system_gas_changes),
         ));
         tables.push((
             "system_account_creations",
@@ -2133,76 +2066,6 @@ impl EvmNonceChangesBuilder {
     }
 }
 
-struct EvmGasChangesBuilder {
-    canonical: CanonicalBuilder,
-    block_number: UInt64Builder,
-    tx_hash: BytesColumn,
-    tx_index: UInt32Builder,
-    call_index: UInt32Builder,
-    ordinal: UInt64Builder,
-    old_value: UInt64Builder,
-    new_value: UInt64Builder,
-    reason: StringDictionaryBuilder<Int32Type>,
-    state_reverted: BooleanBuilder,
-    fork_step: Option<ForkStepBuilder>,
-}
-
-impl EvmGasChangesBuilder {
-    fn new(include_fork_step: bool, encoding: &EncodeBytes) -> Self {
-        Self {
-            canonical: CanonicalBuilder::with_encoding(encoding),
-            block_number: UInt64Builder::new(),
-            tx_hash: BytesColumn::new(encoding),
-            tx_index: UInt32Builder::new(),
-            call_index: UInt32Builder::new(),
-            ordinal: UInt64Builder::new(),
-            old_value: UInt64Builder::new(),
-            new_value: UInt64Builder::new(),
-            reason: StringDictionaryBuilder::new(),
-            state_reverted: BooleanBuilder::new(),
-            fork_step: fork_step_builder(include_fork_step),
-        }
-    }
-
-    fn append(
-        &mut self,
-        block_number: u64,
-        ctx: &ChangeContext,
-        gc: &eth::GasChange,
-        identity: &PreparedIdentity,
-        fork_step: StreamEvent<'_>,
-    ) {
-        self.canonical.append(identity);
-        self.block_number.append_value(block_number);
-        self.tx_hash.append_value(ctx.tx_hash);
-        self.tx_index.append_value(ctx.tx_index);
-        self.call_index.append_value(ctx.call_index);
-        self.ordinal.append_value(gc.ordinal);
-        self.old_value.append_value(gc.old_value);
-        self.new_value.append_value(gc.new_value);
-        self.reason.append_value(gas_change_reason_text(gc.reason));
-        self.state_reverted.append_value(ctx.state_reverted);
-        append_fork_step(&mut self.fork_step, fork_step);
-    }
-
-    fn finish(&mut self, schema: &Schema) -> anyhow::Result<RecordBatch> {
-        let mut columns = self.canonical.finish();
-        columns.extend(vec![
-            Arc::new(self.block_number.finish()) as Arc<dyn arrow::array::Array>,
-            self.tx_hash.finish(),
-            Arc::new(self.tx_index.finish()),
-            Arc::new(self.call_index.finish()),
-            Arc::new(self.ordinal.finish()),
-            Arc::new(self.old_value.finish()),
-            Arc::new(self.new_value.finish()),
-            Arc::new(self.reason.finish()),
-            Arc::new(self.state_reverted.finish()),
-        ]);
-        finish_fork_step(&mut self.fork_step, &mut columns);
-        Ok(RecordBatch::try_new(Arc::new(schema.clone()), columns)?)
-    }
-}
-
 struct EvmAccountCreationsBuilder {
     canonical: CanonicalBuilder,
     block_number: UInt64Builder,
@@ -2647,64 +2510,6 @@ impl SystemNonceChangesBuilder {
     }
 }
 
-struct SystemGasChangesBuilder {
-    canonical: CanonicalBuilder,
-    block_number: UInt64Builder,
-    call_index: UInt32Builder,
-    ordinal: UInt64Builder,
-    old_value: UInt64Builder,
-    new_value: UInt64Builder,
-    reason: StringDictionaryBuilder<Int32Type>,
-    fork_step: Option<ForkStepBuilder>,
-}
-
-impl SystemGasChangesBuilder {
-    fn new(include_fork_step: bool, encoding: &EncodeBytes) -> Self {
-        Self {
-            canonical: CanonicalBuilder::with_encoding(encoding),
-            block_number: UInt64Builder::new(),
-            call_index: UInt32Builder::new(),
-            ordinal: UInt64Builder::new(),
-            old_value: UInt64Builder::new(),
-            new_value: UInt64Builder::new(),
-            reason: StringDictionaryBuilder::new(),
-            fork_step: fork_step_builder(include_fork_step),
-        }
-    }
-
-    fn append(
-        &mut self,
-        block_number: u64,
-        call_index: Option<u32>,
-        gc: &eth::GasChange,
-        identity: &PreparedIdentity,
-        fork_step: StreamEvent<'_>,
-    ) {
-        self.canonical.append(identity);
-        self.block_number.append_value(block_number);
-        self.call_index.append_option(call_index);
-        self.ordinal.append_value(gc.ordinal);
-        self.old_value.append_value(gc.old_value);
-        self.new_value.append_value(gc.new_value);
-        self.reason.append_value(gas_change_reason_text(gc.reason));
-        append_fork_step(&mut self.fork_step, fork_step);
-    }
-
-    fn finish(&mut self, schema: &Schema) -> anyhow::Result<RecordBatch> {
-        let mut columns = self.canonical.finish();
-        columns.extend(vec![
-            Arc::new(self.block_number.finish()) as Arc<dyn arrow::array::Array>,
-            Arc::new(self.call_index.finish()),
-            Arc::new(self.ordinal.finish()),
-            Arc::new(self.old_value.finish()),
-            Arc::new(self.new_value.finish()),
-            Arc::new(self.reason.finish()),
-        ]);
-        finish_fork_step(&mut self.fork_step, &mut columns);
-        Ok(RecordBatch::try_new(Arc::new(schema.clone()), columns)?)
-    }
-}
-
 struct SystemAccountCreationsBuilder {
     canonical: CanonicalBuilder,
     block_number: UInt64Builder,
@@ -2992,7 +2797,6 @@ pub(crate) mod tests {
         assert_eq!(batches["calls"].num_rows(), 1);
         assert_eq!(batches["balance_changes"].num_rows(), 1);
         assert_eq!(batches["nonce_changes"].num_rows(), 1);
-        assert_eq!(batches["gas_changes"].num_rows(), 1);
         // System tables should be empty (no system calls in test block)
         assert_eq!(batches["system_calls"].num_rows(), 0);
         assert_eq!(batches["system_balance_changes"].num_rows(), 0);
@@ -3024,16 +2828,8 @@ pub(crate) mod tests {
             "TRANSFER"
         );
 
-        let gas_changes_batch = &batches["gas_changes"];
-        assert_dictionary_utf8_column(gas_changes_batch, "reason");
-        assert_eq!(
-            get_string_value(gas_changes_batch, "reason", 0),
-            "INTRINSIC_GAS"
-        );
-
         assert_dictionary_utf8_column(&batches["system_calls"], "call_type");
         assert_dictionary_utf8_column(&batches["system_balance_changes"], "reason");
-        assert_dictionary_utf8_column(&batches["system_gas_changes"], "reason");
     }
 
     #[test]
@@ -3413,8 +3209,6 @@ pub(crate) mod tests {
         );
         assert_eq!(batches["logs"].num_rows(), 0);
         assert_eq!(batches["calls"].num_rows(), 2);
-        assert_eq!(ordinals(&batches["gas_changes"]), [601, 611]);
-        assert_eq!(verdicts(&batches["gas_changes"]), [None, None]);
         // Retain recording order even when execution ordinals are not monotonic.
         let balance = &batches["balance_changes"];
         assert_eq!(ordinals(balance), [101, 303, 103, 104, 105, 111]);
@@ -3547,7 +3341,6 @@ pub(crate) mod tests {
         assert_eq!(batches["code_changes"].num_rows(), 3);
         assert_eq!(batches["storage_changes"].num_rows(), 2);
         assert_eq!(batches["account_creations"].num_rows(), 2);
-        assert_eq!(batches["gas_changes"].num_rows(), 2);
     }
 
     // -- change-table call context (#495) --
@@ -3649,11 +3442,6 @@ pub(crate) mod tests {
                 "{table}"
             );
         }
-        let gas = &batches["gas_changes"];
-        assert_eq!(u32_values(gas, "tx_index"), vec![Some(7), Some(7)]);
-        assert_eq!(u32_values(gas, "call_index"), vec![Some(1), Some(2)]);
-        assert_eq!(bool_values(gas, "state_reverted"), vec![false, true]);
-        assert_eq!(verdicts(gas), [None, None]);
     }
 
     #[test]
@@ -3684,9 +3472,6 @@ pub(crate) mod tests {
             }
             assert!(bool_values(batch, "state_reverted").iter().all(|v| *v));
         }
-        let gas = &batches["gas_changes"];
-        assert_eq!(u32_values(gas, "call_index"), vec![Some(1), Some(2)]);
-        assert_eq!(bool_values(gas, "state_reverted"), vec![true, true]);
     }
 
     #[test]
@@ -3720,7 +3505,6 @@ pub(crate) mod tests {
         for table in [
             "system_storage_changes",
             "system_nonce_changes",
-            "system_gas_changes",
             "system_account_creations",
         ] {
             let values = u32_values(&batches[table], "call_index");
@@ -3917,7 +3701,6 @@ pub(crate) mod tests {
             "storage_changes",
             "nonce_changes",
             "account_creations",
-            "gas_changes",
         ] {
             let schema = batches[name].schema();
             let tx_hash = schema.index_of("tx_hash").unwrap();
@@ -3943,7 +3726,6 @@ pub(crate) mod tests {
             "system_code_changes",
             "system_storage_changes",
             "system_nonce_changes",
-            "system_gas_changes",
             "system_account_creations",
         ] {
             let schema = batches[name].schema();
