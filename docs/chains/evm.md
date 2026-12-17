@@ -94,9 +94,12 @@ FROM delta_scan('./output/mainnet-raw-v2/logs');
 
 Both preimage tables retain recorded hash and input pairs for every contract,
 including reverted frames and calls without storage writes. The same digest
-can appear in many calls. The empty input is `0x`. An absent pair means the
-source did not provide it. Replaying that same source cannot reveal an
-unrecorded input.
+can appear in many calls. The empty input is `0x` in hex and a zero-length,
+non-null value in binary. Some older Extended traces use a single `.` for
+empty input, as in Ethereum blocks 465,216 and 777,280. The writer accepts
+that marker only when the recorded hash matches Keccak-256 of empty input.
+An absent pair means the source did not provide it. Replaying that same
+source cannot reveal an unrecorded input.
 
 For example, inspect the 43 preimages recorded across the frames of reverted
 transaction 56 in [Ethereum block 26,049,575](../../blocks/tests/fixtures/evm-mainnet/README.md).

@@ -31,7 +31,13 @@ fn decode(call: &eth::Call) -> Result<Vec<Entry>> {
         let mut digest = [0; 32];
         hex::decode_to_slice(unprefixed(hash), &mut digest)
             .context("expected a 32-byte Keccak hash")?;
-        let bytes = hex::decode(unprefixed(preimage)).context("invalid Keccak preimage hex")?;
+        // Older Extended traces (e.g. Ethereum 465216) use a literal dot for
+        // empty input. Verify its digest below, just like any hex input.
+        let bytes = if preimage == "." {
+            Vec::new()
+        } else {
+            hex::decode(unprefixed(preimage)).context("invalid Keccak preimage hex")?
+        };
         let mut calculated = [0; 32];
         let mut hasher = Keccak::v256();
         hasher.update(&bytes);

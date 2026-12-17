@@ -1,6 +1,6 @@
 # firehose-parquet: unreleased
 
-Changes merged since [v2.3.0](v2.3.0.md). Fold this file into
+Changes merged since [v2.3.1](v2.3.1.md). Fold this file into
 `docs/releases/vX.Y.Z.md` when the next release is cut, then reset it to this
 template.
 
