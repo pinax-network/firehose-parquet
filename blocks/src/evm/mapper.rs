@@ -3652,6 +3652,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn keccak_preimages_decode_the_historical_empty_marker() {
+        // Ethereum 465216, transaction 0, call 1. The digest is Keccak-256
+        // of zero bytes of input, distinct from a single zero byte.
+        const EMPTY: &str = "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
+        let mut block = make_test_evm_block(465_216);
+        let call = &mut block.transaction_traces[0].calls[0];
+        call.index = 1;
+        call.keccak_preimages.insert(EMPTY.into(), ".".into());
+        let mut system = eth::Call::default();
+        system.keccak_preimages.insert(EMPTY.into(), ".".into());
+        block.system_calls.push(system);
+
+        let batches = map_extended(&block);
+        for name in ["keccak_preimages", "system_keccak_preimages"] {
+            let batch = &batches[name];
+            assert_eq!(batch.num_rows(), 1);
+            assert_eq!(get_string_value(batch, "hash", 0), format!("0x{EMPTY}"));
+            assert_eq!(get_string_value(batch, "preimage", 0), "0x");
+        }
+    }
+
+    #[test]
     fn malformed_keccak_maps_fail_before_any_rows_of_the_block_are_appended() {
         const HASH: &str = "967f2a2c7f3d22f9278175c1e6aa39cf9171db91dceacd5ee0f37c2e507b5abe";
         let mut block = make_test_evm_block(405);
@@ -3668,6 +3690,8 @@ pub(crate) mod tests {
         let rows = mapper.total_rows();
         for (hash, preimage, reason) in [
             ("aa".repeat(32), "10", "digest does not match"),
+            ("aa".repeat(32), ".", "digest does not match"),
+            ("aa".repeat(32), "0x.", "invalid Keccak preimage"),
             ("aa".repeat(31), "10", "32-byte Keccak hash"),
             ("gg".repeat(32), "10", "32-byte Keccak hash"),
             ("bb".repeat(32), "123", "invalid Keccak preimage"),
