@@ -9,8 +9,7 @@ use crate::tables::hex::Hex;
 #[cfg(test)]
 mod tests;
 
-// The registry compares hex keys as strings. Require the one spelling the
-// Protocols decoder writes so two spellings cannot name different pools.
+// The manifest compares hex keys as strings. Require the decoder's spelling.
 pub(super) fn bytes<const N: usize>(value: &str) -> Result<[u8; N]> {
     ensure!(
         value.len() == 2 + 2 * N && !value.bytes().any(|b| b.is_ascii_uppercase()),
@@ -30,12 +29,20 @@ pub(super) fn validate_creation(c: &Creation) -> Result<()> {
     );
     let token0 = bytes::<20>(&c.token0)?;
     let token1 = bytes::<20>(&c.token1)?;
-    ensure!(
-        token0 < token1,
-        "expected distinct tokens in ascending order"
-    );
+    if c.family == Family::Traderjoe {
+        // The pair defines X/Y order, independent of the numeric addresses.
+        ensure!(token0 != token1 && token1 != [0; 20], "invalid LB tokens");
+    } else {
+        ensure!(
+            token0 < token1,
+            "expected distinct tokens in ascending order"
+        );
+    }
     if c.family != Family::V4 {
-        ensure!(token0 != [0; 20], "zero token outside Uniswap V4");
+        ensure!(
+            (token0 == [0; 20]) == (c.family == Family::V1),
+            "invalid native currency position"
+        );
         ensure!(bytes::<20>(&c.pool)? != [0; 20], "zero pool");
         return Ok(());
     }
@@ -90,6 +97,23 @@ fn check_digits(text: &str, max: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn directional(input: &str, output: &str) -> Result<bool> {
+    check_digits(input, U256_MAX)?;
+    check_digits(output, U256_MAX)?;
+    Ok(input != "0" && output != "0")
+}
+
+/// Liquidity Book packs X in the low half and Y in the high half.
+/// The decoded bytes32 hex string is big endian.
+pub(super) fn unpack(packed: &str) -> Result<(String, String)> {
+    let data = bytes::<32>(packed)?;
+    let (high, low) = data.split_at(16);
+    Ok((
+        u128::from_be_bytes(low.try_into()?).to_string(),
+        u128::from_be_bytes(high.try_into()?).to_string(),
+    ))
+}
+
 fn signed<'a>(text: &'a str, max: &str, min_abs: &str) -> Result<(bool, &'a str)> {
     if let Some(digits) = text.strip_prefix('-') {
         check_digits(digits, min_abs)?;
@@ -106,7 +130,7 @@ fn signed<'a>(text: &'a str, max: &str, min_abs: &str) -> Result<(bool, &'a str)
 pub(super) fn normalize(family: Family, a: &Amounts) -> Result<Option<(bool, String, String)>> {
     match (family, a) {
         (
-            Family::V2 | Family::Aerodrome,
+            Family::V1 | Family::V2 | Family::Aerodrome | Family::Traderjoe,
             Amounts::Unsigned {
                 in0,
                 in1,
@@ -123,8 +147,8 @@ pub(super) fn normalize(family: Family, a: &Amounts) -> Result<Option<(bool, Str
                 _ => None,
             })
         }
-        (Family::V3 | Family::V4, Amounts::Signed { amount0, amount1 }) => {
-            // V3 reports pool balance changes. V4 reports the swapper's
+        (Family::V3 | Family::KyberElastic | Family::V4, Amounts::Signed { amount0, amount1 }) => {
+            // V3 and Kyber report pool balance changes. V4 reports the swapper's
             // delta before afterSwap hooks, so its input is negative.
             let (max, min_abs) = if family == Family::V4 {
                 (I128_MAX, I128_MIN_ABS)
@@ -148,7 +172,7 @@ pub(super) fn normalize(family: Family, a: &Amounts) -> Result<Option<(bool, Str
 /// Match dex.swaps.v1's user convention. Either address may be a router.
 pub(super) fn user<'a>(family: Family, tx_from: &'a str, sender: &'a str) -> &'a str {
     match family {
-        Family::V2 | Family::V3 | Family::V4 => tx_from,
-        Family::Aerodrome => sender,
+        Family::V1 | Family::V2 | Family::V3 | Family::V4 | Family::Balancer => tx_from,
+        _ => sender,
     }
 }

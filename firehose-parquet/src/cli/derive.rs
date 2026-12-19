@@ -97,7 +97,7 @@ pub enum DeriveJob {
         after_long_help = "Reads finalized block coverage from the raw lake and sealed events from the Protocols root. Appends pool registries and evm_swaps in that root. See docs/swaps.md."
     )]
     Swaps {
-        /// Chain-specific JSON list of approved factories and managers
+        /// Chain-specific JSON list of approved factories, managers, direct emitters and Curve coin lists
         #[arg(long, value_name = "FILE")]
         factories: std::path::PathBuf,
         /// One closed UTC date, in increasing order

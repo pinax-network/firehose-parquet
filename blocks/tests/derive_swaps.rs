@@ -2,6 +2,10 @@
 //! then read the pool registries and individual swap legs through Delta.
 
 mod common;
+#[path = "derive_swaps/curve.rs"]
+mod curve;
+#[path = "derive_swaps/direct.rs"]
+mod direct;
 
 use common::derive::{
     build, chain, derive_job, Build, DerivedTable, ProtoChain, Run, Scratch, U256_MAX,
@@ -9,7 +13,10 @@ use common::derive::{
 use firehose_protos::eth;
 use fireparq_derive::tables::{
     event::Event,
-    protocols::{aerodrome as aero, uniswap_v2 as v2, uniswap_v3 as v3, uniswap_v4 as v4},
+    protocols::{
+        aerodrome as aero, traderjoe as lb, uniswap_v1 as v1, uniswap_v2 as v2, uniswap_v3 as v3,
+        uniswap_v4 as v4,
+    },
     testing::{address, bytes, event_log_of, topic, word},
 };
 use serde_json::json;
@@ -32,7 +39,8 @@ fn emit(block: &mut eth::Block, events: &[(u8, Event, &[String])]) {
         let decode = |value: String| hex::decode(&value[2..]).unwrap().into();
         log.address = vec![*emitter; 20].into();
         log.topics = encoded.topics.into_iter().flatten().map(decode).collect();
-        log.data = decode(encoded.data.unwrap());
+        // V1 puts every argument in the topics.
+        log.data = encoded.data.map(decode).unwrap_or_default();
     }
     tx.calls[0].logs.clone_from(logs);
 }
@@ -113,7 +121,7 @@ fn fixture() -> Vec<eth::Block> {
     blocks
 }
 
-async fn decode(dir: &Scratch, events: [Event; 4]) {
+async fn decode<const N: usize>(dir: &Scratch, events: [Event; N]) {
     let tables = events.map(|event| event.table).join(",");
     derive_job(
         "protocols",
@@ -127,15 +135,228 @@ async fn decode(dir: &Scratch, events: [Event; 4]) {
     .assert_ok();
 }
 
+fn factories(dir: &Scratch, chain: &str, deployments: &[(&str, u8)]) {
+    let factories: Vec<_> = deployments
+        .iter()
+        .map(|&(protocol, emitter)| {
+            json!({"protocol": protocol, "address": address(emitter), "from_block": 100})
+        })
+        .collect();
+    let policy = json!({"chain": chain, "factories": factories});
+    std::fs::write(dir.path().join("factories.json"), policy.to_string()).unwrap();
+}
+
+fn lb_trade(x_in: u128, y_in: u128, x_out: u128, y_out: u128) -> [String; 8] {
+    // Liquidity Book places X in the low half of the ABI word, Y in the high half.
+    [
+        topic(3),
+        topic(4),
+        word(8_388_608),
+        format!("0x{y_in:032x}{x_in:032x}"),
+        format!("0x{y_out:032x}{x_out:032x}"),
+        word(0),
+        word(0),
+        word(0),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v1_purchases_and_lb_bins_keep_native_and_unsorted_token_order() {
+    let mut blocks = ProtoChain::new(CREATED, 100, 1)
+        .empty(103..=103)
+        .blocks(100..=103);
+    emit(
+        &mut blocks[0],
+        &[
+            (0xf1, v1::NEW_EXCHANGE, &[topic(0x11), topic(0xa1)]),
+            (
+                0xf6,
+                lb::LB_PAIR_CREATED,
+                &[topic(0x99), topic(0x22), word(25), topic(0xa6), word(1)],
+            ),
+        ],
+    );
+    // Repeat on a second closed day to exercise the persisted registries.
+    for block in &mut blocks[1..=2] {
+        emit(
+            block,
+            &[
+                (0xa1, v1::TOKEN_PURCHASE, &[topic(1), word(7), word(19)]),
+                (0xa1, v1::ETH_PURCHASE, &[topic(2), word(11), word(3)]),
+                (0xa6, lb::SWAP, &lb_trade(u128::MAX, 0, 0, 90)),
+                (0xa6, lb::SWAP, &lb_trade(0, 80, 75, 0)),
+                (0xa6, lb::SWAP, &lb_trade(1, 1, 75, 0)),
+            ],
+        );
+    }
+    let dir = Scratch::new();
+    let protocols = dir.root("protocols");
+    build(
+        &dir.lake(),
+        dir.path(),
+        &blocks,
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    decode(
+        &dir,
+        [
+            v1::NEW_EXCHANGE,
+            v1::TOKEN_PURCHASE,
+            v1::ETH_PURCHASE,
+            lb::LB_PAIR_CREATED,
+            lb::SWAP,
+        ],
+    )
+    .await;
+    factories(
+        &dir,
+        "mainnet",
+        &[("uniswap_v1", 0xf1), ("traderjoe", 0xf6)],
+    );
+    for (date, block) in [(TRADED, 101), (NEXT, 102)] {
+        derive(&dir, date).await.assert_ok();
+        let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+        let rows = swaps.rows_of(date).await;
+        assert_eq!(rows.len(), 4, "skip ambiguous two-sided bin input");
+        for (index, buyer, from, sold, to, bought) in
+            [(0, 1, 0, "7", 0x11, "19"), (1, 2, 0x11, "11", 0, "3")]
+        {
+            let row = rows.one(&[("block_index", json!(index))]);
+            assert_eq!(row["protocol"], "uniswap_v1");
+            assert_eq!(row["version"], "1");
+            assert_eq!(row["execution_type"], "pool");
+            assert_eq!(row["factory"], address(0xf1));
+            assert_eq!(row["pool"], address(0xa1));
+            assert_eq!(row["sender"], address(buyer));
+            assert_eq!(row["user"], chain::sender(block, 0));
+            assert_eq!(row["input_token"], address(from));
+            assert_eq!(row["input_amount"], sold);
+            assert_eq!(row["output_token"], address(to));
+            assert_eq!(row["output_amount"], bought);
+        }
+        for (index, from, sold, to, bought) in
+            [(2, 0x99, u128::MAX, 0x22, "90"), (3, 0x22, 80, 0x99, "75")]
+        {
+            let row = rows.one(&[("block_index", json!(index))]);
+            assert_eq!(row["protocol"], "traderjoe");
+            assert_eq!(row["version"], "lb");
+            assert_eq!(row["execution_type"], "pool");
+            assert_eq!(row["factory"], address(0xf6));
+            assert_eq!(row["pool"], address(0xa6));
+            assert_eq!(row["user"], address(3));
+            assert_eq!(row["input_token"], address(from));
+            assert_eq!(row["input_amount"], sold.to_string());
+            assert_eq!(row["output_token"], address(to));
+            assert_eq!(row["output_amount"], bought);
+        }
+    }
+    for (name, token0, token1) in [
+        ("uniswap_v1_pools", 0, 0x11),
+        ("traderjoe_pools", 0x99, 0x22),
+    ] {
+        let pools = DerivedTable::open(&protocols, name).await.rows().await;
+        assert_eq!(pools.len(), 1);
+        let pool = pools.object(0);
+        assert_eq!(pool["token0"], address(token0));
+        assert_eq!(pool["token1"], address(token1));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_v3_and_kyber_events_are_attributed_once_by_approved_factory() {
+    let mut blocks = ProtoChain::new(CREATED, 100, 1)
+        .empty(103..=103)
+        .blocks(100..=103);
+    // The token pair, fee tier, creation ABI and swap ABI all match. Only
+    // the emitting factory can distinguish the two deployments.
+    let pool = |addr| [topic(0x11), topic(0x22), word(500), word(10), topic(addr)];
+    emit(
+        &mut blocks[0],
+        &[
+            (0xf3, v3::POOL_CREATED, &pool(0xa3)),
+            (0xf7, v3::POOL_CREATED, &pool(0xa7)),
+            (0xff, v3::POOL_CREATED, &pool(0xaf)),
+        ],
+    );
+    for (block, amount0, amount1) in [
+        (1, word(23), bytes(0xff, 32)),
+        (2, bytes(0xff, 32), word(23)),
+    ] {
+        let trade = [
+            topic(3),
+            topic(4),
+            amount0,
+            amount1,
+            word(1 << 96),
+            word(2),
+            word(0),
+        ];
+        emit(
+            &mut blocks[block],
+            &[
+                (0xa3, v3::SWAP, &trade),
+                (0xa7, v3::SWAP, &trade),
+                (0xaf, v3::SWAP, &trade),
+            ],
+        );
+    }
+    let dir = Scratch::new();
+    let protocols = dir.root("protocols");
+    build(
+        &dir.lake(),
+        dir.path(),
+        &blocks,
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    decode(&dir, [v3::POOL_CREATED, v3::SWAP]).await;
+    factories(
+        &dir,
+        "mainnet",
+        &[("uniswap_v3", 0xf3), ("kyber_elastic", 0xf7)],
+    );
+    for (date, block, input, output) in [(TRADED, 101, 0x11, 0x22), (NEXT, 102, 0x22, 0x11)] {
+        let run = derive(&dir, date).await;
+        run.assert_ok();
+        let coverage = run.of("coverage");
+        assert_eq!(coverage.len(), 1);
+        assert_eq!(coverage[0]["table"], v3::SWAP.table);
+        assert_eq!(coverage[0]["candidates"], 3);
+        assert_eq!(coverage[0]["accepted"], 2);
+        assert_eq!(coverage[0]["excluded"], 1);
+        let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+        let rows = swaps.rows_of(date).await;
+        assert_eq!(rows.len(), 2, "each approved pool contributes one swap");
+        for (index, protocol, version, factory, pool, user) in [
+            (0, "uniswap_v3", "3", 0xf3, 0xa3, chain::sender(block, 0)),
+            (1, "kyber_elastic", "elastic", 0xf7, 0xa7, address(3)),
+        ] {
+            let row = rows.one(&[("block_index", json!(index))]);
+            assert_eq!(row["protocol"], protocol);
+            assert_eq!(row["version"], version);
+            assert_eq!(row["execution_type"], "pool");
+            assert_eq!(row["factory"], address(factory));
+            assert_eq!(row["factory_role"], "factory");
+            assert_eq!(row["pool"], address(pool));
+            assert_eq!(row["sender"], address(3));
+            assert_eq!(row["user"], user);
+            // Both Pool contracts collect the positive delta from the caller.
+            assert_eq!(row["input_token"], address(input));
+            assert_eq!(row["input_amount"], "23");
+            assert_eq!(row["output_token"], address(output));
+            assert_eq!(row["output_amount"], "1");
+        }
+    }
+    for (name, pool) in [("uniswap_v3_pools", 0xa3), ("kyber_elastic_pools", 0xa7)] {
+        let rows = DerivedTable::open(&protocols, name).await.rows().await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.object(0)["pool"], address(pool));
+    }
+}
+
 fn manifest(dir: &Scratch, chain: &str, factory: u8) {
-    let factories = json!({
-        "chain": chain,
-        "factories": [
-            {"protocol": "uniswap_v2", "address": address(factory), "from_block": 100},
-            {"protocol": "uniswap_v3", "address": address(0xf3), "from_block": 100}
-        ]
-    });
-    std::fs::write(dir.path().join("factories.json"), factories.to_string()).unwrap();
+    factories(dir, chain, &[("uniswap_v2", factory), ("uniswap_v3", 0xf3)]);
 }
 
 async fn derive(dir: &Scratch, date: &str) -> Run {
@@ -325,14 +546,7 @@ async fn v4_and_aerodrome_require_prior_creation_and_keep_the_first_token_pair()
         [v4::INITIALIZE, v4::SWAP, aero::POOL_CREATED, aero::SWAP],
     )
     .await;
-    let factories = json!({
-        "chain": "base",
-        "factories": [
-            {"protocol": "uniswap_v4", "address": address(0xf4), "from_block": 100},
-            {"protocol": "aerodrome", "address": address(0xf5), "from_block": 100}
-        ]
-    });
-    std::fs::write(dir.path().join("factories.json"), factories.to_string()).unwrap();
+    factories(&dir, "base", &[("uniswap_v4", 0xf4), ("aerodrome", 0xf5)]);
     derive(&dir, TRADED).await.assert_ok();
     derive(&dir, NEXT).await.assert_ok();
 
@@ -352,6 +566,7 @@ async fn v4_and_aerodrome_require_prior_creation_and_keep_the_first_token_pair()
         assert_eq!(uni["version"], "4");
         assert_eq!(uni["pool"], ID);
         assert_eq!(uni["factory"], address(0xf4));
+        assert_eq!(uni["factory_role"], "manager");
         assert_eq!(uni["user"], chain::sender(block, 0));
         assert_eq!(uni["input_token"], address(0));
         assert_eq!(uni["input_amount"], "1");
@@ -482,5 +697,97 @@ async fn a_quiet_day_counts_exclusions_and_cannot_be_skipped() {
             trades.one(&[("pool", json!(address(key)))])["input_token"],
             address(0x11)
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_evm_adapters_share_a_single_day_and_resume_together() {
+    use fireparq_derive::tables::protocols::{
+        balancer, bancor, cow, curve as curve_events, dodo, woofi,
+    };
+    let dir = Scratch::new();
+    let protocols = dir.root("protocols");
+    build(
+        &dir.lake(),
+        dir.path(),
+        &fixture(),
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    decode(
+        &dir,
+        [
+            v1::NEW_EXCHANGE,
+            v1::ETH_PURCHASE,
+            v1::TOKEN_PURCHASE,
+            v2::PAIR_CREATED,
+            v2::SWAP,
+            v3::POOL_CREATED,
+            v3::SWAP,
+            v4::INITIALIZE,
+            v4::SWAP,
+            aero::POOL_CREATED,
+            aero::SWAP,
+            lb::LB_PAIR_CREATED,
+            lb::SWAP,
+            balancer::SWAP,
+            bancor::CONVERSION,
+            cow::TRADE,
+            curve_events::POOL_TOKEN_EXCHANGE,
+            curve_events::CRYPTOSWAP_TOKEN_EXCHANGE,
+            dodo::ORDER_HISTORY,
+            woofi::WOO_SWAP,
+        ],
+    )
+    .await;
+    let names = [
+        "uniswap_v1",
+        "uniswap_v2",
+        "uniswap_v3",
+        "uniswap_v4",
+        "aerodrome",
+        "traderjoe",
+        "kyber_elastic",
+        "balancer",
+        "bancor",
+        "cow",
+        "curvefi",
+        "dodo",
+        "woofi",
+    ];
+    let entries: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, &name)| {
+            let mut entry =
+                json!({"protocol":name,"address":address(0xf1+i as u8),"from_block":100});
+            if name == "curvefi" {
+                entry["coins"] = json!([address(0xaa), address(0xbb)]);
+            }
+            entry
+        })
+        .collect();
+    let manifest = json!({"chain":"mainnet","factories":entries});
+    std::fs::write(dir.path().join("factories.json"), manifest.to_string()).unwrap();
+
+    for (date, expected) in [(TRADED, 2), (NEXT, 1)] {
+        let run = derive(&dir, date).await;
+        run.assert_ok();
+        assert_eq!(run.of("family").len(), 13);
+        let sources = run.of("coverage");
+        assert_eq!(sources.len(), 14);
+        assert_eq!(
+            sources
+                .iter()
+                .map(|s| s["accepted"].as_u64().unwrap())
+                .sum::<u64>(),
+            expected
+        );
+        assert_eq!(run.table("evm_swaps")["rows"], expected);
+        let output = DerivedTable::open(&protocols, "evm_swaps").await;
+        assert_eq!(output.rows_of(date).await.len(), expected as usize);
+        let replay = derive(&dir, date).await;
+        replay.assert_ok();
+        assert_eq!(replay.table("evm_swaps")["state"], "unchanged");
     }
 }

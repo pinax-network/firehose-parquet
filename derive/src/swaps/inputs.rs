@@ -11,22 +11,53 @@ use futures::TryStreamExt;
 use object_store::path::Path;
 use sha2::{Digest, Sha256};
 
-use super::{Family, Kind};
+use super::Family;
 use crate::source::{date32, DateRange, Pinned};
 use crate::table::{FileIndex, FileKind, SourceIdentity, Table, TableFile, TIER_PROPERTY};
-use crate::tables::protocols::{aerodrome, uniswap_v2, uniswap_v3, uniswap_v4};
+use crate::tables::protocols::{
+    aerodrome, balancer, bancor, cow, curve, dodo, traderjoe, uniswap_v1, uniswap_v2, uniswap_v3,
+    uniswap_v4, woofi,
+};
 use crate::{tables, Config};
 
-pub(super) fn name(family: Family, kind: Kind) -> &'static str {
-    match (family, kind) {
-        (Family::V2, Kind::Creation) => uniswap_v2::PAIR_CREATED.table,
-        (Family::V3, Kind::Creation) => uniswap_v3::POOL_CREATED.table,
-        (Family::V4, Kind::Creation) => uniswap_v4::INITIALIZE.table,
-        (Family::Aerodrome, Kind::Creation) => aerodrome::POOL_CREATED.table,
-        (Family::V2, Kind::Swap) => uniswap_v2::SWAP.table,
-        (Family::V3, Kind::Swap) => uniswap_v3::SWAP.table,
-        (Family::V4, Kind::Swap) => uniswap_v4::SWAP.table,
-        (Family::Aerodrome, Kind::Swap) => aerodrome::SWAP.table,
+impl Family {
+    pub(super) fn creation(self) -> Option<&'static str> {
+        Some(match self {
+            Self::V1 => uniswap_v1::NEW_EXCHANGE.table,
+            Self::V2 => uniswap_v2::PAIR_CREATED.table,
+            Self::V3 | Self::KyberElastic => uniswap_v3::POOL_CREATED.table,
+            Self::V4 => uniswap_v4::INITIALIZE.table,
+            Self::Aerodrome => aerodrome::POOL_CREATED.table,
+            Self::Traderjoe => traderjoe::LB_PAIR_CREATED.table,
+            Self::Balancer
+            | Self::Bancor
+            | Self::Cow
+            | Self::Dodo
+            | Self::Woofi
+            | Self::Curvefi => return None,
+        })
+    }
+    pub(super) fn trades(self) -> &'static [&'static str] {
+        match self {
+            Self::V1 => &[
+                uniswap_v1::TOKEN_PURCHASE.table,
+                uniswap_v1::ETH_PURCHASE.table,
+            ],
+            Self::V2 => &[uniswap_v2::SWAP.table],
+            Self::V3 | Self::KyberElastic => &[uniswap_v3::SWAP.table],
+            Self::V4 => &[uniswap_v4::SWAP.table],
+            Self::Aerodrome => &[aerodrome::SWAP.table],
+            Self::Traderjoe => &[traderjoe::SWAP.table],
+            Self::Balancer => &[balancer::SWAP.table],
+            Self::Bancor => &[bancor::CONVERSION.table],
+            Self::Cow => &[cow::TRADE.table],
+            Self::Curvefi => &[
+                curve::POOL_TOKEN_EXCHANGE.table,
+                curve::CRYPTOSWAP_TOKEN_EXCHANGE.table,
+            ],
+            Self::Dodo => &[dodo::ORDER_HISTORY.table],
+            Self::Woofi => &[woofi::WOO_SWAP.table],
+        }
     }
 }
 
@@ -43,12 +74,10 @@ pub(super) struct Input {
 pub(super) async fn open(
     config: &Config,
     pinned: &Pinned,
-    family: Family,
+    name: &'static str,
     from: i64,
     date: NaiveDate,
-    kind: Kind,
 ) -> Result<Input> {
-    let name = name(family, kind);
     let spec = tables::find(name).context("unknown Protocols event table")?;
     let dates = &pinned.dates;
     let start = dates
@@ -142,6 +171,9 @@ pub(super) async fn open(
 }
 
 impl Input {
+    pub(super) fn name(&self) -> &str {
+        self.table.name()
+    }
     pub(super) fn version(&self) -> u64 {
         self.table.version()
     }

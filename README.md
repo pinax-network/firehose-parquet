@@ -307,7 +307,7 @@ the derived tables' CronJobs.
 | | [Reading the tables](docs/reading-tables.md) | DuckDB and Polars reads, the frontier rule, engine compatibility |
 | | [Schema reference](docs/schemas/README.md) | Every table, column, Delta type and nullability (generated), the derived tables' included |
 | | [Derived tables](docs/derived-tables.md) | `fireparq derive core` for transfers and block balances, `fireparq derive daily` for historical balances and `fireparq derive protocols` for DEX events. Includes coverage, progress, maintenance and queries |
-| | [Raw swaps](docs/swaps.md) | `fireparq derive swaps` for pool registries and normalized pool executions from decoded DEX events |
+| | [Raw swaps](docs/swaps.md) | `fireparq derive swaps` for pool registries, swaps, order fills and routes from decoded DEX events |
 | | [Partition vocabulary](docs/partition-vocabulary.md) | The `date=YYYY-MM-DD` key, and the layouts and commands it replaced |
 | Chain-specific notes | [Chain notes](docs/chains/README.md) | Index of the chain pages |
 | | [Failed transaction filtering](docs/chains/failed-transactions.md) | Flags, failure conditions and outcome columns per chain |

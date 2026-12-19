@@ -1,5 +1,5 @@
-//! Project event provenance once per batch. The in-memory join contains just
-//! one family's pool keys, token pairs and first log positions at a time.
+//! Project event provenance once per batch. Only the registries that
+//! consume the current swap signature need to be in memory together.
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -15,7 +15,8 @@ use deltalake_core::arrow::{
 };
 use serde::Serialize;
 
-use super::{rules, Amounts, Creation, Family, Kind, Plan, Position};
+use super::{curve, rules, Amounts, Creation, Deployment, Family, Kind, Plan, Position};
+use crate::tables::protocols::{curve as curve_events, uniswap_v1};
 use crate::{source::from_date32, tables::ColumnType};
 
 #[derive(Default, Serialize)]
@@ -26,6 +27,8 @@ pub(super) struct Counts {
     duplicate_creation: u64,
     conflict: u64,
     unmatched: u64,
+    unapproved_swap: u64,
+    missing_tokens: u64,
     before_creation: u64,
     ambiguous: u64,
     accepted: u64,
@@ -46,13 +49,15 @@ const BASE: &[(&str, ColumnType)] = &[
 ];
 const COMMON: [&str; 6] = ["chain", "protocol", "project", "version", "factory", "pool"];
 const CREATION: [&str; 5] = ["token0", "token1", "fee", "tick_spacing", "hooks"];
-const TRADE: [&str; 6] = [
+const TRADE: [&str; 8] = [
     "sender",
     "user",
     "input_token",
     "input_amount",
     "output_token",
     "output_amount",
+    "execution_type",
+    "factory_role",
 ];
 
 pub(super) fn columns(kind: Kind) -> Vec<(&'static str, ColumnType)> {
@@ -100,6 +105,15 @@ impl<const N: usize> Projection<N> {
 }
 
 struct Row<'a>(&'a RecordBatch, usize);
+
+struct Direct<'a> {
+    sender: &'a str,
+    input_token: &'a str,
+    input: &'a str,
+    output_token: &'a str,
+    output: &'a str,
+}
+
 impl<'a> Row<'a> {
     fn column<T: 'static>(&self, name: &str) -> Result<&'a T> {
         self.0
@@ -122,12 +136,14 @@ impl<'a> Row<'a> {
     }
     fn creation(&self, family: Family, persisted: bool) -> Result<Creation> {
         let (pool, t0, t1) = match (persisted, family) {
+            (false, Family::V1) => ("exchange", "", "token"),
+            (false, Family::Traderjoe) => ("lb_pair", "token_x", "token_y"),
             (false, Family::V4) => ("id", "currency0", "currency1"),
             (false, Family::V2) => ("pair", "token0", "token1"),
             _ => ("pool", "token0", "token1"),
         };
         let param = |name: &str| -> Result<i64> {
-            if !matches!(family, Family::V3 | Family::V4) {
+            if !matches!(family, Family::V3 | Family::V4 | Family::KyberElastic) {
                 return Ok(0);
             }
             if persisted {
@@ -141,7 +157,11 @@ impl<'a> Row<'a> {
             pos: self.position()?,
             factory: self.text("contract_address")?.into(),
             pool: self.text(pool)?.into(),
-            token0: self.text(t0)?.into(),
+            token0: if t0.is_empty() {
+                hex(&[0; 20])
+            } else {
+                self.text(t0)?.into()
+            },
             token1: self.text(t1)?.into(),
             fee: param("fee")?,
             tick_spacing: param("tick_spacing")?,
@@ -152,18 +172,99 @@ impl<'a> Row<'a> {
             },
         })
     }
-    fn amounts(&self, family: Family) -> Result<Amounts> {
+    fn direct(&self, d: &'a Deployment) -> Result<Option<Direct<'a>>> {
+        let (sender, sold, input, bought, output) = match d.protocol {
+            Family::Balancer => (
+                "tx_from",
+                "token_in",
+                "amount_in",
+                "token_out",
+                "amount_out",
+            ),
+            Family::Bancor => (
+                "trader",
+                "source_token",
+                "source_amount",
+                "target_token",
+                "target_amount",
+            ),
+            Family::Cow => (
+                "owner",
+                "sell_token",
+                "sell_amount",
+                "buy_token",
+                "buy_amount",
+            ),
+            Family::Dodo => (
+                "sender",
+                "from_token",
+                "from_amount",
+                "to_token",
+                "return_amount",
+            ),
+            Family::Woofi => ("from", "from_token", "from_amount", "to_token", "to_amount"),
+            Family::Curvefi => (
+                "buyer",
+                "sold_id",
+                "tokens_sold",
+                "bought_id",
+                "tokens_bought",
+            ),
+            _ => anyhow::bail!("expected a direct emitter"),
+        };
+        let (input_token, output_token) = if d.protocol == Family::Curvefi {
+            let Some(tokens) = curve::tokens(&d.coins, self.text(sold)?, self.text(bought)?) else {
+                return Ok(None);
+            };
+            tokens
+        } else {
+            (self.text(sold)?, self.text(bought)?)
+        };
+        rules::validate_address(input_token)?;
+        rules::validate_address(output_token)?;
+        Ok(Some(Direct {
+            sender: self.text(sender)?,
+            input_token,
+            input: self.text(input)?,
+            output_token,
+            output: self.text(output)?,
+        }))
+    }
+    fn amounts(&self, family: Family, table: &str) -> Result<Amounts> {
         Ok(match family {
+            Family::V1 if table == uniswap_v1::TOKEN_PURCHASE.table => Amounts::Unsigned {
+                in0: self.text("eth_sold")?.into(),
+                out1: self.text("tokens_bought")?.into(),
+                in1: "0".into(),
+                out0: "0".into(),
+            },
+            Family::V1 => Amounts::Unsigned {
+                in1: self.text("tokens_sold")?.into(),
+                out0: self.text("eth_bought")?.into(),
+                in0: "0".into(),
+                out1: "0".into(),
+            },
+            Family::Traderjoe => {
+                let (in0, in1) = rules::unpack(self.text("amounts_in")?)?;
+                let (out0, out1) = rules::unpack(self.text("amounts_out")?)?;
+                Amounts::Unsigned {
+                    in0,
+                    in1,
+                    out0,
+                    out1,
+                }
+            }
             Family::V2 | Family::Aerodrome => Amounts::Unsigned {
                 in0: self.text("amount0_in")?.into(),
                 in1: self.text("amount1_in")?.into(),
                 out0: self.text("amount0_out")?.into(),
                 out1: self.text("amount1_out")?.into(),
             },
-            Family::V3 | Family::V4 => Amounts::Signed {
+            Family::V3 | Family::V4 | Family::KyberElastic => Amounts::Signed {
                 amount0: self.text("amount0")?.into(),
                 amount1: self.text("amount1")?.into(),
             },
+            _ => anyhow::bail!("expected a registered pool"),
         })
     }
 }
@@ -286,7 +387,7 @@ impl Registry {
                     && plan
                         .factories
                         .get(&c.factory)
-                        .is_some_and(|&from| from <= c.pos.block),
+                        .is_some_and(|d| d.from_block <= c.pos.block),
                 "invalid persisted pool provenance"
             );
             rules::validate_creation(&c)?;
@@ -312,7 +413,11 @@ impl Registry {
             let row = Row(batch, i);
             let emitter = row.text("contract_address")?;
             let block = row.long("block_num")?;
-            if plan.factories.get(emitter).is_none_or(|&from| block < from) {
+            if plan
+                .factories
+                .get(emitter)
+                .is_none_or(|d| block < d.from_block)
+            {
                 stats.unapproved += 1;
                 continue;
             }
@@ -332,7 +437,7 @@ impl Registry {
                     continue;
                 }
             }
-            let (fee, spacing) = if matches!(f, Family::V3 | Family::V4) {
+            let (fee, spacing) = if matches!(f, Family::V3 | Family::V4 | Family::KyberElastic) {
                 (c.fee.to_string(), c.tick_spacing.to_string())
             } else {
                 (String::new(), String::new())
@@ -360,15 +465,69 @@ impl Registry {
     pub(super) fn trades(
         &self,
         batch: &RecordBatch,
-        f: Family,
+        plan: &Plan,
+        table: &str,
         stats: &mut Counts,
         seen: &mut HashSet<(i64, i64)>,
         schema: SchemaRef,
     ) -> Result<RecordBatch> {
+        let f = plan.family;
+        let version = if table == curve_events::CRYPTOSWAP_TOKEN_EXCHANGE.table {
+            "cryptoswap"
+        } else {
+            f.version()
+        };
         let mut out = Projection::new();
         for i in 0..batch.num_rows() {
             let row = Row(batch, i);
             let emitter = row.text("contract_address")?;
+            let at = (row.long("block_num")?, row.long("block_index")?);
+            if plan.creations.is_none() {
+                let Some(deployment) = plan.factories.get(emitter).filter(|d| d.from_block <= at.0)
+                else {
+                    stats.unapproved_swap += 1;
+                    continue;
+                };
+                let Some(leg) = row.direct(deployment)? else {
+                    stats.missing_tokens += 1;
+                    continue;
+                };
+                let pool = if f == Family::Balancer {
+                    row.text("pool")?
+                } else {
+                    emitter
+                };
+                if !rules::directional(leg.input, leg.output)?
+                    || leg.input_token == leg.output_token
+                    || rules::bytes::<20>(pool)? == [0; 20]
+                {
+                    stats.ambiguous += 1;
+                    continue;
+                }
+                ensure!(seen.insert(at), "duplicate swap log at {at:?}");
+                let user = rules::user(f, row.text("tx_from")?, leg.sender);
+                out.push(
+                    i,
+                    [
+                        &self.chain,
+                        f.protocol(),
+                        f.project(),
+                        version,
+                        emitter,
+                        pool,
+                        leg.sender,
+                        user,
+                        leg.input_token,
+                        leg.input,
+                        leg.output_token,
+                        leg.output,
+                        f.execution_type(),
+                        "emitter",
+                    ],
+                );
+                stats.accepted += 1;
+                continue;
+            }
             let pool = if f == Family::V4 {
                 row.text("id")?
             } else {
@@ -379,7 +538,6 @@ impl Registry {
                 stats.unmatched += 1;
                 continue;
             };
-            let at = (row.long("block_num")?, row.long("block_index")?);
             if at.0 == entry.at.0 {
                 ensure!(
                     entry.hash == rules::bytes(row.text("block_id")?)?,
@@ -390,12 +548,13 @@ impl Registry {
                 stats.before_creation += 1;
                 continue;
             }
-            let Some((zero_in, input, output)) = rules::normalize(f, &row.amounts(f)?)? else {
+            let Some((zero_in, input, output)) = rules::normalize(f, &row.amounts(f, table)?)?
+            else {
                 stats.ambiguous += 1;
                 continue;
             };
             ensure!(seen.insert(at), "duplicate swap log at {at:?}");
-            let sender = row.text("sender")?;
+            let sender = row.text(if f == Family::V1 { "buyer" } else { "sender" })?;
             let user = rules::user(f, row.text("tx_from")?, sender);
             let token = usize::from(!zero_in);
             out.push(
@@ -413,6 +572,12 @@ impl Registry {
                     &input,
                     &hex(&entry.tokens[1 - token]),
                     &output,
+                    f.execution_type(),
+                    if f == Family::V4 {
+                        "manager"
+                    } else {
+                        "factory"
+                    },
                 ],
             );
             stats.accepted += 1;

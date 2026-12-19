@@ -10,8 +10,8 @@
 //! balance observations projected from raw v2 Parquet or a final Extended
 //! stream checked against the lake (`fireparq derive core`). The EVM protocols tier, one
 //! table per event of a DEX protocol (#762), is a second job of the same
-//! kind, `fireparq derive protocols`. The `swaps` job joins those events to
-//! their first approved pool creations for one closed UTC day at a time.
+//! kind, `fireparq derive protocols`. The `swaps` job normalizes one closed
+//! day from approved emitters or the first approved creation of each pool.
 //! The bounded `fireparq derive lending`
 //! replay uses a separate root and exact block hashes instead of a tier cursor.
 //!

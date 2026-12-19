@@ -32,7 +32,14 @@ fn progress(head: i64) -> Progress {
 }
 
 async fn creations(config: &Config, pin: &Pinned, through: u32) -> Result<Input> {
-    open(config, pin, Family::V2, 150, day(through), Kind::Creation).await
+    open(
+        config,
+        pin,
+        uniswap_v2::PAIR_CREATED.table,
+        150,
+        day(through),
+    )
+    .await
 }
 
 async fn file(table: &Table, kind: FileKind, date: u32, block: i64) -> Action {
@@ -160,4 +167,59 @@ async fn follow_active_files_in_block_order_and_detect_replacements_only_in_cove
     assert_ne!(before.digest(day(21)), rebuilt.digest(day(21)));
     assert_eq!(blocks(&before, &pin, 21).await, [222]);
     assert_eq!(blocks(&rebuilt, &pin, 21).await, [277, 315]);
+}
+
+#[test]
+fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() {
+    use std::collections::BTreeSet;
+    use Family::*;
+    let families = [
+        V1,
+        V2,
+        V3,
+        KyberElastic,
+        V4,
+        Aerodrome,
+        Traderjoe,
+        Balancer,
+        Bancor,
+        Cow,
+        Curvefi,
+        Dodo,
+        Woofi,
+    ];
+    let mut mapped = BTreeSet::new();
+    for family in families {
+        let id = serde_json::to_value(family).unwrap();
+        assert_eq!(id, family.protocol());
+        assert_eq!(serde_json::from_value::<Family>(id).unwrap(), family);
+        if let Some(creation) = family.creation() {
+            assert!(tables::find(creation).is_some());
+        }
+        assert!(!family.trades().is_empty());
+        for &name in family.trades() {
+            if !mapped.insert(name) {
+                assert_eq!((family, name), (KyberElastic, uniswap_v3::SWAP.table));
+            }
+        }
+    }
+    let events: BTreeSet<_> = tables::protocols::events()
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.name,
+                "Swap"
+                    | "TokenPurchase"
+                    | "EthPurchase"
+                    | "Conversion"
+                    | "Trade"
+                    | "TokenExchange"
+                    | "OrderHistory"
+                    | "WooSwap"
+            )
+        })
+        .map(|e| e.table)
+        .collect();
+    assert_eq!(events.len(), 14);
+    assert_eq!(mapped, events);
 }
