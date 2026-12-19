@@ -94,7 +94,7 @@ pub enum DeriveJob {
         mut_arg("concurrency", |a| a.hide(true)),
         mut_arg("adopt_source", |a| a.hide(true)),
         mut_arg("output", |a| a.help("Existing Protocols root containing the decoded event tables")),
-        after_long_help = "Reads finalized block coverage from the raw lake and sealed events from the Protocols root. Appends pool registries and evm_swaps in that root. See docs/swaps.md."
+        after_long_help = "Reads finalized block coverage from the raw lake and sealed events from the Protocols root. Appends pool registries and swaps in that root. See docs/swaps.md."
     )]
     Swaps {
         /// Chain-specific JSON list of approved factories, managers, direct emitters and Curve coin lists

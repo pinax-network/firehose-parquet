@@ -34,6 +34,7 @@ use crate::table::{self, Progress};
 use crate::tables::{ColumnType, PARTITION_COLUMN};
 use crate::Config;
 
+const POLICY: &str = "fireparq.swaps.policySha256";
 const DIGEST: &str = "fireparq-swaps:inputs";
 const FILES: &str = "fireparq-swaps:files";
 const START: &str = "fireparq.swaps.firstBlock";
@@ -191,7 +192,7 @@ impl Output {
                 table::MAINTENANCE_OPTIMIZE_PROPERTY,
                 table::MAINTENANCE_OPTIMIZE_OFF,
             ),
-            ("fireparq.swaps.policySha256", policy),
+            (POLICY, policy),
         ];
         let nullable = |name: &str| matches!(name, "created_at" | "creation_tx_hash" | "initiator");
         let schema = Arc::new(Schema::new(
@@ -245,6 +246,13 @@ impl Output {
             "{name}: incompatible Delta layout"
         );
         for (key, value) in identity {
+            if key == POLICY {
+                ensure!(
+                    props.get(POLICY).map(String::as_str) == Some(policy),
+                    "{name}: deployment policy changed, rebuild swaps and registries in a fresh Protocols root"
+                );
+                continue;
+            }
             ensure!(
                 props.get(key).map(String::as_str) == Some(value),
                 "{name}: identity mismatch for {key}"
@@ -520,7 +528,7 @@ mod tests {
         .unwrap();
         let pin = pinned(350);
         let columns: Vec<_> = SPEC.columns.iter().map(|c| (c.name, c.ty)).collect();
-        let name = "evm_swaps";
+        let name = crate::swaps::SWAPS;
         let open = || Output::open(&config, &pin, name, "policy", &columns, 200);
         assert!(!exists(&config, name).await?);
         let mut out = open().await?;

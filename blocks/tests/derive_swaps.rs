@@ -245,7 +245,7 @@ async fn v1_purchases_and_lb_bins_keep_native_and_unsorted_token_order() {
     );
     for (date, block) in [(TRADED, 101), (NEXT, 102)] {
         derive(&dir, date).await.assert_ok();
-        let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+        let swaps = DerivedTable::open(&protocols, "swaps").await;
         let rows = swaps.rows_of(date).await;
         assert_eq!(rows.len(), 4, "skip ambiguous two-sided bin input");
         for (index, buyer, from, sold, to, bought) in
@@ -352,7 +352,7 @@ async fn shared_v3_and_kyber_events_are_attributed_once_by_approved_factory() {
         assert_eq!(coverage[0]["candidates"], 3);
         assert_eq!(coverage[0]["accepted"], 2);
         assert_eq!(coverage[0]["excluded"], 1);
-        let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+        let swaps = DerivedTable::open(&protocols, "swaps").await;
         let rows = swaps.rows_of(date).await;
         assert_eq!(rows.len(), 2, "each approved pool contributes one swap");
         for (index, protocol, version, factory, pool, user) in [
@@ -433,7 +433,7 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
 
     manifest(&dir, "base", 0xf2);
     assert_refused(&dir, TRADED).await;
-    for name in ["evm_swaps", "uniswap_v2_pools", "uniswap_v3_pools"] {
+    for name in ["swaps", "uniswap_v2_pools", "uniswap_v3_pools"] {
         assert!(!DerivedTable::exists(&protocols, name).await, "{name}");
     }
     manifest(&dir, "mainnet", 0xf2);
@@ -454,7 +454,7 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
         [address(0x11), address(0x22)],
     );
 
-    let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+    let swaps = DerivedTable::open(&protocols, "swaps").await;
     let rows = swaps.rows().await;
     assert_eq!(rows.len(), 2);
     for row in rows.objects() {
@@ -507,6 +507,32 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
     }
 
     decode(&dir, V2_V3).await;
+    // Adding Kyber uses the same decoded tables as V3. The policy change
+    // must fail before opening a new registry or changing a published day.
+    factories(
+        &dir,
+        "mainnet",
+        &[
+            ("uniswap_v2", 0xf2),
+            ("uniswap_v3", 0xf3),
+            ("kyber_elastic", 0xe1),
+        ],
+    );
+    for day in [TRADED, NEXT] {
+        let attempt = derive(&dir, day).await;
+        assert_eq!(attempt.status, Some(1), "{attempt:?}");
+        assert!(attempt.table("swaps")["message"]
+            .as_str()
+            .unwrap()
+            .contains("deployment policy changed"));
+        assert!(!DerivedTable::exists(&protocols, "kyber_elastic_pools").await);
+        for before in [&pools, &v3_pools, &swaps] {
+            let after = DerivedTable::open(&protocols, &before.name).await;
+            assert_eq!(after.version, before.version);
+            assert_eq!(after.rows().await, before.rows().await);
+        }
+    }
+    manifest(&dir, "mainnet", 0xf2);
     derive(&dir, NEXT).await.assert_ok();
     let extended = DerivedTable::open(&protocols, "uniswap_v2_pools").await;
     assert_eq!(extended.dates(), [CREATED, NEXT]);
@@ -522,7 +548,7 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
         "creation",
         [address(0x11), address(0x33)],
     );
-    let appended = DerivedTable::open(&protocols, "evm_swaps").await;
+    let appended = DerivedTable::open(&protocols, "swaps").await;
     assert_eq!(appended.dates(), [TRADED, NEXT]);
     assert_eq!(appended.rows_of(TRADED).await, rows);
     let added = appended.rows_of(NEXT).await;
@@ -640,7 +666,7 @@ async fn v4_and_aerodrome_require_prior_creation_and_keep_the_first_token_pair()
         "initialization",
         [address(0), USDC.to_owned()],
     );
-    let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+    let swaps = DerivedTable::open(&protocols, "swaps").await;
     for (day, block, manager_index, pool_index) in [(TRADED, 100, 5, 6), (NEXT, 101, 2, 1)] {
         let rows = swaps.rows_of(day).await;
         assert_eq!(rows.len(), 2, "{day}");
@@ -734,23 +760,23 @@ async fn a_quiet_day_counts_exclusions_and_cannot_be_skipped() {
     .await;
     manifest(&dir, "mainnet", 0xf2);
     assert_refused(&dir, CREATED).await;
-    assert!(!DerivedTable::exists(&protocols, "evm_swaps").await);
+    assert!(!DerivedTable::exists(&protocols, "swaps").await);
     decode(&dir, V2_V3).await;
     derive(&dir, CREATED).await.assert_ok();
     assert_refused(&dir, NEXT).await;
     let quiet = derive(&dir, TRADED).await;
     quiet.assert_ok();
-    assert_eq!(quiet.table("evm_swaps")["rows"], 0);
+    assert_eq!(quiet.table("swaps")["rows"], 0);
     let families = quiet.of("family");
     assert_eq!(families.len(), 2);
     assert_eq!(families[0]["counts"]["ambiguous"], 1);
     assert_eq!(families[1]["counts"]["unmatched"], 1);
-    let before = DerivedTable::open(&protocols, "evm_swaps").await;
+    let before = DerivedTable::open(&protocols, "swaps").await;
     assert_eq!(before.progress.head, Some(101));
     assert_eq!(before.dates(), [CREATED]);
     let replay = derive(&dir, TRADED).await;
     replay.assert_ok();
-    assert_eq!(replay.table("evm_swaps")["state"], "unchanged");
+    assert_eq!(replay.table("swaps")["state"], "unchanged");
     let registry = protocols.dir().join("uniswap_v3_pools");
     let offline = dir.path().join("offline");
     std::fs::rename(&registry, &offline).unwrap();
@@ -758,14 +784,14 @@ async fn a_quiet_day_counts_exclusions_and_cannot_be_skipped() {
     assert_refused(&dir, NEXT).await;
     assert!(!registry.exists());
     std::fs::rename(&offline, &registry).unwrap();
-    let trades = protocols.dir().join("evm_swaps");
+    let trades = protocols.dir().join("swaps");
     std::fs::rename(&trades, &offline).unwrap();
     assert_refused(&dir, NEXT).await;
     assert!(!trades.exists());
     std::fs::rename(&offline, &trades).unwrap();
     assert_refused(&dir, CREATED).await;
     derive(&dir, NEXT).await.assert_ok();
-    let after = DerivedTable::open(&protocols, "evm_swaps").await;
+    let after = DerivedTable::open(&protocols, "swaps").await;
     assert_eq!(after.version, before.version + 1);
     assert_eq!(after.dates(), [CREATED, NEXT]);
     let trades = after.rows_of(CREATED).await;
@@ -898,11 +924,11 @@ async fn all_evm_adapters_share_a_single_day_and_resume_together() {
                 .sum::<u64>(),
             expected
         );
-        assert_eq!(run.table("evm_swaps")["rows"], expected);
-        let output = DerivedTable::open(&protocols, "evm_swaps").await;
+        assert_eq!(run.table("swaps")["rows"], expected);
+        let output = DerivedTable::open(&protocols, "swaps").await;
         assert_eq!(output.rows_of(date).await.len(), expected as usize);
         let replay = derive(&dir, date).await;
         replay.assert_ok();
-        assert_eq!(replay.table("evm_swaps")["state"], "unchanged");
+        assert_eq!(replay.table("swaps")["state"], "unchanged");
     }
 }

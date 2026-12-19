@@ -93,7 +93,7 @@ async fn balancer_requires_registration_in_the_reporting_vault_and_both_assets()
     );
     decode(&dir, [balancer::SWAP]).await;
     assert_refused(&dir, CREATED).await;
-    assert!(!DerivedTable::exists(&protocols, "evm_swaps").await);
+    assert!(!DerivedTable::exists(&protocols, "swaps").await);
     decode(&dir, [balancer::POOL_REGISTERED]).await;
     let events = DerivedTable::open(&protocols, balancer::POOL_REGISTERED.table).await;
     assert_eq!(events.records_of(CREATED), 2);
@@ -102,7 +102,7 @@ async fn balancer_requires_registration_in_the_reporting_vault_and_both_assets()
         [(CREATED, 100, 6, 0x33, 0x55), (TRADED, 101, 0, 0x11, 0x33)]
     {
         derive(&dir, date).await.assert_ok();
-        let rows = DerivedTable::open(&protocols, "evm_swaps")
+        let rows = DerivedTable::open(&protocols, "swaps")
             .await
             .rows_of(date)
             .await;
@@ -215,7 +215,7 @@ async fn balancer_keeps_the_first_valid_registration_for_a_vault_and_pool() {
             pool["assets"],
             json!([address(0x55), address(0x11), address(0x33)])
         );
-        let swaps = DerivedTable::open(&protocols, "evm_swaps")
+        let swaps = DerivedTable::open(&protocols, "swaps")
             .await
             .rows_of(date)
             .await;
@@ -350,10 +350,7 @@ async fn bancor_binds_each_converter_signature_to_its_approved_factory() {
         .await
         .rows()
         .await;
-    let swaps = DerivedTable::open(&protocols, "evm_swaps")
-        .await
-        .rows()
-        .await;
+    let swaps = DerivedTable::open(&protocols, "swaps").await.rows().await;
     assert_eq!(pools.len(), 2);
     assert_eq!(swaps.len(), 4);
     for (converter, factory, owner, creation, first, second) in

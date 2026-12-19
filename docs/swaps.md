@@ -1,7 +1,7 @@
 # Derive swaps from decoded events
 
 `fireparq derive swaps` writes **one row per accepted execution log** to
-`evm_swaps` for one closed UTC day. Each row identifies both tokens and
+`swaps` for one closed UTC day. Each row identifies both tokens and
 both raw amounts. The 13 EVM families in
 [Substreams DEX](https://github.com/pinax-network/substreams-evm-dex/tree/d8c3634/dex/swaps)
 use 14 distinct decoded trade tables. The manifest selects trusted
@@ -18,9 +18,40 @@ twice. Order and route records use the settlement or proxy in `pool`.
 
 The job checks the finalized raw lake's block coverage and reads
 [decoded Protocols events](schemas/evm-protocols.md). It writes the
-selected registries and `evm_swaps` beside the event tables in the same
+selected registries and `swaps` beside the event tables in the same
 Protocols root. It needs no Firehose stream, RPC, live pool store or price
 feed. Running `derive protocols` alone leaves these outputs untouched.
+
+## One swaps table per network
+
+Each network has a separate Protocols root. Its `swaps` Delta table
+combines all selected protocols. In a catalog, `base_protocols.swaps`
+and `eth_protocols.swaps` would be separate tables. A future Solana
+adapter could use the same table name in its own namespace. This command
+currently accepts EVM inputs only.
+
+A protocol is a value in the `protocol` column. One job owns the whole
+table for a network and publishes a closed day once. Use
+`(chain, block_num, block_index)` as the EVM execution key. Excluding
+the protocol from this key catches two adapters claiming the same log.
+A later swap in the same transaction has its own log index.
+
+### Adding a protocol
+
+A new pool from a configured factory flows through the normal daily job.
+A new protocol or deployment changes the reviewed manifest. The writer
+checks its policy hash before opening new registries. It refuses a changed
+manifest on both a replay and the next day. Running a second writer for
+just the new protocol against the same table would violate this contract.
+
+For a changed manifest, build a replacement in a separate Protocols root
+with the full set of deployments. Keep the original available. Validate
+each overlapping day by execution key, compare existing rows and counts
+per protocol, and investigate any changed attribution. Verify the expected
+new rows and their first covered date. Publish one validated replacement
+under the same logical name through a separately reviewed catalog change.
+Never concatenate overlapping copies of the table. This command performs
+no catalog switch or automatic policy migration.
 
 ## Local example
 
@@ -72,7 +103,7 @@ snapshot with [DuckDB](reading-tables.md).
 ```sql
 SELECT block_num, block_index, protocol, pool,
        input_token, input_amount, output_token, output_amount
-FROM delta_scan('./protocols/evm_swaps')
+FROM delta_scan('./protocols/swaps')
 WHERE date = DATE '2026-09-21' AND execution_type = 'pool'
 ORDER BY block_num, block_index
 ```
@@ -228,7 +259,7 @@ and retain `block_id` when comparing snapshots.
 
 Both outputs include `chain`, `protocol`, `project`, `version`, `factory`
 and `pool`. A contract pool has a 20-byte address. V4 uses a 32-byte pool
-ID within its manager. In `evm_swaps`, `factory_role` describes the value
+ID within its manager. In `swaps`, `factory_role` describes the value
 of `factory`.
 
 | `factory_role` | Value in `factory` |
@@ -248,7 +279,7 @@ by years.
 ```sql
 SELECT s.tx_hash, s.block_index, s.pool, p.factory, p.evidence,
        p.asset_source, p.assets
-FROM delta_scan('./protocols/evm_swaps') AS s
+FROM delta_scan('./protocols/swaps') AS s
 JOIN delta_scan('./protocols/balancer_pools') AS p
   USING (chain, protocol, contract_address, pool)
 WHERE s.protocol = 'balancer' AND s.execution_type = 'pool'
@@ -313,7 +344,7 @@ applied to a trade.
 
 ### Execution rows
 
-`evm_swaps` adds `sender`, `user`, `input_token`, `input_amount`,
+`swaps` adds `sender`, `user`, `input_token`, `input_amount`,
 `output_token` and `output_amount`. The amounts are positive, exact decimal
 integer strings in raw token units. The table omits symbols, decimals and
 USD values. Keep amounts as strings when a query engine cannot represent
@@ -352,7 +383,7 @@ inputs returns `unchanged`. An earlier date or a gap fails. A quiet day
 advances progress even when there are no swap rows.
 
 Registry commits precede the swap commit. These are individual Delta
-transactions. A failed run can leave a registry ahead of `evm_swaps`.
+transactions. A failed run can leave a registry ahead of `swaps`.
 Retry the same day with the same manifest and inputs. Read only committed
 snapshots and use the swap table's progress for trade coverage.
 If a published registry or the swap table goes missing, restore the
@@ -376,10 +407,11 @@ a rebuild.
 
 ### Replacing prototype tables
 
-The earlier prototype registries used `token0` and `token1`. The new
-schema replaces those columns with `assets` and adds provenance fields.
-Use a fresh Protocols root for the replacement. Preserve the old root
-while checking the new one.
+The earlier prototype used `evm_swaps` and registries with `token0` and
+`token1`. The `swaps` table has a new storage path and table identity.
+Pool registries replace the two token columns with `assets` and add
+provenance fields. Use a fresh Protocols root for the replacement.
+Preserve the old root while checking the new one.
 
 1. Run `derive protocols` against the intended raw lake with the new
    output root. Include the trade tables and all history required by
@@ -420,7 +452,7 @@ and new first-swap observations cover the requested day.
 | `accepted` | Execution rows selected for this family |
 
 Check that each table's `candidates` equals `accepted` plus `excluded`.
-The final `evm_swaps` row count should match both the sum of accepted
+The final `swaps` row count should match both the sum of accepted
 executions across tables and the sum across families. This count includes
 pool executions, orders and routes. An `unchanged` result skips the
 family scan. Exit 0 covers successful and unchanged runs. Exit 1 signals

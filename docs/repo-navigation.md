@@ -17,7 +17,7 @@ Related docs:
 - `docs/cursor-and-resume.md`: output authority and the cursor mirror, startup cost, crash recovery, local part publication, S3 cursors, ownership, graceful shutdown, and start and stop blocks.
 - `docs/parallel-backfill.md`: `fireparq backfill` (#725): lanes of one `build` each into one dataset, the seal, the rules before and after it, and a failed lane.
 - `docs/delta-maintenance.md`: the `fireparq maintenance` job, its settings, row order and CronJobs.
-- [`docs/swaps.md`](swaps.md) covers `fireparq derive swaps`, the factory manifest, the pool registries and closed-day `evm_swaps` rows from decoded Protocols events.
+- [`docs/swaps.md`](swaps.md) covers `fireparq derive swaps`, the factory manifest, the pool registries and closed-day `swaps` rows from decoded Protocols events.
 - `docs/derived-tables.md` covers `fireparq derive core` (#745) for ERC-20 and native transfers and per-block balances, `derive daily` for the two account-sorted balance interval tables in the same root, and `derive protocols` for DEX events in a separate root. The guide covers progress, source checks, settings, maintenance, S3 access and example queries. The generated references are `docs/schemas/evm-core.md` and `docs/schemas/evm-protocols.md`.
 - `docs/hypercore-reference.md`: `fireparq hypercore-reference`, the HyperLiquid `/info` reference tables (`hl_*`) beside a HyperCore lake: tables, their views and the joins with the lake (run by `blocks/tests/hypercore_reference_cli.rs` and `engine_compat.rs`), settings, events, concurrency, compaction and VACUUM, the S3 user and CronJobs.
 - `docs/metrics.md`: the Prometheus metrics and the `/health` and `/ready` endpoints.

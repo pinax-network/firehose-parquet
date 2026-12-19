@@ -137,7 +137,7 @@ async fn direct_swaps_require_an_active_emitter_and_keep_the_reported_amounts() 
     std::fs::write(dir.path().join("factories.json"), factories.to_string()).unwrap();
     let run = derive(&dir, TRADED).await;
     run.assert_ok();
-    let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+    let swaps = DerivedTable::open(&protocols, "swaps").await;
     let rows = swaps.rows().await;
     assert_eq!(rows.len(), 5);
     let expected = [
@@ -201,8 +201,8 @@ async fn direct_swaps_require_an_active_emitter_and_keep_the_reported_amounts() 
     }
     let replay = derive(&dir, TRADED).await;
     replay.assert_ok();
-    assert_eq!(replay.table("evm_swaps")["state"], "unchanged");
-    let reloaded = DerivedTable::open(&protocols, "evm_swaps").await;
+    assert_eq!(replay.table("swaps")["state"], "unchanged");
+    let reloaded = DerivedTable::open(&protocols, "swaps").await;
     assert_eq!(reloaded.version, swaps.version);
 }
 
@@ -282,7 +282,7 @@ async fn reviewed_assets_filter_both_sides_and_first_swap_survives_new_pairs() {
     assert_eq!(original.len(), 1);
     derive(&dir, NEXT).await.assert_ok();
 
-    let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+    let swaps = DerivedTable::open(&protocols, "swaps").await;
     let first = swaps.rows_of(TRADED).await;
     let next = swaps.rows_of(NEXT).await;
     assert_eq!(first.len(), 3);
@@ -353,10 +353,7 @@ async fn distinguish_a_route_from_the_pool_execution_it_reports() {
     std::fs::write(dir.path().join("factories.json"), factories.to_string()).unwrap();
     derive(&dir, TRADED).await.assert_ok();
     let protocols = dir.root("protocols");
-    let rows = DerivedTable::open(&protocols, "evm_swaps")
-        .await
-        .rows()
-        .await;
+    let rows = DerivedTable::open(&protocols, "swaps").await.rows().await;
     assert_eq!(rows.len(), 2);
     let pool = rows.one(&[("execution_type", json!("pool"))]);
     let route = rows.one(&[("execution_type", json!("route"))]);

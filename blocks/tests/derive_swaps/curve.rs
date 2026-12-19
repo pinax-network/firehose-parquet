@@ -94,7 +94,7 @@ async fn curvefi_preserves_coin_order_per_pool_for_both_exchange_signatures() {
         .unwrap();
     std::fs::write(&policy, incomplete.to_string()).unwrap();
     assert_refused(&dir, TRADED).await;
-    assert!(!DerivedTable::exists(&protocols, "evm_swaps").await);
+    assert!(!DerivedTable::exists(&protocols, "swaps").await);
     assert!(!DerivedTable::exists(&protocols, "curvefi_pools").await);
 
     std::fs::write(&policy, manifest.to_string()).unwrap();
@@ -107,7 +107,7 @@ async fn curvefi_preserves_coin_order_per_pool_for_both_exchange_signatures() {
     derive(&dir, NEXT).await.assert_ok();
     let registry = DerivedTable::open(&protocols, "curvefi_pools").await;
     assert_eq!(registry.rows().await, pools);
-    let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+    let swaps = DerivedTable::open(&protocols, "swaps").await;
     let rows = swaps.rows_of(TRADED).await;
     assert_eq!(rows.len(), 3);
     for (index, pool, buyer, input, sold, output, bought) in [
@@ -173,7 +173,7 @@ async fn curvefi_preserves_coin_order_per_pool_for_both_exchange_signatures() {
         .swap(0, 2);
     std::fs::write(&policy, manifest.to_string()).unwrap();
     assert_refused(&dir, NEXT).await;
-    let after = DerivedTable::open(&protocols, "evm_swaps").await;
+    let after = DerivedTable::open(&protocols, "swaps").await;
     assert_eq!(after.version, swaps.version);
     let after = DerivedTable::open(&protocols, "curvefi_pools").await;
     assert_eq!(after.version, registry.version);

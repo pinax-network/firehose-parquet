@@ -21,6 +21,9 @@ use sha2::{Digest, Sha256};
 use crate::source::{parse_date, Pinned, Source};
 use crate::Config;
 
+// Each network has its own Protocols root and one execution table.
+const SWAPS: &str = "swaps";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Family {
@@ -400,13 +403,13 @@ impl Run<'_> {
             delta::Output::open(
                 self.config,
                 self.pin,
-                "evm_swaps",
+                SWAPS,
                 &self.policy,
                 &columns,
                 range.first,
             )
         };
-        let existing = if delta::exists(self.config, "evm_swaps").await? {
+        let existing = if delta::exists(self.config, SWAPS).await? {
             Some(open().await?)
         } else {
             // The swaps log is always created before any registry. Losing
@@ -415,7 +418,7 @@ impl Run<'_> {
                 let name = format!("{}_pools", family.protocol());
                 ensure!(
                     !delta::exists(self.config, &name).await?,
-                    "{name} exists without evm_swaps, restore the matching outputs"
+                    "{name} exists without swaps, restore the matching outputs"
                 );
             }
             None
@@ -533,7 +536,7 @@ impl Run<'_> {
         if previous == Some(self.last) {
             self.log.emit(
                 "table",
-                json!({"table":"evm_swaps","state":"unchanged","date":self.date.to_string()}),
+                json!({"table":SWAPS,"state":"unchanged","date":self.date.to_string()}),
             );
             return Ok(());
         }
@@ -641,9 +644,12 @@ impl Run<'_> {
                 self.id,
             )
             .await?;
-        self.log.emit("table", json!({
-            "table": "evm_swaps", "state": "ok", "date": self.date.to_string(), "rows": seen.len()
-        }));
+        self.log.emit(
+            "table",
+            json!({
+                "table":SWAPS, "state": "ok", "date": self.date.to_string(), "rows": seen.len()
+            }),
+        );
         Ok(())
     }
 }
@@ -686,7 +692,7 @@ pub(super) async fn execute(
     let status = if let Err(e) = result {
         log.emit(
             "table",
-            json!({"table":"evm_swaps","state":"failed","message":format!("{e:#}")}),
+            json!({"table":SWAPS,"state":"failed","message":format!("{e:#}")}),
         );
         1
     } else {

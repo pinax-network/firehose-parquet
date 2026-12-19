@@ -190,8 +190,14 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
         Dodo,
         Woofi,
     ];
+    // Keep the shared table and every per-family registry disjoint from
+    // each other and from the decoded catalog as new adapters arrive.
+    let mut outputs = BTreeSet::from([crate::swaps::SWAPS.to_owned()]);
     let mut mapped = BTreeSet::new();
     for family in families {
+        if family.execution_type() == "pool" {
+            assert!(outputs.insert(format!("{}_pools", family.protocol())));
+        }
         let id = serde_json::to_value(family).unwrap();
         assert_eq!(id, family.protocol());
         assert_eq!(serde_json::from_value::<Family>(id).unwrap(), family);
@@ -204,6 +210,12 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
                 assert_eq!((family, name), (KyberElastic, uniswap_v3::SWAP.table));
             }
         }
+    }
+    for output in outputs {
+        assert!(
+            tables::find(&output).is_none(),
+            "reserved swap output {output}"
+        );
     }
     let events: BTreeSet<_> = tables::protocols::events()
         .iter()
