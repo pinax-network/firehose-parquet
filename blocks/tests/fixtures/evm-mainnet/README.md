@@ -68,7 +68,9 @@ SetCode ordinal evidence on root and child calls.
      --block 26049575 --output /tmp/fireparq-evm-golden-candidate
    ```
 
-   The helper requires Ethereum mainnet endpoint metadata, checks payload
+   The helper defaults to Ethereum mainnet. For another network, specify
+   `--chain` and `--endpoint` together as in the [genesis fixtures](../evm-genesis/README.md).
+   It verifies the requested chain against endpoint metadata, checks payload
    identity/time against response metadata, refuses duplicate/wrong/non-final
    blocks and payloads over 16 MiB, and has a 45-second total deadline. It will
    not overwrite an existing directory and never generates expectations.

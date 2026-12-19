@@ -1,0 +1,46 @@
+[
+  {
+    "chain": "mainnet",
+    "sha256": "3687d80cb156feadb09847e8eb749852c960ecf3d07af187e08f99750f7a2ded",
+    "block_id": "0xd4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3",
+    "header_seconds": 0,
+    "lake_seconds": 1438269988,
+    "day": "2015-07-30",
+    "native_rows": 8891,
+    "first_native_amount": "200000000000000000000",
+    "erc20_rows": 0
+  },
+  {
+    "chain": "base",
+    "sha256": "312d9bd5e1a8662af67699816dbc31ec0dfdad91d4be0f436d08399ac77bf83e",
+    "block_id": "0xf712aa9241cc24369b143cf6dce85f0902a9731e70d66818a3a5845b296c73dd",
+    "header_seconds": 1686789347,
+    "lake_seconds": 1686789347,
+    "day": "2023-06-15",
+    "native_rows": 0,
+    "first_native_amount": null,
+    "erc20_rows": 0
+  },
+  {
+    "chain": "bsc",
+    "sha256": "559bb26069b946df49950a815196c2fff35d4975621e5eea47af6d6439395c46",
+    "block_id": "0x0d21840abff46b96c84b2ac9e10e4f5cdaeb5693cb665db62a2f3b02d2d57b5b",
+    "header_seconds": 1587390414,
+    "lake_seconds": 1587390414,
+    "day": "2020-04-20",
+    "native_rows": 3,
+    "first_native_amount": "176405560900000000000000000",
+    "erc20_rows": 0
+  },
+  {
+    "chain": "unichain",
+    "sha256": "43abe8c6d4211c0ad5f6d60b4d637068664f2d3cdcbae09010ba73cf7a55480c",
+    "block_id": "0x3425162ddf41a0a1f0106d67b71828c9a9577e6ddeb94e4f33d2cde1fdc3befe",
+    "header_seconds": 1730748359,
+    "lake_seconds": 1730748359,
+    "day": "2024-11-04",
+    "native_rows": 256,
+    "first_native_amount": "1",
+    "erc20_rows": 0
+  }
+]

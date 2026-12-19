@@ -18,6 +18,7 @@ use deltalake_core::arrow::array::{RecordBatch, StringArray};
 use firehose_protos::eth;
 use fireparq_derive::testing::{date, FileSpec, Lake};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 const BOTH: &str = "native_balances,erc20_balances";
 const NATIVE: &str = "native_balances";
@@ -80,71 +81,127 @@ async fn assert_refused(dir: &Scratch, table: &str) {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Genesis {
+    chain: String,
+    sha256: String,
+    block_id: String,
+    header_seconds: Option<i64>,
+    lake_seconds: i64,
+    day: String,
+    native_rows: usize,
+    first_native_amount: Option<String>,
+    erc20_rows: usize,
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn ethereum_genesis_alone_matches_both_replay_paths() {
-    for timestamp in [None, Some(prost_types::Timestamp::default())] {
-        let dir = Scratch::new();
-        let hash: prost::bytes::Bytes =
-            hex::decode("d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3")
-                .unwrap()
-                .into();
-        let genesis = eth::Block {
-            ver: 3,
-            hash: hash.clone(),
-            header: Some(eth::BlockHeader {
-                hash: hash.clone(),
-                parent_hash: vec![0; 32].into(),
-                state_root: vec![1; 32].into(),
-                timestamp,
-                ..Default::default()
-            }),
-            balance_changes: vec![eth::BalanceChange {
-                reason: eth::balance_change::Reason::GenesisBalance as i32,
-                address: vec![2; 20].into(),
-                new_value: Some(eth::BigInt {
-                    bytes: vec![7].into(),
-                }),
-                ordinal: 1,
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        // No second block to supply a lookahead timestamp.
-        let blocks = [chain::payload(&genesis)];
-        build_payloads(
-            &dir.lake(),
-            dir.path(),
-            &blocks,
-            &Build::of_chain("mainnet"),
-        )
-        .await;
-        let server = Firehose::start("mainnet", &blocks);
-        let direct = dir.root("direct");
-        derive_core(
-            dir.path(),
-            &dir.lake(),
-            &direct,
-            &["--tables", BOTH, "--balances-endpoint", &server.endpoint],
-            &[],
-        )
-        .await
-        .assert_ok();
-        offline(&dir, &dir.core(), BOTH).await.assert_ok();
-        for table in [NATIVE, ERC20] {
-            let actual = DerivedTable::open(&dir.core(), table).await;
-            let expected = DerivedTable::open(&direct, table).await;
-            assert_eq!(actual.progress, expected.progress);
-            assert_eq!(actual.progress.first, Some(0));
-            assert_eq!(actual.progress.head, Some(0));
-            assert_rows(&actual.rows().await, &expected.rows().await, table);
-        }
-        let native = DerivedTable::open(&dir.core(), "native_balances").await;
-        let rows = native.rows_of("2015-07-30").await.in_blocks(0, 0);
+async fn genesis_alone_matches_both_replay_paths() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evm-genesis");
+    let cases: Vec<Genesis> =
+        serde_json::from_str(include_str!("fixtures/evm-genesis/expected.json")).unwrap();
+    // Adding a capture without its expectations must fail the suite.
+    let mut files: Vec<_> = std::fs::read_dir(&fixtures)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".pb.zst"))
+        .collect();
+    let mut expected: Vec<_> = cases
+        .iter()
+        .map(|c| format!("{}.pb.zst", c.chain))
+        .collect();
+    files.sort();
+    expected.sort();
+    assert!(!cases.is_empty());
+    assert_eq!(files, expected);
+    for case in cases {
+        let path = fixtures.join(format!("{}.pb.zst", case.chain));
+        let blocks = [zstd::decode_all(std::fs::File::open(&path).unwrap()).unwrap()];
         assert_eq!(
-            rows.column("timestamp"),
-            vec![json!(1_438_269_988_000_000_i64)]
+            hex::encode(Sha256::digest(&blocks[0])),
+            case.sha256,
+            "{path:?}"
         );
-        assert_eq!(rows.column("amount"), vec![json!("7")]);
+        assert_genesis(&case, &blocks).await;
+
+        // Also exercise an absent Ethereum clock without changing the capture.
+        if case.chain == "mainnet" {
+            let mut missing = chain::decode(&blocks[0]);
+            missing.header.as_mut().unwrap().timestamp = None;
+            let absent = Genesis {
+                header_seconds: None,
+                ..case
+            };
+            assert_genesis(&absent, &[chain::payload(&missing)]).await;
+        }
+    }
+}
+
+async fn assert_genesis(case: &Genesis, blocks: &[Vec<u8>; 1]) {
+    let dir = Scratch::new();
+    let chain = &case.chain;
+    let micros = case.lake_seconds * 1_000_000;
+    // No second block to supply a lookahead timestamp.
+    build_payloads(&dir.lake(), dir.path(), blocks, &Build::of_chain(chain)).await;
+    let raw = DerivedTable::open(&dir.lake(), "blocks").await.rows().await;
+    assert_eq!(raw.len(), 1, "{chain}");
+    let block = raw.object(0);
+    assert_eq!(block["block_num"], 0, "{chain}");
+    assert_eq!(block["block_id"], case.block_id, "{chain}");
+    assert_eq!(
+        block["header_timestamp_seconds"],
+        json!(case.header_seconds),
+        "{chain}"
+    );
+    assert_eq!(
+        block["header_timestamp_nanos"],
+        json!(case.header_seconds.map(|_| 0)),
+        "{chain}"
+    );
+    assert_eq!(block["timestamp"], micros, "{chain}");
+    assert_eq!(block["date"], case.day, "{chain}");
+
+    let server = Firehose::start(chain, blocks);
+    let direct = dir.root("direct");
+    derive_core(
+        dir.path(),
+        &dir.lake(),
+        &direct,
+        &["--tables", BOTH, "--balances-endpoint", &server.endpoint],
+        &[],
+    )
+    .await
+    .assert_ok();
+    assert_eq!(server.requests(), 1, "{chain}");
+    drop(server);
+    let replay = offline(&dir, &dir.core(), BOTH).await;
+    replay.assert_ok();
+    for (table, count) in [(NATIVE, case.native_rows), (ERC20, case.erc20_rows)] {
+        let context = format!("{chain} {table}");
+        let actual = DerivedTable::open(&dir.core(), table).await;
+        let expected = DerivedTable::open(&direct, table).await;
+        assert_eq!(actual.progress, expected.progress, "{context}");
+        let (_, head, low, first) = actual.progress.expect_all();
+        assert_eq!((first, head, &low), (0, 0, &case.day), "{context}");
+        assert_eq!(
+            replay.table(table)["backfill_remaining_dates"],
+            0,
+            "{context}"
+        );
+        let rows = actual.rows().await;
+        assert_rows(&rows, &expected.rows().await, &context);
+        assert_eq!(rows.len(), count, "{context}");
+        for i in 0..rows.len() {
+            assert_eq!(rows.value(i, "block_num"), 0, "{context}");
+            assert_eq!(rows.value(i, "block_id"), &case.block_id, "{context}");
+            assert_eq!(rows.value(i, "timestamp"), micros, "{context}");
+            assert_eq!(rows.value(i, "date"), &case.day, "{context}");
+        }
+        if table == NATIVE {
+            let first = (!rows.is_empty()).then(|| rows.value(0, "amount").as_str().unwrap());
+            assert_eq!(first, case.first_native_amount.as_deref(), "{context}");
+        }
     }
 }
 

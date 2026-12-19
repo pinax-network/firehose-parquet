@@ -42,6 +42,9 @@ maintenance tests run `fireparq maintenance` of the binary under test.
 [Repository navigation](repo-navigation.md#build-run-and-ci-anchors) lists the
 CI pins and the focused test commands.
 
+When adding an EVM network, follow the [block 0 fixture guide](../blocks/tests/fixtures/evm-genesis/README.md)
+to check the genesis timestamp, UTC partition and balance coverage offline.
+
 ## Repository structure
 
 ```
