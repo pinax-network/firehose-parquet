@@ -3,9 +3,9 @@
 The scheduled jobs read a finalized EVM lake and write Delta tables to two
 separate roots. The raw lake stays read-only. A separate [lending preview](lending.md)
 replays a pinned window into a new local directory. It has no scheduled writer.
-To normalize pool executions, order fills and routes from decoded events, see
-[`fireparq derive swaps`](swaps.md). It runs separately for one closed UTC
-day at a time.
+To build `pools` and `swaps` from decoded events, run
+[`fireparq derive swaps`](swaps.md) separately for one closed UTC day at a time.
+The two tables and the individual pool registries share the Protocols root.
 
 | Job | Output root | Tables |
 |---|---|---|

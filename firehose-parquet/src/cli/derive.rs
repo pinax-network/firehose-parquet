@@ -84,7 +84,7 @@ pub enum DeriveJob {
         args: JobArgs,
     },
 
-    /// Normalize a closed UTC day of decoded DEX events in the Protocols root
+    /// Derive swaps and pools from decoded DEX events for one closed UTC day
     #[command(
         mut_arg("tables", |a| a.hide(true)),
         mut_arg("balances_endpoint", |a| a.hide(true)),
@@ -94,10 +94,10 @@ pub enum DeriveJob {
         mut_arg("concurrency", |a| a.hide(true)),
         mut_arg("adopt_source", |a| a.hide(true)),
         mut_arg("output", |a| a.help("Existing Protocols root containing the decoded event tables")),
-        after_long_help = "Reads finalized block coverage from the raw lake and sealed events from the Protocols root. Appends pool registries and swaps in that root. See docs/swaps.md."
+        after_long_help = "Reads finalized block coverage from the raw lake and sealed events from the Protocols root. Appends per-family registries, then pools and swaps in that root. See docs/swaps.md."
     )]
     Swaps {
-        /// Chain-specific JSON list of approved factories, managers, direct emitters and Curve coin lists
+        /// Chain-specific JSON manifest of approved deployments, Curve assets and optional release label
         #[arg(long, value_name = "FILE")]
         factories: std::path::PathBuf,
         /// One closed UTC date, in increasing order

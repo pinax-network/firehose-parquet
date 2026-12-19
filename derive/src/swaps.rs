@@ -21,8 +21,9 @@ use sha2::{Digest, Sha256};
 use crate::source::{parse_date, Pinned, Source};
 use crate::Config;
 
-// Each network has its own Protocols root and one execution table.
+// Stable table names are scoped to each network's Protocols root.
 const SWAPS: &str = "swaps";
+const POOLS: &str = "pools";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -159,6 +160,7 @@ struct Deployment {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     chain: String,
+    release: Option<String>,
     factories: Vec<Deployment>,
 }
 
@@ -170,6 +172,15 @@ impl Manifest {
             "expected factories for {}",
             pin.chain
         );
+        if let Some(label) = &self.release {
+            let component = |s: &str| s.parse::<u32>().is_ok_and(|n| n.to_string() == s);
+            ensure!(
+                label
+                    .split_once('.')
+                    .is_some_and(|(major, minor)| component(major) && component(minor)),
+                "expected release in major.minor form, for example 2.1"
+            );
+        }
         let mut deployments = BTreeMap::<Family, Factories>::new();
         let mut seen = HashSet::new();
         for factory in &self.factories {
@@ -265,6 +276,7 @@ struct Run<'a> {
     date: NaiveDate,
     last: i64,
     policy: String,
+    release: Option<String>,
     log: &'a Logger,
     id: &'a str,
 }
@@ -272,9 +284,14 @@ struct Run<'a> {
 impl Run<'_> {
     // Preflight all registry logs before appending any rows. A previous
     // publication guarantees that each registry already covers its head.
-    async fn open_registry(&self, plan: &Plan, previous: Option<i64>) -> Result<delta::Output> {
+    async fn open_registry(
+        &self,
+        plan: &Plan,
+        previous: Option<i64>,
+        pool_head: Option<i64>,
+    ) -> Result<delta::Output> {
         let name = format!("{}_pools", plan.family.protocol());
-        if previous.is_some() {
+        if previous.is_some() || pool_head.is_some() {
             ensure!(
                 delta::exists(self.config, &name).await?,
                 "missing registry {name}"
@@ -285,6 +302,7 @@ impl Run<'_> {
             self.pin,
             &name,
             &self.policy,
+            self.release.as_deref(),
             &rows::columns(Kind::Creation),
             plan.start,
         )
@@ -306,6 +324,11 @@ impl Run<'_> {
             // replay. Its longer input window is checked on the next append.
             let valid = if p.head > self.last {
                 previous == Some(self.last)
+                    && self
+                        .pin
+                        .dates
+                        .of_block(p.head)
+                        .is_some_and(|r| self.last.checked_add(1) == Some(r.first))
             } else {
                 let through = self
                     .pin
@@ -405,6 +428,7 @@ impl Run<'_> {
                 self.pin,
                 SWAPS,
                 &self.policy,
+                self.release.as_deref(),
                 &columns,
                 range.first,
             )
@@ -414,6 +438,10 @@ impl Run<'_> {
         } else {
             // The swaps log is always created before any registry. Losing
             // it cannot be treated as permission to start a new history.
+            ensure!(
+                !delta::exists(self.config, POOLS).await?,
+                "pools exists without swaps, restore the matching outputs"
+            );
             for family in deployments.keys().filter(|f| f.execution_type() == "pool") {
                 let name = format!("{}_pools", family.protocol());
                 ensure!(
@@ -479,10 +507,29 @@ impl Run<'_> {
                 .chain(&swaps)
                 .map(|input| (input.name(), input.version()))
                 .collect();
+            // Report the eligible window even for a deployment with no trades.
+            // A late activation and an early factory history are both possible.
+            let coverage = factories
+                .values()
+                .map(|deployment| {
+                    let block = first.max(deployment.from_block);
+                    let date = self
+                        .pin
+                        .dates
+                        .of_block(block)
+                        .context("missing deployment start")?
+                        .date;
+                    Ok(json!({
+                        "address": deployment.address, "from_block": deployment.from_block,
+                        "first_swap_block": block, "first_swap_date": date.to_string(),
+                    }))
+                })
+                .collect::<Result<Vec<_>>>()?;
             self.log.emit(
                 "inputs",
                 json!({
                     "protocol": family, "chain": self.pin.chain, "policy": self.policy,
+                    "release": self.release, "deployments": coverage,
                     "blocks_version": self.pin.version, "snapshots": snapshots,
                     "creation_version": creations.first().map(|c|c.version()),
                     "swap_version": swaps.first().map(|s|s.version()), "creation_first": creations.first().map(|_|start),
@@ -525,13 +572,42 @@ impl Run<'_> {
             );
         }
         let previous = output.progress.map(|p| p.head);
+        if previous.is_some() {
+            ensure!(
+                delta::exists(self.config, POOLS).await?,
+                "missing pools, restore the matching outputs or rebuild in a fresh Protocols root"
+            );
+        }
+        let pool_start = plans
+            .iter()
+            .filter(|plan| plan.family.execution_type() == "pool")
+            .map(|plan| plan.start)
+            .fold(first, i64::min);
+        let mut pools = delta::Output::open(
+            self.config,
+            self.pin,
+            POOLS,
+            &self.policy,
+            self.release.as_deref(),
+            &rows::columns(Kind::Creation),
+            pool_start,
+        )
+        .await?;
+        let pool_head = pools.progress.map(|p| p.head);
         let mut registries = Vec::with_capacity(plans.len());
         for plan in &plans {
             registries.push(if plan.family.execution_type() == "pool" {
-                Some(self.open_registry(plan, previous).await?)
+                Some(self.open_registry(plan, previous, pool_head).await?)
             } else {
                 None
             });
+        }
+        pools.check_pools(&registries, pool_start, previous, self.last)?;
+        if previous == Some(self.last) || pool_head == Some(self.last) {
+            self.log.emit(
+                "table",
+                json!({"table":POOLS,"state":"unchanged","date":self.date.to_string()}),
+            );
         }
         if previous == Some(self.last) {
             self.log.emit(
@@ -542,12 +618,12 @@ impl Run<'_> {
         }
         let mut seen = HashSet::new();
         let mut addresses = HashSet::new();
-        let mut tables = registries.into_iter();
+        let mut tables = registries.iter_mut();
         for group in plans.chunk_by(|a, b| a.family.trades() == b.family.trades()) {
             let mut active = Vec::new();
             for plan in group {
                 let mut counts = rows::Counts::default();
-                let mut table = tables.next().context("missing preflight")?;
+                let table = tables.next().context("missing preflight")?;
                 let registry = match table.as_mut() {
                     Some(output) => {
                         self.registry(plan, output, &mut counts, &mut addresses)
@@ -557,7 +633,9 @@ impl Run<'_> {
                 };
                 // A retry may already have committed this registry. Its rows
                 // remain available for joins but must not be written twice.
-                let pending = table.filter(|t| t.progress.is_none_or(|p| p.head < self.last));
+                let pending = table
+                    .as_mut()
+                    .filter(|t| t.progress.is_none_or(|p| p.head < self.last));
                 active.push((plan, registry, counts, pending));
             }
             for input in &group[0].swaps {
@@ -602,11 +680,11 @@ impl Run<'_> {
                 );
             }
             for (plan, mut registry, mut counts, pending) in active {
-                if let Some(mut table) = pending {
+                if let Some(table) = pending {
                     if plan.creations.is_empty() {
                         registry
                             .flush(
-                                &mut table,
+                                table,
                                 plan,
                                 &mut addresses,
                                 self.date,
@@ -634,6 +712,13 @@ impl Run<'_> {
                 self.log
                     .emit("family", json!({"protocol":plan.family,"counts":counts}));
             }
+        }
+        if pool_head != Some(self.last) {
+            let rows = pools.publish_pools(&registries, self.last, self.id).await?;
+            self.log.emit(
+                "table",
+                json!({"table":POOLS,"state":"ok","date":self.date.to_string(),"rows":rows}),
+            );
         }
         output
             .publish(
@@ -682,6 +767,7 @@ pub(super) async fn execute(
             date,
             last,
             policy,
+            release: manifest.release,
             log,
             id,
         }

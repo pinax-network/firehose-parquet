@@ -1,5 +1,7 @@
 //! Append-only Delta outputs. Each commit advances the covered range and
 //! fingerprints the sealed inputs, even for a day with no accepted events.
+mod combined;
+
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -34,6 +36,7 @@ use crate::table::{self, Progress};
 use crate::tables::{ColumnType, PARTITION_COLUMN};
 use crate::Config;
 
+const RELEASE: &str = "fireparq.swaps.release";
 const POLICY: &str = "fireparq.swaps.policySha256";
 const DIGEST: &str = "fireparq-swaps:inputs";
 const FILES: &str = "fireparq-swaps:files";
@@ -112,9 +115,12 @@ impl File {
 // A foreign append or removal must not silently change a registry or the
 // previously published swaps. Hash in path order, independent of replay
 // through a checkpoint. The writer gives every new file a fresh name.
-fn manifest(files: &Files) -> i64 {
+fn manifest(files: &Files, through: i64) -> i64 {
     let mut h = Sha256::new();
     for (path, file) in files {
+        if file.last > through {
+            continue;
+        }
         h.update((path.len() as u64).to_le_bytes());
         h.update(path.as_bytes());
         h.update(date32(file.date).to_le_bytes());
@@ -179,6 +185,7 @@ impl Output {
         pin: &Pinned,
         name: &str,
         policy: &str,
+        release: Option<&str>,
         columns: &[(&str, ColumnType)],
         first_if_empty: i64,
     ) -> Result<Self> {
@@ -224,7 +231,8 @@ impl Output {
                     identity
                         .into_iter()
                         .map(|(key, value)| (key, Some(value.to_owned())))
-                        .chain([(START, Some(first_if_empty.to_string()))]),
+                        .chain([(START, Some(first_if_empty.to_string()))])
+                        .chain(release.map(|label| (RELEASE, Some(label.to_owned())))),
                 );
             for (key, value) in table::DELTA_PROPERTIES {
                 builder = builder.with_configuration_property(key, Some(value));
@@ -249,7 +257,7 @@ impl Output {
             if key == POLICY {
                 ensure!(
                     props.get(POLICY).map(String::as_str) == Some(policy),
-                    "{name}: deployment policy changed, rebuild swaps and registries in a fresh Protocols root"
+                    "{name}: deployment policy changed, rebuild swaps, pools and registries in a fresh Protocols root"
                 );
                 continue;
             }
@@ -258,6 +266,10 @@ impl Output {
                 "{name}: identity mismatch for {key}"
             );
         }
+        ensure!(
+            props.get(RELEASE).map(String::as_str) == release,
+            "{name}: coverage release changed, use the original manifest or an isolated replacement"
+        );
         let mut tx = [None; 6];
         for (i, key) in [
             table::VERSION_APP,
@@ -299,7 +311,7 @@ impl Output {
                     );
                 }
                 ensure!(
-                    manifest(&files) == hash,
+                    manifest(&files, head) == hash,
                     "{name}: active output files changed, rebuild required"
                 );
                 Some(Progress {
@@ -342,22 +354,33 @@ impl Output {
     ) -> Result<()> {
         ensure!(self.dates == pin.dates, "registry lake coverage changed");
         for (path, file) in &self.files {
-            let reader = StoreReader::new(self.store.clone(), Path::parse(path)?, file.size);
-            let mut stream = ParquetRecordBatchStreamBuilder::new(reader)
-                .await?
-                .with_batch_size(8192)
-                .build()?;
-            let mut count = 0u64;
-            while let Some(batch) = stream.try_next().await? {
-                check_rows(&batch, &self.schema, file.date, file.first, file.last)?;
-                count += batch.num_rows() as u64;
-                visit(&batch)?;
-            }
-            ensure!(
-                count == file.rows,
-                "persisted pool count mismatch in {path}"
-            );
+            self.read_file(path, file, async |batch| visit(&batch))
+                .await?;
         }
+        Ok(())
+    }
+
+    async fn read_file(
+        &self,
+        path: &str,
+        file: &File,
+        mut visit: impl AsyncFnMut(RecordBatch) -> Result<()>,
+    ) -> Result<()> {
+        let reader = StoreReader::new(self.store.clone(), Path::parse(path)?, file.size);
+        let mut stream = ParquetRecordBatchStreamBuilder::new(reader)
+            .await?
+            .with_batch_size(8192)
+            .build()?;
+        let mut count = 0u64;
+        while let Some(batch) = stream.try_next().await? {
+            check_rows(&batch, &self.schema, file.date, file.first, file.last)?;
+            count += batch.num_rows() as u64;
+            visit(batch).await?;
+        }
+        ensure!(
+            count == file.rows,
+            "persisted pool count mismatch in {path}"
+        );
         Ok(())
     }
 
@@ -436,7 +459,7 @@ impl Output {
     }
 
     pub async fn publish(
-        mut self,
+        &mut self,
         first: i64,
         low: NaiveDate,
         head: i64,
@@ -476,15 +499,15 @@ impl Output {
             );
         }
         ensure!(recorded == self.written, "swap output count mismatch");
-        let mut tx = Progress {
+        let progress = Progress {
             first,
             low,
             head,
             version: VERSION,
-        }
-        .transactions();
+        };
+        let mut tx = progress.transactions();
         tx.push(Transaction::new(DIGEST, digest));
-        tx.push(Transaction::new(FILES, manifest(&self.files)));
+        tx.push(Transaction::new(FILES, manifest(&self.files, head)));
         let props = table::one_attempt()
             .with_application_transactions(tx)
             .with_metadata([(crate::commit::RUN_ID_KEY.to_owned(), json!(run_id))]);
@@ -496,11 +519,14 @@ impl Output {
         // Never retry an ambiguous PUT or delete its files. A fresh invocation
         // starts from the winning snapshot, including on an empty date.
         let result = CommitBuilder::from(props)
-            .with_actions(self.actions)
+            .with_actions(std::mem::take(&mut self.actions))
             .build(Some(self.delta.snapshot()?), self.delta.log_store(), op)
             .await?;
         let version = result.version();
         self.delta.state = Some(result.snapshot);
+        self.progress = Some(progress);
+        self.digest = Some(digest);
+        self.written = 0;
         if (version + 1).is_multiple_of(100) {
             deltalake_core::checkpoints::create_checkpoint(&self.delta, None).await?;
         }
@@ -529,14 +555,16 @@ mod tests {
         let pin = pinned(350);
         let columns: Vec<_> = SPEC.columns.iter().map(|c| (c.name, c.ty)).collect();
         let name = crate::swaps::SWAPS;
-        let open = || Output::open(&config, &pin, name, "policy", &columns, 200);
+        let open = || Output::open(&config, &pin, name, "policy", None, &columns, 200);
         assert!(!exists(&config, name).await?);
         let mut out = open().await?;
         assert!(exists(&config, name).await?);
         // Simulate interruption between creating the log and publishing.
-        assert!(Output::open(&config, &pin, name, "policy", &columns, 100)
-            .await
-            .is_err());
+        assert!(
+            Output::open(&config, &pin, name, "policy", None, &columns, 100)
+                .await
+                .is_err()
+        );
         let batch = rows(&SPEC, 201..=202, 1, "trade");
         out.write(day(21), batch.clone()).await?;
         out.publish(200, day(21), 299, 33, "first").await?;

@@ -95,6 +95,7 @@ async fn curvefi_preserves_coin_order_per_pool_for_both_exchange_signatures() {
     std::fs::write(&policy, incomplete.to_string()).unwrap();
     assert_refused(&dir, TRADED).await;
     assert!(!DerivedTable::exists(&protocols, "swaps").await);
+    assert!(!DerivedTable::exists(&protocols, "pools").await);
     assert!(!DerivedTable::exists(&protocols, "curvefi_pools").await);
 
     std::fs::write(&policy, manifest.to_string()).unwrap();
@@ -107,6 +108,9 @@ async fn curvefi_preserves_coin_order_per_pool_for_both_exchange_signatures() {
     derive(&dir, NEXT).await.assert_ok();
     let registry = DerivedTable::open(&protocols, "curvefi_pools").await;
     assert_eq!(registry.rows().await, pools);
+    let combined = DerivedTable::open(&protocols, "pools").await;
+    assert_eq!(combined.schema, registry.schema);
+    assert_eq!(combined.rows().await, pools);
     let swaps = DerivedTable::open(&protocols, "swaps").await;
     let rows = swaps.rows_of(TRADED).await;
     assert_eq!(rows.len(), 3);
@@ -145,18 +149,26 @@ async fn curvefi_preserves_coin_order_per_pool_for_both_exchange_signatures() {
     assert_eq!(crypto["input_token"], address(0x44));
     assert_eq!(crypto["output_token"], address(0x66));
 
-    // Check the public SQL representation through the Delta log as well
-    // as the Rust reader. DuckDB indexes list elements starting at one.
+    // Join the next day's swaps to the original evidence using only the
+    // two combined tables. DuckDB indexes list elements starting at one.
     if let Some(db) = common::DuckDb::open(dir.path()) {
         let data = db.query(
-            "SELECT 'curve' AS q, typeof(assets) AS asset_type, assets,
-                    assets[3] AS third_token, created_at, creation_tx_hash, initiator
-             FROM delta_scan('./protocols/curvefi_pools') ORDER BY pool",
+            "SELECT 'curve' AS q, typeof(p.assets) AS asset_type, p.assets,
+                    p.assets[3] AS third_token, p.created_at, p.creation_tx_hash,
+                    p.initiator, p.evidence, p.block_num AS observed, s.output_token
+             FROM delta_scan('./protocols/swaps') AS s
+             JOIN delta_scan('./protocols/pools') AS p USING (chain, protocol, factory, pool)
+             WHERE s.protocol = 'curvefi' AND s.execution_type = 'pool'
+               AND s.date = DATE '2026-09-22'
+             ORDER BY s.pool",
         );
         let queried = &data["curve"];
         assert_eq!(queried.len(), 2);
-        for (i, row) in queried.iter().enumerate() {
+        for (i, (row, trade)) in queried.iter().zip([stable, crypto]).enumerate() {
             let coins = &manifest["factories"][i]["coins"];
+            assert_eq!(row["observed"], 100);
+            assert_eq!(row["evidence"], "first_swap");
+            assert_eq!(row["output_token"], trade["output_token"]);
             assert_eq!(row["asset_type"], "VARCHAR[]");
             assert_eq!(&row["assets"], coins);
             assert_eq!(row["third_token"], coins[2]);
@@ -177,4 +189,8 @@ async fn curvefi_preserves_coin_order_per_pool_for_both_exchange_signatures() {
     assert_eq!(after.version, swaps.version);
     let after = DerivedTable::open(&protocols, "curvefi_pools").await;
     assert_eq!(after.version, registry.version);
+    assert_eq!(
+        DerivedTable::open(&protocols, "pools").await.version,
+        combined.version
+    );
 }

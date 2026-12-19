@@ -190,9 +190,12 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
         Dodo,
         Woofi,
     ];
-    // Keep the shared table and every per-family registry disjoint from
+    // Keep the shared tables and every per-family registry disjoint from
     // each other and from the decoded catalog as new adapters arrive.
-    let mut outputs = BTreeSet::from([crate::swaps::SWAPS.to_owned()]);
+    let mut outputs = BTreeSet::from([
+        crate::swaps::SWAPS.to_owned(),
+        crate::swaps::POOLS.to_owned(),
+    ]);
     let mut mapped = BTreeSet::new();
     for family in families {
         if family.execution_type() == "pool" {
@@ -250,6 +253,20 @@ fn manifest_binds_registry_roles_and_reviewed_assets_to_the_right_deployments() 
             serde_json::from_value(json!({"chain": pin.chain, "factories": factories})).unwrap();
         manifest.approved(&pin, 299).is_ok()
     };
+    for (release, ok) in [
+        ("2.1", true),
+        ("10.12", true),
+        ("v2_1", false),
+        ("2.01", false),
+        ("2.1.0", false),
+    ] {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "chain": pin.chain, "release": release,
+            "factories": [{"protocol": "uniswap_v2", "address": address(1), "from_block": 100}]
+        }))
+        .unwrap();
+        assert_eq!(manifest.approved(&pin, 299).is_ok(), ok, "{release}");
+    }
     let assets = [address(3), address(2), address(1)];
     for protocol in ["woofi", "bancor", "curvefi"] {
         let direct = json!({"protocol": protocol, "address":address(4), "from_block":0});

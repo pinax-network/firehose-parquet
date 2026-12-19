@@ -140,6 +140,9 @@ async fn direct_swaps_require_an_active_emitter_and_keep_the_reported_amounts() 
     let swaps = DerivedTable::open(&protocols, "swaps").await;
     let rows = swaps.rows().await;
     assert_eq!(rows.len(), 5);
+    let combined = DerivedTable::open(&protocols, "pools").await;
+    let all_pools = combined.rows().await;
+    assert_eq!(all_pools.len(), 3);
     let expected = [
         ("cow", "order", address(1), 0x11, U256_MAX, 0x22, "101"),
         ("dodo", "route", address(2), 0x33, "202", 0x22, "102"),
@@ -192,8 +195,11 @@ async fn direct_swaps_require_an_active_emitter_and_keep_the_reported_amounts() 
 
         let name = format!("{protocol}_pools");
         if execution == "pool" {
-            let pools = DerivedTable::open(&protocols, &name).await.rows().await;
+            let table = DerivedTable::open(&protocols, &name).await;
+            assert_eq!(combined.schema, table.schema);
+            let pools = table.rows().await;
             assert_eq!(pools.len(), 1);
+            assert_eq!(all_pools.filter(|r| r["protocol"] == protocol), pools);
             assert_first_swap(&pools.object(0), &row, "unknown", &json!([]));
         } else {
             assert!(!DerivedTable::exists(&protocols, &name).await, "{name}");
@@ -204,6 +210,10 @@ async fn direct_swaps_require_an_active_emitter_and_keep_the_reported_amounts() 
     assert_eq!(replay.table("swaps")["state"], "unchanged");
     let reloaded = DerivedTable::open(&protocols, "swaps").await;
     assert_eq!(reloaded.version, swaps.version);
+    assert_eq!(
+        DerivedTable::open(&protocols, "pools").await.version,
+        combined.version
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -280,6 +290,8 @@ async fn reviewed_assets_filter_both_sides_and_first_swap_survives_new_pairs() {
         .rows()
         .await;
     assert_eq!(original.len(), 1);
+    let before = DerivedTable::open(&protocols, "pools").await.rows().await;
+    assert_eq!(before.len(), 2);
     derive(&dir, NEXT).await.assert_ok();
 
     let swaps = DerivedTable::open(&protocols, "swaps").await;
@@ -304,6 +316,12 @@ async fn reviewed_assets_filter_both_sides_and_first_swap_survives_new_pairs() {
         .rows()
         .await;
     assert_eq!(pools.len(), 2);
+    let combined = DerivedTable::open(&protocols, "pools").await;
+    assert_eq!(combined.rows_of(TRADED).await, before);
+    let all = combined.rows().await;
+    assert_eq!(all.len(), 3);
+    assert_eq!(all.filter(|r| r["protocol"] == "woofi"), original);
+    assert_eq!(all.filter(|r| r["protocol"] == "balancer"), pools);
     for (pool, trades) in [(0xa1, &first), (0xa2, &next)] {
         let key = [("pool", json!(address(pool)))];
         assert_first_swap(&pools.one(&key), &trades.one(&key), "unknown", &json!([]));
