@@ -3,6 +3,9 @@
 The scheduled jobs read a finalized EVM lake and write Delta tables to two
 separate roots. The raw lake stays read-only. A separate [lending preview](lending.md)
 replays a pinned window into a new local directory. It has no scheduled writer.
+To join the decoded events into pool registries and raw swap amounts, see
+[`fireparq derive swaps`](swaps.md). It runs separately for one closed UTC
+day at a time.
 
 | Job | Output root | Tables |
 |---|---|---|
@@ -370,6 +373,10 @@ to each table. Memory use depends on the number of distinct keys in a
 day's observations and the size of the boundary file being merged.
 
 ### The protocols tier's tables
+
+The [swap job](swaps.md#inputs-and-coverage) uses a subset of these event
+tables. It identifies projects by approved deployments because compatible
+forks share event signatures.
 
 `fireparq derive protocols` derives a second tier, `protocols` (#762), into a
 root of its own: never the lake's, and not the core tier's. The

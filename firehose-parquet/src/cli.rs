@@ -673,12 +673,14 @@ Example:
     /// transfers and can project balances from Extended Firehose blocks.
     /// Daily reads those balances and writes account-sorted intervals in
     /// the same Core root. Protocols writes one table per DEX event into
-    /// a separate root. The newest blocks first, then history, newest date
-    /// first, a bounded amount per run. A run takes no lock and leaves
+    /// a separate root. Swaps joins those events to approved pools in
+    /// that same root for one closed UTC day. See docs/swaps.md.
+    /// Core and Protocols process the newest blocks first, then history,
+    /// newest date first, a bounded amount per run. A run takes no lock and leaves
     /// nothing to release when it is killed: every commit is one conditional
     /// put, and the next run continues from the tables' own logs. It prints
     /// one JSON object per line and exits 0 when every table reached the
-    /// source's newest block, 1 when a table failed, was refused or fell
+    /// requested coverage, 1 when a table failed, was refused or fell
     /// behind, 2 for a configuration error. See docs/derived-tables.md.
     #[command(after_long_help = derive::SETTINGS_HELP)]
     Derive(derive::DeriveArgs),

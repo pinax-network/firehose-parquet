@@ -73,7 +73,7 @@ variables instead ([Delta maintenance](delta-maintenance.md)).
 `fireparq hypercore-reference` reads `HLREF_*`, `HL_INFO_URL` and, like
 `build`, `AWS_ENDPOINT_URL_S3` and the AWS credentials, through its flags; an
 empty value is unset for it ([HyperLiquid reference tables](hypercore-reference.md)).
-All three jobs of `fireparq derive` read `DERIVE_*`,
+The jobs of `fireparq derive` read `DERIVE_*`,
 `AWS_ENDPOINT_URL_S3` and the AWS credentials the same way ([Derived
 tables](derived-tables.md)).
 Since #617:
@@ -377,15 +377,21 @@ latest completed UTC day. It writes [account-sorted intervals](derived-tables.md
 to `erc20_balances_daily` and `native_balances_daily` under that Core root.
 It needs no `--balances-endpoint`. Use `--tables` to select one or both.
 
-A job is run on a schedule beside
-`build`; a run takes no lock, and the next run goes on from the tables' own
-logs.
+Run these three jobs on a schedule beside `build`. Each resumes from its
+tables' Delta logs without taking a lock.
+
+[`swaps`](swaps.md) takes the same roots as `protocols`. It reads decoded
+events from that Protocols root and appends pool registries and `evm_swaps`
+there. Supply `--factories FILE` and one closed UTC day with `--date YYYY-MM-DD`.
+Leave table selection, balance, tuning and adoption options unset. The
+[local example](swaps.md#local-example) uses synthetic factories.
 
 ```
 fireparq derive [OPTIONS] <JOB>
 fireparq derive core [OPTIONS]
 fireparq derive daily [OPTIONS]
 fireparq derive protocols [OPTIONS]
+fireparq derive swaps --source ROOT --output ROOT --factories FILE --date YYYY-MM-DD
 ```
 
 Options come after the job. They are `--source` (`DERIVE_SOURCE`, required:
@@ -432,9 +438,10 @@ DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets 
   fireparq derive protocols
 ```
 
-`protocols` creates every table of its tier, and a table whose event the lake
-does not hold stays an empty Delta table. It is not measured on a production
-lake yet ([The protocols job](derived-tables.md#the-protocols-job)).
+`protocols` creates the selected event tables (all by default). An event
+absent from the lake leaves an empty Delta table. The protocols job has
+yet to be measured on a production lake
+([The protocols job](derived-tables.md#the-protocols-job)).
 
 [Derived tables](derived-tables.md) has the tables, their progress and
 versions, the source contract, every setting and line, maintenance on a
