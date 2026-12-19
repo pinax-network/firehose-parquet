@@ -16,6 +16,12 @@ empty when the release is cut.
 
 ## Fixes
 
+* Ethereum genesis (#786). Core checks Ethereum's zero or missing block 0
+  timestamp against the genesis hash and the time assigned by the existing
+  Raw build. Rerun the
+  same [balance job](../derived-tables.md#core-balance-observations) to
+  fill the missing day. No Raw rebuild or decoder version change is needed.
+
 ## Performance
 
 ## Internal

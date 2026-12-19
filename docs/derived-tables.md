@@ -96,6 +96,12 @@ the step without committing it. The two tables share one stream whenever
 their ranges agree. A refusal by one projection leaves the other free to
 commit. No RPC calls or token lists are needed.
 
+At Ethereum mainnet block 0, the original header and Firehose metadata
+can have a zero or missing timestamp. Core checks each against the exact
+genesis hash and the lake's canonical time of 2015-07-30 15:26:28 UTC
+(block 1). A different nonzero timestamp still fails. Other chains keep
+their own timestamps. Retry the same job to fill the missing date.
+
 On BSC and Base the Extended payload can carry a whole-second header
 while the Firehose metadata and lake include milliseconds. When the
 header time differs, the job verifies the exact millisecond remainder
