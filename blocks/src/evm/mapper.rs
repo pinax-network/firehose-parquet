@@ -616,6 +616,28 @@ impl EvmBlockMapper {
             block.detail_level,
             block.number
         );
+        // Never assign Ethereum's fixed clock to a different payload. Keep
+        // the source header as received, including a zero or absent time.
+        if let Some(seconds) =
+            firehose_parquet::traits::evm_genesis_timestamp(identity.block_num, &identity.block_id)
+        {
+            let header = block
+                .header
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("missing Ethereum genesis header"))?;
+            let time = match header.timestamp.map(|t| (t.seconds, t.nanos)) {
+                None | Some((0, 0)) => (seconds, 0),
+                Some(time) => time,
+            };
+            anyhow::ensure!(
+                block.number == 0
+                    && header.number == 0
+                    && block.hash == firehose_parquet::traits::decode_id_bytes(&identity.block_id)
+                    && (header.hash.is_empty() || header.hash == block.hash)
+                    && time == (identity.timestamp, identity.timestamp_nanos),
+                "Ethereum genesis payload disagrees with Firehose metadata"
+            );
+        }
         let identity = self.blocks.canonical.prepare(identity)?;
         // Decode and validate before appending any rows of this block.
         self.keccak.append_block(&block, &identity, fork_step)?;
@@ -2757,6 +2779,34 @@ pub(crate) mod tests {
             ),
             "{name} should use dictionary-encoded Utf8"
         );
+    }
+
+    #[test]
+    fn ethereum_genesis_rejects_conflicting_payloads_before_writing() {
+        let mut mapper = EvmBlockMapper::new(false, EncodeBytes::Hex);
+        let identity = BlockIdentity {
+            block_id: "d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3".into(),
+            timestamp: 1_438_269_988,
+            ..Default::default()
+        };
+        let mut block = make_test_evm_block(0);
+        block.header.as_mut().unwrap().hash = Default::default();
+        let mut rejected = |b: &eth::Block| {
+            assert!(mapper
+                .map_block(&b.encode_to_vec(), &identity, StreamEvent::default())
+                .unwrap_err()
+                .to_string()
+                .contains("genesis payload"));
+            assert_eq!(mapper.total_rows(), 0);
+        };
+        block.hash = hex::decode(&identity.block_id).unwrap().into();
+        rejected(&block); // conflicting nonzero time
+        block.header.as_mut().unwrap().timestamp = None;
+        block.number = 1;
+        rejected(&block);
+        block.number = 0;
+        block.hash = vec![3; 32].into();
+        rejected(&block);
     }
 
     #[test]

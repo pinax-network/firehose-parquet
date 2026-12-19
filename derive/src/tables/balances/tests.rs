@@ -206,6 +206,47 @@ fn a_projection_refusal_does_not_fail_the_other_table() {
 }
 
 #[test]
+fn genesis_requires_the_exact_hash_and_clock_even_when_the_header_has_no_time() {
+    const ID: &str = "0xd4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3";
+    const CLOCK: i64 = 1_438_269_988_000_000;
+    let mut b = block();
+    b.number = 0;
+    b.header.as_mut().unwrap().number = 0;
+    b.hash = ::hex::decode(&ID[2..]).unwrap().into();
+    let run = |b: &eth::Block, id, micros| {
+        project(
+            &b.encode_to_vec(),
+            "mainnet",
+            0,
+            id,
+            micros,
+            &[NATIVE, ERC20],
+        )
+    };
+    for timestamp in [None, Some(prost_types::Timestamp::default())] {
+        b.header.as_mut().unwrap().timestamp = timestamp;
+        assert!(run(&b, ID, CLOCK).unwrap().iter().all(Result::is_ok));
+        assert!(run(&b, ID, CLOCK - 1_000_000)
+            .unwrap_err()
+            .contains("timestamp"));
+        assert!(run(&b, EXPECTED_ID, CLOCK)
+            .unwrap_err()
+            .contains("identity"));
+    }
+    b.header.as_mut().unwrap().timestamp = Some(prost_types::Timestamp {
+        seconds: 42,
+        nanos: 0,
+    });
+    assert!(run(&b, ID, CLOCK).unwrap_err().contains("timestamp"));
+    assert!(run(&b, ID, 42_000_000).unwrap().iter().all(Result::is_ok));
+    b.hash = ::hex::decode(&EXPECTED_ID[2..]).unwrap().into();
+    b.header.as_mut().unwrap().timestamp = None;
+    assert!(run(&b, EXPECTED_ID, CLOCK)
+        .unwrap_err()
+        .contains("timestamp"));
+}
+
+#[test]
 fn malformed_or_mismatched_input_fails_before_either_projection() {
     let invalid = |bytes: &[u8], number, id: &str, micros| {
         project(bytes, "mainnet", number, id, micros, &[NATIVE, ERC20]).unwrap_err()

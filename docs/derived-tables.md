@@ -130,6 +130,12 @@ The [four-network parity report](audit/raw-v2-balances/README.md) lists
 the exact sample windows, Substreams package revisions and SQL for
 checking per-block counts and digests.
 
+At Ethereum mainnet block 0, the original header and Firehose metadata
+can have a zero or missing timestamp. Core checks each against the exact
+genesis hash and the lake's canonical time of 2015-07-30 15:26:28 UTC
+(block 1). A different nonzero timestamp still fails. Other chains keep
+their own timestamps. This applies to both raw Parquet and Extended replay.
+
 On BSC and Base the Extended payload can carry a whole-second header
 while the Firehose metadata and lake include milliseconds. When the
 header time differs, the job verifies the exact millisecond remainder
@@ -679,7 +685,7 @@ date stands.
 - Every `commitInfo` carries `fireparq.derive.commit` (an id per attempt,
   which tells derive whether a commit whose answer was lost landed),
   `fireparq.derive.run_id`, `fireparq.derive.version` (the release of the
-  binary, for example `2.3.1`; not the decoder version, which is
+  binary, for example `2.3.2`; not the decoder version, which is
   `fireparq.derive.decoder_version`), `fireparq.derive.step`
   (`start`, `append`, `whole`, `refill`, `seal`, `backfill` or `adopt`),
   `fireparq.derive.source_frontier` and `fireparq.derive.source_table_id`.
@@ -687,7 +693,7 @@ date stands.
 The seal of 2026-09-22 in a test lake, as its log entry records it (shortened):
 
 ```json
-{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"2.3.1", ...}}
+{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"2.3.2", ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-9468…-c000.zstd.parquet","dataChange":false, ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-c25d…-c000.zstd.parquet","dataChange":false, ...}}
 {"add":{"path":"date=2026-09-22/part-00000-5f74…-c000.zstd.parquet","dataChange":false,"stats":"{\"numRecords\":24, ...}","tags":{"fireparq.derive.decoderVersion":"1","fireparq.derive.kind":"whole"}, ...}}

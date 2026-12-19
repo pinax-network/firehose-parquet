@@ -636,7 +636,8 @@ impl<'a> IngestionSession<'a> {
                 event.block_num
             );
         }
-        let policy = self.authority().descriptor.routing_policy;
+        let descriptor = &self.authority().descriptor;
+        let policy = descriptor.routing_policy;
         let anchor = match policy {
             RoutingPolicy::SolanaLastKnownV1 => {
                 ensure!(
@@ -662,11 +663,13 @@ impl<'a> IngestionSession<'a> {
                     )),
                 }
             }
-            RoutingPolicy::GenesisLookaheadV1 => match event.source_timestamp {
+            // Independently verify the fixed EVM genesis clock from the received
+            // identity. No future anchor is needed and the receipt stays untimed.
+            RoutingPolicy::GenesisLookaheadV1 => match event.routing_timestamp(descriptor) {
                 Some(seconds) => {
                     ensure!(
                         lookahead.is_none() && effective_timestamp == Some(seconds),
-                        "observed source timestamp cannot be replaced by bootstrap routing"
+                        "observed or fixed genesis timestamp cannot be replaced by bootstrap routing"
                     );
                     None
                 }

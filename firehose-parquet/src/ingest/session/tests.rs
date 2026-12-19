@@ -656,6 +656,37 @@ async fn solana_missing_source_keeps_explicit_seed_then_observed_anchor() {
 }
 
 #[tokio::test]
+async fn genesis_routing_preserves_the_receipt_and_rejects_an_arbitrary_clock() {
+    for (time, allowed) in [(1_438_269_988, true), (1_438_269_987, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.start_block = Some(0);
+        let owner = own(&config).await;
+        let mut session =
+            IngestionSession::open(&config, mapper(BlockFamily::Evm), &owner, None, None)
+                .await
+                .unwrap();
+        let mut genesis = identity(0, 0);
+        genesis.block_id =
+            "d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3".into();
+        let ordinal = session
+            .receive("genesis".into(), &genesis, 3, BlockFamily::Evm)
+            .unwrap();
+        assert_eq!(
+            session.accept_mapped(ordinal, Some(time), None).is_ok(),
+            allowed
+        );
+        if allowed {
+            assert_eq!(
+                session.frontier.last_accepted().unwrap().source_timestamp,
+                None
+            );
+            assert_eq!(session.routing_timestamp_hint(), None);
+        }
+    }
+}
+
+#[tokio::test]
 async fn mapper_family_order_time_and_inventory_mismatches_are_fatal_before_publication() {
     let dir = tempfile::tempdir().unwrap();
     let config = config(dir.path());

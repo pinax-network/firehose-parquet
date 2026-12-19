@@ -8,7 +8,7 @@ use std::sync::Arc;
 use deltalake_core::arrow::array::{
     ArrayRef, Int64Array, RecordBatch, StringArray, StringBuilder, TimestampMicrosecondArray,
 };
-use firehose_parquet::traits::timestamp_millis;
+use firehose_parquet::traits::{evm_genesis_timestamp, timestamp_millis};
 
 use super::{Column, ColumnType, Derivation, Family, SourceColumn, SourceTable, TableSpec, Tier};
 
@@ -240,11 +240,13 @@ pub(crate) fn project_sized(
     } else {
         &header.mix_hash[..]
     };
-    if !header
-        .timestamp
-        .as_option()
-        .is_some_and(|ts| matches_time(chain, ts.seconds, ts.nanos, encoded, micros))
-    {
+    let time = header.timestamp.as_option().map(|t| (t.seconds, t.nanos));
+    let matches = match time {
+        None | Some((0, 0)) => evm_genesis_timestamp(block.number, id)
+            .is_some_and(|seconds| seconds * 1_000_000 == micros),
+        Some((seconds, nanos)) => matches_time(chain, seconds, nanos, encoded, micros),
+    };
+    if !matches {
         return Err(format!(
             "Extended block timestamp mismatch at block {number}"
         ));

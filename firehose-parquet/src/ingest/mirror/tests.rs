@@ -934,6 +934,27 @@ fn row_count_schema_compression_and_uncompressed_limits_fail_closed() {
 }
 
 #[tokio::test]
+async fn ethereum_genesis_mirror_uses_the_clock_without_altering_the_receipt() {
+    let (_dir, ownership, initial, path) = local_fixture();
+    let mut desc = initial.descriptor;
+    desc.family = BlockFamily::Evm;
+    desc.origin_start = 0;
+    let mut state = advance(&AuthorityState::initial(desc).unwrap(), 0);
+    let event = state.checkpoint.event.as_mut().unwrap();
+    event.block_id = "d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3".into();
+    event.source_timestamp = None;
+    rehash(&mut state);
+    let adapter = mirror(&ownership, &state);
+    adapter.reconcile(&state).await.unwrap();
+    adapter.reconcile(&state).await.unwrap();
+    let cursor = crate::cursor::parse_cursor(read_local(&path).unwrap().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(cursor.last_timestamp, Some(1_438_269_988));
+    assert_eq!(state.checkpoint.event.unwrap().source_timestamp, None);
+}
+
+#[tokio::test]
 async fn solana_null_and_negative_timestamp_anchor_are_authority_derived() {
     use crate::ingest::state::{AnchorProvenance, TimestampAnchor};
     let (_dir, ownership, initial, path) = local_fixture();

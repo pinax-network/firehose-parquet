@@ -91,10 +91,20 @@ impl RawBlock {
             number,
             parent_hash: r.bytes("parent_hash")?,
             state_root: r.bytes("state_root")?,
-            timestamp: Some(prost_types::Timestamp {
-                seconds: r.long("header_timestamp_seconds")?,
-                nanos: r.int("header_timestamp_nanos")?,
-            }),
+            // An absent genesis timestamp has two nulls. Preserve that
+            // absence for Core's hash and time check. A partial pair is corrupt.
+            timestamp: if number == 0
+                && projection != Projection::Qualified
+                && r.null("header_timestamp_seconds")?
+                && r.null("header_timestamp_nanos")?
+            {
+                None
+            } else {
+                Some(prost_types::Timestamp {
+                    seconds: r.long("header_timestamp_seconds")?,
+                    nanos: r.int("header_timestamp_nanos")?,
+                })
+            },
             mix_hash: r.bytes("mix_hash")?,
             coinbase: r.bytes("coinbase")?,
             base_fee_per_gas: r.optional_amount("base_fee_per_gas")?,

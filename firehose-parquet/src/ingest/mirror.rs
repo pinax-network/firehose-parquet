@@ -643,7 +643,7 @@ fn expected_state(envelope: &Envelope, descriptor: &StreamDescriptor) -> Result<
             .anchor
             .as_ref()
             .map(|anchor| anchor.seconds)
-            .or(event.source_timestamp),
+            .or_else(|| event.routing_timestamp(descriptor)),
         updated_at: envelope.updated_at.clone(),
         start_block: Some(descriptor.origin_start),
         stop_block: envelope.checkpoint.completed_stop,
