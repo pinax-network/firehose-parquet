@@ -21,6 +21,9 @@ struct Args {
     output: PathBuf,
     #[arg(long, default_value = "https://eth.firehose.pinax.network:443")]
     endpoint: String,
+    /// Require this chain name or alias in the endpoint's metadata.
+    #[arg(long, default_value = "mainnet")]
+    chain: String,
     #[arg(long)]
     api_key_envvar: Option<String>,
     #[arg(long)]
@@ -30,6 +33,19 @@ struct Args {
 #[tokio::main]
 async fn main() -> Result<()> {
     capture(Args::parse()).await
+}
+
+fn matches_chain(expected: &str, reported: &str, aliases: &[String]) -> bool {
+    !expected.is_empty() && (reported == expected || aliases.iter().any(|alias| alias == expected))
+}
+
+fn matches_time(number: u64, header: Option<prost_types::Timestamp>, metadata: (i64, i32)) -> bool {
+    match header {
+        Some(time) => (time.seconds, time.nanos) == metadata,
+        // Firehose represents absent time metadata as (0, 0). Preserve the
+        // original payload so the replay test can distinguish null from zero.
+        None => number == 0 && metadata == (0, 0),
+    }
 }
 
 async fn capture(args: Args) -> Result<()> {
@@ -68,12 +84,10 @@ async fn capture(args: Args) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(45), async {
         let info = client.info().await?;
         ensure!(
-            info.chain_name == "mainnet"
-                || info
-                    .chain_name_aliases
-                    .iter()
-                    .any(|alias| alias == "mainnet"),
-            "endpoint is not Ethereum mainnet"
+            matches_chain(&args.chain, &info.chain_name, &info.chain_name_aliases),
+            "expected chain {}, endpoint reports {}",
+            args.chain,
+            info.chain_name
         );
         client
             .stream_blocks(
@@ -115,18 +129,17 @@ async fn capture(args: Args) -> Result<()> {
                         identity.parent_id.trim_start_matches("0x") == parent,
                         "payload parent differs from Firehose metadata"
                     );
-                    let timestamp = header
-                        .timestamp
-                        .as_ref()
-                        .context("block has no timestamp")?;
                     ensure!(
-                        timestamp.seconds == identity.timestamp
-                            && timestamp.nanos == identity.timestamp_nanos,
+                        matches_time(
+                            block.number,
+                            header.timestamp,
+                            (identity.timestamp, identity.timestamp_nanos),
+                        ),
                         "payload timestamp differs from Firehose metadata"
                     );
                     let metadata = json!({
                         "format_version": 1,
-                        "chain": "mainnet",
+                        "chain": args.chain,
                         "protobuf_type": type_url,
                         "sha256": format!("{:x}", Sha256::digest(&bytes)),
                         "byte_length": bytes.len(),
@@ -167,6 +180,29 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+
+    #[test]
+    fn accepts_only_the_requested_chain_or_an_advertised_alias() {
+        let aliases = ["base-mainnet".to_owned()];
+        assert!(matches_chain("base", "base", &aliases));
+        assert!(matches_chain("base-mainnet", "base", &aliases));
+        assert!(!matches_chain("mainnet", "base", &aliases));
+        assert!(!matches_chain("", "", &[]));
+    }
+
+    #[test]
+    fn only_genesis_can_lack_a_clock_and_metadata_must_agree() {
+        assert!(matches_time(0, None, (0, 0)));
+        assert!(!matches_time(1, None, (0, 0)));
+        assert!(!matches_time(0, None, (1, 0)));
+        assert!(!matches_time(0, None, (0, 1)));
+        let time = Some(prost_types::Timestamp {
+            seconds: 1,
+            nanos: 2,
+        });
+        assert!(matches_time(0, time, (1, 2)));
+        assert!(!matches_time(0, time, (1, 0)));
+    }
 
     #[derive(Clone)]
     struct InfoService(Arc<AtomicUsize>);
@@ -276,7 +312,7 @@ mod tests {
             .unwrap()
             .block_on(capture(args))
             .unwrap_err();
-        assert!(error.to_string().contains("not Ethereum mainnet"));
+        assert!(error.to_string().contains("expected chain mainnet"));
         assert!(!output.exists());
     }
 }
