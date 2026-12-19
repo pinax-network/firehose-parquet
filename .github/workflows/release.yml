@@ -105,6 +105,7 @@ jobs:
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
+          make_latest: "false"
           files: ${{ env.ASSET }}
 
       - name: Attest build provenance
