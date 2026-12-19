@@ -22,6 +22,16 @@ pub(super) fn validate_address(value: &str) -> Result<()> {
     bytes::<20>(value).map(|_| ())
 }
 
+pub(super) fn validate_assets(assets: &[String]) -> Result<()> {
+    ensure!(assets.len() >= 2, "a pool requires at least two assets");
+    let mut seen = std::collections::HashSet::new();
+    for asset in assets {
+        validate_address(asset)?;
+        ensure!(seen.insert(asset), "duplicate pool asset");
+    }
+    Ok(())
+}
+
 pub(super) fn validate_creation(c: &Creation) -> Result<()> {
     ensure!(
         bytes::<20>(&c.factory)? != [0; 20],

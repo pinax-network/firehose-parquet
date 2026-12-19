@@ -134,7 +134,11 @@ fn check_rows(
 ) -> Result<()> {
     ensure!(
         batch.schema().fields() == schema.fields()
-            && batch.columns().iter().all(|c| c.null_count() == 0),
+            && batch
+                .columns()
+                .iter()
+                .zip(schema.fields())
+                .all(|(c, f)| f.is_nullable() || c.null_count() == 0),
         "invalid swap output schema"
     );
     let blocks = batch
@@ -189,16 +193,17 @@ impl Output {
             ),
             ("fireparq.swaps.policySha256", policy),
         ];
+        let nullable = |name: &str| matches!(name, "created_at" | "creation_tx_hash" | "initiator");
         let schema = Arc::new(Schema::new(
             columns
                 .iter()
-                .map(|(n, t)| Field::new(*n, t.arrow(), false))
+                .map(|(n, t)| Field::new(*n, t.arrow(), nullable(n)))
                 .collect::<Vec<_>>(),
         ));
         let fields: Vec<_> = columns
             .iter()
             .chain([&(PARTITION_COLUMN, ColumnType::Date)])
-            .map(|(n, t)| StructField::new(*n, t.delta(), false))
+            .map(|(n, t)| StructField::new(*n, t.delta(), nullable(n)))
             .collect();
         let log = config.output_store.log_store(name)?;
         let delta = if log.is_delta_table_location().await? {

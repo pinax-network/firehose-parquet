@@ -11,7 +11,7 @@ use futures::TryStreamExt;
 use object_store::path::Path;
 use sha2::{Digest, Sha256};
 
-use super::Family;
+use super::{Deployment, Family, Role};
 use crate::source::{date32, DateRange, Pinned};
 use crate::table::{FileIndex, FileKind, SourceIdentity, Table, TableFile, TIER_PROPERTY};
 use crate::tables::protocols::{
@@ -19,6 +19,17 @@ use crate::tables::protocols::{
     uniswap_v4, woofi,
 };
 use crate::{tables, Config};
+
+impl Deployment {
+    pub(super) fn source(&self) -> Option<&'static str> {
+        match self.role {
+            Some(Role::Vault) => Some(balancer::POOL_REGISTERED.table),
+            Some(Role::Factory) => Some(bancor::NEW_CONVERTER.table),
+            Some(Role::LegacyFactory) => Some(bancor::LEGACY_NEW_CONVERTER.table),
+            None => self.protocol.creation(),
+        }
+    }
+}
 
 impl Family {
     pub(super) fn creation(self) -> Option<&'static str> {
@@ -196,29 +207,32 @@ impl Input {
         hex::encode(digest.finalize())
     }
 
-    /// Visit whole days oldest first. The registry applies its own
-    /// activation block within the first day.
-    pub(super) async fn scan(
+    pub(super) fn days(&self, since: NaiveDate) -> impl Iterator<Item = NaiveDate> + '_ {
+        let window = self.first.max(since)..=self.last;
+        self.files.dates().filter(move |d| window.contains(d))
+    }
+
+    pub(super) async fn scan_day(
         &self,
         pinned: &Pinned,
-        since: NaiveDate,
+        day: NaiveDate,
         mut push: impl AsyncFnMut(RecordBatch) -> Result<()>,
     ) -> Result<()> {
         ensure!(
             self.table.source()? == SourceIdentity::of(pinned),
             "input belongs to a different lake"
         );
-        let window = self.first.max(since)..=self.last;
-        for day in self.files.dates().filter(|d| window.contains(d)) {
-            let range = pinned
-                .dates
-                .get(day)
-                .context("event date outside the lake")?;
-            for file in self.files.of(day) {
-                scan_file(&self.table, file, range, &mut push)
-                    .await
-                    .with_context(|| format!("reading {}/{}", self.table.name(), file.path))?;
-            }
+        if day < self.first || day > self.last {
+            return Ok(());
+        }
+        let range = pinned
+            .dates
+            .get(day)
+            .context("event date outside the lake")?;
+        for file in self.files.of(day) {
+            scan_file(&self.table, file, range, &mut push)
+                .await
+                .with_context(|| format!("reading {}/{}", self.table.name(), file.path))?;
         }
         Ok(())
     }

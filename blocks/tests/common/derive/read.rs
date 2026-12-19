@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use deltalake_core::arrow::array::{
     Array, BooleanArray, Date32Array, Decimal128Array, Int32Array, Int64Array, LargeStringArray,
-    RecordBatch, StringArray, TimestampMicrosecondArray,
+    ListArray, RecordBatch, StringArray, TimestampMicrosecondArray,
 };
 use deltalake_core::arrow::datatypes::{DataType, TimeUnit};
 use deltalake_core::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -371,13 +371,16 @@ impl DerivedTable {
             .unwrap_or_default();
         let schema = builder.schema().clone();
         let mut columns: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+        let assets = columns
+            .iter()
+            .position(|name| name == "assets" && self.name.ends_with("_pools"));
         columns.push("date".to_owned());
         let names: Vec<&str> = columns.iter().map(String::as_str).collect();
         let mut rows = Rows::new(&names);
         for batch in builder.build().unwrap() {
             let batch =
                 batch.unwrap_or_else(|error| panic!("{}/{}: {error}", self.name, file.path));
-            push_batch(&mut rows, &batch, &file.date);
+            push_batch(&mut rows, &batch, &file.date, assets);
         }
         (rows, footer)
     }
@@ -426,14 +429,41 @@ impl DerivedTable {
     }
 }
 
-/// Appends the rows of `batch` (Int64, Utf8, timestamps in microseconds,
-/// Date32) to `rows`, `date` as the last cell.
-fn push_batch(rows: &mut Rows, batch: &RecordBatch, date: &str) {
-    let columns: Vec<_> = batch.columns().iter().collect();
-    for row in 0..batch.num_rows() {
-        let mut cells: Vec<Value> = columns
+/// Pool registries expose ordered asset addresses. Keep other lists in the
+/// Arrow display format used by the raw and protocol fixtures.
+fn pool_assets(array: &dyn Array, row: usize) -> Value {
+    let list = array
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .expect("assets list");
+    assert!(!list.is_null(row), "assets must be present, even if empty");
+    let values = list.value(row);
+    let addresses = values
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .expect("Utf8 assets");
+    Value::Array(
+        addresses
             .iter()
-            .map(|array| cell(array.as_ref(), row))
+            .map(|address| Value::from(address.expect("non-null asset")))
+            .collect(),
+    )
+}
+
+/// Appends the rows of `batch` to `rows`, `date` as the last cell.
+fn push_batch(rows: &mut Rows, batch: &RecordBatch, date: &str, assets: Option<usize>) {
+    for row in 0..batch.num_rows() {
+        let mut cells: Vec<Value> = batch
+            .columns()
+            .iter()
+            .enumerate()
+            .map(|(i, array)| {
+                if Some(i) == assets {
+                    pool_assets(array.as_ref(), row)
+                } else {
+                    cell(array.as_ref(), row)
+                }
+            })
             .collect();
         cells.push(Value::from(date));
         rows.push(cells);

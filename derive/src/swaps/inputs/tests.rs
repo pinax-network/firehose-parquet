@@ -58,18 +58,20 @@ async fn file(table: &Table, kind: FileKind, date: u32, block: i64) -> Action {
 
 async fn blocks(input: &Input, pin: &Pinned, since: u32) -> Vec<i64> {
     let mut found = Vec::new();
-    input
-        .scan(pin, day(since), async |batch| {
-            let values = batch
-                .column(0)
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .unwrap();
-            found.extend_from_slice(values.values());
-            Ok(())
-        })
-        .await
-        .unwrap();
+    for day in input.days(day(since)) {
+        input
+            .scan_day(pin, day, async |batch| {
+                let values = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                found.extend_from_slice(values.values());
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
     found
 }
 
@@ -129,7 +131,7 @@ async fn reject_a_timestamp_outside_the_committed_partition_before_delivery() {
     foreign_commit(&mut table, actions, progress(300).transactions()).await;
     let input = creations(&config, &pin, 21).await.unwrap();
     let error = input
-        .scan(&pin, day(20), async |_| panic!("delivered invalid row"))
+        .scan_day(&pin, day(20), async |_| panic!("delivered invalid row"))
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("outside its pinned date"));
@@ -222,4 +224,60 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
         .collect();
     assert_eq!(events.len(), 14);
     assert_eq!(mapped, events);
+}
+
+#[test]
+fn manifest_binds_registry_roles_and_reviewed_assets_to_the_right_deployments() {
+    use crate::swaps::Manifest;
+    use crate::tables::testing::address;
+    use serde_json::json;
+
+    let pin = pinned(350);
+    let valid = |factories: serde_json::Value| {
+        let manifest: Manifest =
+            serde_json::from_value(json!({"chain": pin.chain, "factories": factories})).unwrap();
+        manifest.approved(&pin, 299).is_ok()
+    };
+    let assets = [address(3), address(2), address(1)];
+    for protocol in ["woofi", "bancor", "curvefi"] {
+        let direct = json!({"protocol": protocol, "address":address(4), "from_block":0});
+        let mut reviewed = direct.clone();
+        reviewed["assets"] = json!(assets);
+        assert!(valid(json!([reviewed])));
+        assert_eq!(valid(json!([direct])), protocol != "curvefi");
+        for list in [
+            json!([]),
+            json!([address(3)]),
+            json!([address(3), address(3)]),
+        ] {
+            reviewed["assets"] = list;
+            assert!(!valid(json!([reviewed])));
+        }
+    }
+    for (protocol, role) in [
+        ("balancer", "vault"),
+        ("bancor", "factory"),
+        ("bancor", "legacy_factory"),
+    ] {
+        let mut entry =
+            json!({"protocol": protocol, "address":address(4), "from_block":100, "role":role});
+        assert!(valid(json!([entry])));
+        assert!(!valid(
+            json!([entry, {"protocol":protocol, "address":address(5),"from_block":100}])
+        ));
+        entry["from_block"] = json!(0);
+        assert!(!valid(json!([entry])));
+        entry["from_block"] = json!(100);
+        entry["assets"] = json!(assets);
+        assert!(!valid(json!([entry])));
+    }
+    for (protocol, role) in [
+        ("balancer", "factory"),
+        ("bancor", "vault"),
+        ("woofi", "legacy_factory"),
+    ] {
+        assert!(!valid(
+            json!([{"protocol":protocol,"address":address(4),"from_block":100,"role":role}])
+        ));
+    }
 }

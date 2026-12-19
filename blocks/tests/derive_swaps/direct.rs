@@ -3,6 +3,34 @@
 use super::*;
 use fireparq_derive::tables::protocols::{balancer, bancor, cow, dodo, woofi};
 use fireparq_derive::tables::testing::event_words;
+use serde_json::Value;
+
+/// An observed pool carries the log that established its existence. The
+/// transaction's sender and time cannot establish who created it or when.
+pub(super) fn assert_first_swap(pool: &Value, trade: &Value, source: &str, assets: &Value) {
+    assert_eq!(trade["execution_type"], "pool");
+    assert_eq!(pool["evidence"], "first_swap");
+    for key in [
+        "chain",
+        "protocol",
+        "version",
+        "factory",
+        "pool",
+        "date",
+        "block_num",
+        "block_index",
+        "timestamp",
+        "tx_hash",
+        "tx_from",
+    ] {
+        assert_eq!(pool.get(key), Some(&trade[key]), "{key}");
+    }
+    for key in ["created_at", "creation_tx_hash", "initiator"] {
+        assert_eq!(pool.get(key), Some(&Value::Null), "{key}");
+    }
+    assert_eq!(pool["asset_source"], source);
+    assert_eq!(&pool["assets"], assets);
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn direct_swaps_require_an_active_emitter_and_keep_the_reported_amounts() {
@@ -137,7 +165,6 @@ async fn direct_swaps_require_an_active_emitter_and_keep_the_reported_amounts() 
             source.rows().await.len(),
             if protocol == "dodo" { 4 } else { 3 }
         );
-        assert!(!DerivedTable::exists(&protocols, &format!("{protocol}_pools")).await);
         let row = rows.one(&[("protocol", json!(protocol))]);
         assert_eq!(row["block_num"], 101);
         assert_eq!(row["block_index"], index);
@@ -162,12 +189,125 @@ async fn direct_swaps_require_an_active_emitter_and_keep_the_reported_amounts() 
         assert_eq!(row["input_amount"], input);
         assert_eq!(row["output_token"], address(bought));
         assert_eq!(row["output_amount"], output);
+
+        let name = format!("{protocol}_pools");
+        if execution == "pool" {
+            let pools = DerivedTable::open(&protocols, &name).await.rows().await;
+            assert_eq!(pools.len(), 1);
+            assert_first_swap(&pools.object(0), &row, "unknown", &json!([]));
+        } else {
+            assert!(!DerivedTable::exists(&protocols, &name).await, "{name}");
+        }
     }
     let replay = derive(&dir, TRADED).await;
     replay.assert_ok();
     assert_eq!(replay.table("evm_swaps")["state"], "unchanged");
     let reloaded = DerivedTable::open(&protocols, "evm_swaps").await;
     assert_eq!(reloaded.version, swaps.version);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reviewed_assets_filter_both_sides_and_first_swap_survives_new_pairs() {
+    let woo = |sold, bought| {
+        [
+            topic(sold),
+            topic(bought),
+            word(12),
+            word(8),
+            topic(1),
+            topic(2),
+            topic(3),
+            word(90),
+            word(1),
+        ]
+    };
+    let vault = |pool, sold, bought| {
+        [
+            topic(pool),
+            topic(sold),
+            topic(bought),
+            word(14),
+            word(9),
+            word(1),
+            word(1),
+        ]
+    };
+    let mut blocks = ProtoChain::new(TRADED, 100, 1)
+        .empty(102..=102)
+        .blocks(100..=102);
+    emit(
+        &mut blocks[0],
+        &[
+            // An unknown input must not establish the pool's first sighting.
+            (0xf3, woofi::WOO_SWAP, &woo(0xff, 0x22)),
+            (0xf3, woofi::WOO_SWAP, &woo(0x11, 0x22)),
+            (0xf3, woofi::WOO_SWAP, &woo(0x22, 0x11)),
+            (0xf4, balancer::SWAP, &vault(0xa1, 0x11, 0x22)),
+        ],
+    );
+    emit(
+        &mut blocks[1],
+        &[
+            (0xf3, woofi::WOO_SWAP, &woo(0x33, 0x11)),
+            (0xf3, woofi::WOO_SWAP, &woo(0x33, 0xff)),
+            (0xf4, balancer::SWAP, &vault(0xa1, 0x33, 0x11)),
+            // Same vault, distinct pool.
+            (0xf4, balancer::SWAP, &vault(0xa2, 0x22, 0x33)),
+        ],
+    );
+    let dir = Scratch::new();
+    let protocols = dir.root("protocols");
+    build(
+        &dir.lake(),
+        dir.path(),
+        &blocks,
+        &Build::of_chain("mainnet"),
+    )
+    .await;
+    decode(&dir, [woofi::WOO_SWAP, balancer::SWAP]).await;
+    let policy = json!({
+        "chain": "mainnet",
+        "factories": [
+            {"protocol": "woofi", "address": address(0xf3), "from_block": 100,
+             "assets": [address(0x33), address(0x11), address(0x22)]},
+            {"protocol": "balancer", "address": address(0xf4), "from_block": 100}
+        ]
+    });
+    std::fs::write(dir.path().join("factories.json"), policy.to_string()).unwrap();
+    derive(&dir, TRADED).await.assert_ok();
+    let original = DerivedTable::open(&protocols, "woofi_pools")
+        .await
+        .rows()
+        .await;
+    assert_eq!(original.len(), 1);
+    derive(&dir, NEXT).await.assert_ok();
+
+    let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
+    let first = swaps.rows_of(TRADED).await;
+    let next = swaps.rows_of(NEXT).await;
+    assert_eq!(first.len(), 3);
+    assert_eq!(next.len(), 3);
+    let third_asset = next.one(&[("protocol", json!("woofi"))]);
+    assert_eq!(third_asset["input_token"], address(0x33));
+    assert_eq!(third_asset["output_token"], address(0x11));
+    let woo_pools = DerivedTable::open(&protocols, "woofi_pools").await;
+    assert_eq!(woo_pools.rows().await, original);
+    assert_first_swap(
+        &original.object(0),
+        &first.one(&[("block_index", json!(1))]),
+        "manifest",
+        &policy["factories"][0]["assets"],
+    );
+
+    let pools = DerivedTable::open(&protocols, "balancer_pools")
+        .await
+        .rows()
+        .await;
+    assert_eq!(pools.len(), 2);
+    for (pool, trades) in [(0xa1, &first), (0xa2, &next)] {
+        let key = [("pool", json!(address(pool)))];
+        assert_first_swap(&pools.one(&key), &trades.one(&key), "unknown", &json!([]));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

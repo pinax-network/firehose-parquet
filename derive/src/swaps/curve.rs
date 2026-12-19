@@ -1,22 +1,6 @@
 //! Both CurveFi TokenExchange signatures index the emitting pool's coins.
 //! Only the reviewed list gives those indices a meaning. Preserve its order.
 
-use std::collections::HashSet;
-
-use anyhow::{ensure, Result};
-
-use super::rules::validate_address;
-
-pub(super) fn validate(coins: &[String]) -> Result<()> {
-    ensure!(coins.len() >= 2, "CurveFi requires at least two coins");
-    let mut seen = HashSet::new();
-    for coin in coins {
-        validate_address(coin)?;
-        ensure!(seen.insert(coin), "duplicate CurveFi coin");
-    }
-    Ok(())
-}
-
 pub(super) fn tokens<'a>(
     coins: &'a [String],
     sold: &str,
@@ -38,6 +22,7 @@ pub(super) fn tokens<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::swaps::rules::validate_assets as validate;
     use crate::tables::testing::address;
 
     #[test]

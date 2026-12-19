@@ -6,6 +6,8 @@ mod common;
 mod curve;
 #[path = "derive_swaps/direct.rs"]
 mod direct;
+#[path = "derive_swaps/registrations.rs"]
+mod registrations;
 
 use common::derive::{
     build, chain, derive_job, Build, DerivedTable, ProtoChain, Run, Scratch, U256_MAX,
@@ -146,6 +148,33 @@ fn factories(dir: &Scratch, chain: &str, deployments: &[(&str, u8)]) {
     std::fs::write(dir.path().join("factories.json"), policy.to_string()).unwrap();
 }
 
+/// All creation fixtures emit in the first transaction of the day's only
+/// block. A later trade must never supply any of the creation aliases.
+#[track_caller]
+fn assert_creation(
+    row: &serde_json::Value,
+    date: &str,
+    block: u64,
+    index: u64,
+    evidence: &str,
+    assets: [String; 2],
+) {
+    let timestamp = ProtoChain::new(date, block, 1).seconds_of(block) * 1_000_000;
+    assert_eq!(row["date"], date);
+    assert_eq!(row["block_num"], block);
+    assert_eq!(row["block_index"], index);
+    assert_eq!(row["timestamp"], timestamp);
+    assert_eq!(row["tx_hash"], chain::tx_hash(block, 0));
+    assert_eq!(row["tx_from"], chain::sender(block, 0));
+    assert_eq!(row["evidence"], evidence);
+    assert_eq!(row["created_at"], row["timestamp"]);
+    assert_eq!(row["creation_tx_hash"], row["tx_hash"]);
+    assert_eq!(row["initiator"], row["tx_from"]);
+    assert_eq!(row["asset_source"], evidence);
+    assert_eq!(row["assets"], json!(assets));
+    assert!(row.get("token0").is_none() && row.get("token1").is_none());
+}
+
 fn lb_trade(x_in: u128, y_in: u128, x_out: u128, y_out: u128) -> [String; 8] {
     // Liquidity Book places X in the low half of the ABI word, Y in the high half.
     [
@@ -251,15 +280,13 @@ async fn v1_purchases_and_lb_bins_keep_native_and_unsorted_token_order() {
             assert_eq!(row["output_amount"], bought);
         }
     }
-    for (name, token0, token1) in [
-        ("uniswap_v1_pools", 0, 0x11),
-        ("traderjoe_pools", 0x99, 0x22),
+    for (name, index, assets) in [
+        ("uniswap_v1_pools", 0, [address(0), address(0x11)]),
+        ("traderjoe_pools", 1, [address(0x99), address(0x22)]),
     ] {
         let pools = DerivedTable::open(&protocols, name).await.rows().await;
         assert_eq!(pools.len(), 1);
-        let pool = pools.object(0);
-        assert_eq!(pool["token0"], address(token0));
-        assert_eq!(pool["token1"], address(token1));
+        assert_creation(&pools.object(0), CREATED, 100, index, "creation", assets);
     }
 }
 
@@ -348,10 +375,22 @@ async fn shared_v3_and_kyber_events_are_attributed_once_by_approved_factory() {
             assert_eq!(row["output_amount"], "1");
         }
     }
-    for (name, pool) in [("uniswap_v3_pools", 0xa3), ("kyber_elastic_pools", 0xa7)] {
+    for (name, pool, index) in [
+        ("uniswap_v3_pools", 0xa3, 0),
+        ("kyber_elastic_pools", 0xa7, 1),
+    ] {
         let rows = DerivedTable::open(&protocols, name).await.rows().await;
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows.object(0)["pool"], address(pool));
+        let row = rows.object(0);
+        assert_eq!(row["pool"], address(pool));
+        assert_creation(
+            &row,
+            CREATED,
+            100,
+            index,
+            "creation",
+            [address(0x11), address(0x22)],
+        );
     }
 }
 
@@ -404,11 +443,16 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
     let registry = pools.rows().await;
     assert_eq!(registry.len(), 1);
     let pair = registry.object(0);
-    assert_eq!(pair["date"], CREATED);
     assert_eq!(pair["factory"], address(0xf2));
     assert_eq!(pair["pool"], address(0xa2));
-    assert_eq!(pair["token0"], address(0x11));
-    assert_eq!(pair["token1"], address(0x22));
+    assert_creation(
+        &pair,
+        CREATED,
+        100,
+        1,
+        "creation",
+        [address(0x11), address(0x22)],
+    );
 
     let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
     let rows = swaps.rows().await;
@@ -438,6 +482,16 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
     assert_eq!(second["output_amount"], "1");
 
     let v3_pools = DerivedTable::open(&protocols, "uniswap_v3_pools").await;
+    let v3_registry = v3_pools.rows().await;
+    assert_eq!(v3_registry.len(), 1);
+    assert_creation(
+        &v3_registry.object(0),
+        TRADED,
+        101,
+        0,
+        "creation",
+        [address(0x08), address(0x22)],
+    );
     derive(&dir, TRADED).await.assert_ok();
     // A new allowlist would accept the spoofed pair instead.
     manifest(&dir, "mainnet", 0xff);
@@ -460,6 +514,14 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
     let new_pair = extended.rows_of(NEXT).await;
     assert_eq!(new_pair.len(), 1);
     assert_eq!(new_pair.object(0)["pool"], address(0xa4));
+    assert_creation(
+        &new_pair.object(0),
+        NEXT,
+        102,
+        0,
+        "creation",
+        [address(0x11), address(0x33)],
+    );
     let appended = DerivedTable::open(&protocols, "evm_swaps").await;
     assert_eq!(appended.dates(), [TRADED, NEXT]);
     assert_eq!(appended.rows_of(TRADED).await, rows);
@@ -555,7 +617,29 @@ async fn v4_and_aerodrome_require_prior_creation_and_keep_the_first_token_pair()
         .rows()
         .await;
     assert_eq!(pools.len(), 1);
-    assert_eq!(pools.object(0)["token1"], address(0x33));
+    assert_creation(
+        &pools.object(0),
+        TRADED,
+        100,
+        3,
+        "creation",
+        [address(0x11), address(0x33)],
+    );
+    let initialized = DerivedTable::open(&protocols, "uniswap_v4_pools")
+        .await
+        .rows()
+        .await;
+    assert_eq!(initialized.len(), 1);
+    let pool = initialized.object(0);
+    assert_eq!(pool["pool"], ID);
+    assert_creation(
+        &pool,
+        TRADED,
+        100,
+        2,
+        "initialization",
+        [address(0), USDC.to_owned()],
+    );
     let swaps = DerivedTable::open(&protocols, "evm_swaps").await;
     for (day, block, manager_index, pool_index) in [(TRADED, 100, 5, 6), (NEXT, 101, 2, 1)] {
         let rows = swaps.rows_of(day).await;
@@ -774,6 +858,37 @@ async fn all_evm_adapters_share_a_single_day_and_resume_together() {
         let run = derive(&dir, date).await;
         run.assert_ok();
         assert_eq!(run.of("family").len(), 13);
+        // Only V2 and V3 have events in this fixture. Empty registries are
+        // still Delta tables. Settlement and route events never own one.
+        let reference = DerivedTable::open(&protocols, "uniswap_v2_pools")
+            .await
+            .schema;
+        assert!(reference
+            .iter()
+            .any(|(name, _, nullable)| name == "assets" && !nullable));
+        assert!(!reference
+            .iter()
+            .any(|(name, _, _)| matches!(name.as_str(), "token0" | "token1")));
+        for column in ["created_at", "creation_tx_hash", "initiator"] {
+            assert!(reference
+                .iter()
+                .any(|(name, _, nullable)| name == column && *nullable));
+        }
+        for name in names {
+            let table = format!("{name}_pools");
+            assert_eq!(
+                DerivedTable::exists(&protocols, &table).await,
+                !matches!(name, "cow" | "dodo"),
+                "{table} on {date}"
+            );
+            if !matches!(name, "cow" | "dodo") {
+                assert_eq!(
+                    DerivedTable::open(&protocols, &table).await.schema,
+                    reference,
+                    "{table}"
+                );
+            }
+        }
         let sources = run.of("coverage");
         assert_eq!(sources.len(), 14);
         assert_eq!(

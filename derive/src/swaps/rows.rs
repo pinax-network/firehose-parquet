@@ -1,5 +1,8 @@
 //! Project event provenance once per batch. Only the registries that
 //! consume the current swap signature need to be in memory together.
+mod pools;
+mod registrations;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -15,9 +18,10 @@ use deltalake_core::arrow::{
 };
 use serde::Serialize;
 
-use super::{curve, rules, Amounts, Creation, Deployment, Family, Kind, Plan, Position};
+use super::{curve, rules, Amounts, Creation, Family, Kind, Plan, Position};
 use crate::tables::protocols::{curve as curve_events, uniswap_v1};
-use crate::{source::from_date32, tables::ColumnType};
+use crate::tables::ColumnType;
+use pools::PoolProjection;
 
 #[derive(Default, Serialize)]
 pub(super) struct Counts {
@@ -48,7 +52,15 @@ const BASE: &[(&str, ColumnType)] = &[
     ("tx_to", ColumnType::String),
 ];
 const COMMON: [&str; 6] = ["chain", "protocol", "project", "version", "factory", "pool"];
-const CREATION: [&str; 5] = ["token0", "token1", "fee", "tick_spacing", "hooks"];
+const CREATION: [&str; 7] = [
+    "fee",
+    "tick_spacing",
+    "hooks",
+    "evidence",
+    "asset_source",
+    "pool_creator",
+    "owner",
+];
 const TRADE: [&str; 8] = [
     "sender",
     "user",
@@ -65,10 +77,15 @@ pub(super) fn columns(kind: Kind) -> Vec<(&'static str, ColumnType)> {
         Kind::Creation => &CREATION,
         Kind::Swap => &TRADE,
     };
-    BASE.iter()
+    let mut columns: Vec<_> = BASE
+        .iter()
         .copied()
         .chain(COMMON.iter().chain(extra).map(|&n| (n, ColumnType::String)))
-        .collect()
+        .collect();
+    if kind == Kind::Creation {
+        columns.extend(pools::DETAILS);
+    }
+    columns
 }
 
 struct Projection<const N: usize> {
@@ -88,7 +105,7 @@ impl<const N: usize> Projection<N> {
             column.append_value(value);
         }
     }
-    fn finish(mut self, batch: &RecordBatch, schema: SchemaRef) -> Result<RecordBatch> {
+    fn arrays(mut self, batch: &RecordBatch) -> Result<Vec<ArrayRef>> {
         let indices = UInt32Array::from(self.selected);
         let mut arrays = Vec::<ArrayRef>::with_capacity(BASE.len() + N);
         for &(name, _) in BASE {
@@ -100,7 +117,10 @@ impl<const N: usize> Projection<N> {
         for v in &mut self.fields {
             arrays.push(Arc::new(v.finish()));
         }
-        Ok(RecordBatch::try_new(schema, arrays)?)
+        Ok(arrays)
+    }
+    fn finish(self, batch: &RecordBatch, schema: SchemaRef) -> Result<RecordBatch> {
+        Ok(RecordBatch::try_new(schema, self.arrays(batch)?)?)
     }
 }
 
@@ -152,17 +172,29 @@ impl<'a> Row<'a> {
                 self.long(name)
             }
         };
+        let (token0, token1) = if persisted {
+            let [first, second] = self
+                .assets()?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("expected two pool assets"))?;
+            (first, second)
+        } else {
+            (
+                if t0.is_empty() {
+                    hex(&[0; 20])
+                } else {
+                    self.text(t0)?.into()
+                },
+                self.text(t1)?.into(),
+            )
+        };
         Ok(Creation {
             family,
             pos: self.position()?,
             factory: self.text("contract_address")?.into(),
             pool: self.text(pool)?.into(),
-            token0: if t0.is_empty() {
-                hex(&[0; 20])
-            } else {
-                self.text(t0)?.into()
-            },
-            token1: self.text(t1)?.into(),
+            token0,
+            token1,
             fee: param("fee")?,
             tick_spacing: param("tick_spacing")?,
             hooks: if family == Family::V4 {
@@ -172,8 +204,8 @@ impl<'a> Row<'a> {
             },
         })
     }
-    fn direct(&self, d: &'a Deployment) -> Result<Option<Direct<'a>>> {
-        let (sender, sold, input, bought, output) = match d.protocol {
+    fn direct(&self, family: Family, assets: &'a [String]) -> Result<Option<Direct<'a>>> {
+        let (sender, sold, input, bought, output) = match family {
             Family::Balancer => (
                 "tx_from",
                 "token_in",
@@ -212,8 +244,8 @@ impl<'a> Row<'a> {
             ),
             _ => anyhow::bail!("expected a direct emitter"),
         };
-        let (input_token, output_token) = if d.protocol == Family::Curvefi {
-            let Some(tokens) = curve::tokens(&d.coins, self.text(sold)?, self.text(bought)?) else {
+        let (input_token, output_token) = if family == Family::Curvefi {
+            let Some(tokens) = curve::tokens(assets, self.text(sold)?, self.text(bought)?) else {
                 return Ok(None);
             };
             tokens
@@ -222,6 +254,14 @@ impl<'a> Row<'a> {
         };
         rules::validate_address(input_token)?;
         rules::validate_address(output_token)?;
+        if family != Family::Curvefi
+            && !assets.is_empty()
+            && ![input_token, output_token]
+                .iter()
+                .all(|t| assets.iter().any(|a| a == *t))
+        {
+            return Ok(None);
+        }
         Ok(Some(Direct {
             sender: self.text(sender)?,
             input_token,
@@ -269,25 +309,20 @@ impl<'a> Row<'a> {
     }
 }
 
-pub(super) fn date(batch: &RecordBatch) -> Result<NaiveDate> {
-    ensure!(batch.num_rows() > 0, "empty event batch");
-    let time = Row(batch, 0)
-        .column::<TimestampMicrosecondArray>("timestamp")?
-        .value(0);
-    from_date32(time.div_euclid(86_400_000_000).try_into()?).context("invalid event day")
-}
-
 type Address = [u8; 20];
 #[derive(PartialEq, Eq, Hash)]
 enum Key {
     Contract(Address),
     Managed(Address, [u8; 32]),
+    Vault(Address, Address),
 }
 
 impl Key {
     fn of(family: Family, emitter: &str, pool: &str) -> Result<Self> {
         Ok(if family == Family::V4 {
             Self::Managed(rules::bytes(emitter)?, rules::bytes(pool)?)
+        } else if family == Family::Balancer {
+            Self::Vault(rules::bytes(emitter)?, rules::bytes(pool)?)
         } else {
             Self::Contract(rules::bytes(pool)?)
         })
@@ -310,6 +345,7 @@ fn hex(address: &Address) -> String {
 pub(super) struct Registry {
     chain: String,
     pools: HashMap<Key, Pool>,
+    other: registrations::Pools,
 }
 
 enum Admission {
@@ -323,6 +359,7 @@ impl Registry {
         Self {
             chain: chain.into(),
             pools: HashMap::new(),
+            other: registrations::Pools::default(),
         }
     }
 
@@ -375,19 +412,14 @@ impl Registry {
         let family = plan.family;
         for i in 0..batch.num_rows() {
             let row = Row(batch, i);
+            row.validate_provenance(plan, &self.chain, head)?;
+            if family.creation().is_none() {
+                self.other.restore(&row, plan, addresses)?;
+                continue;
+            }
             let c = row.creation(family, true)?;
             ensure!(
-                row.text("chain")? == self.chain
-                    && row.text("protocol")? == family.protocol()
-                    && row.text("project")? == family.project()
-                    && row.text("version")? == family.version()
-                    && row.text("factory")? == c.factory
-                    && c.pos.index >= 0
-                    && c.pos.block <= head
-                    && plan
-                        .factories
-                        .get(&c.factory)
-                        .is_some_and(|d| d.from_block <= c.pos.block),
+                row.text("factory")? == c.factory && row.text("asset_source")? == plan.evidence(),
                 "invalid persisted pool provenance"
             );
             rules::validate_creation(&c)?;
@@ -408,7 +440,7 @@ impl Registry {
         schema: SchemaRef,
     ) -> Result<RecordBatch> {
         let f = plan.family;
-        let mut out = Projection::new();
+        let mut out = PoolProjection::new(batch.num_rows());
         for i in 0..batch.num_rows() {
             let row = Row(batch, i);
             let emitter = row.text("contract_address")?;
@@ -451,15 +483,18 @@ impl Registry {
                     f.version(),
                     emitter,
                     &c.pool,
-                    &c.token0,
-                    &c.token1,
                     &fee,
                     &spacing,
                     &c.hooks,
+                    plan.evidence(),
+                    plan.evidence(),
+                    "",
+                    "",
                 ],
+                &[c.token0, c.token1],
             );
         }
-        out.finish(batch, schema)
+        out.finish(batch, schema, plan)
     }
 
     pub(super) fn trades(
@@ -482,20 +517,29 @@ impl Registry {
             let row = Row(batch, i);
             let emitter = row.text("contract_address")?;
             let at = (row.long("block_num")?, row.long("block_index")?);
-            if plan.creations.is_none() {
-                let Some(deployment) = plan.factories.get(emitter).filter(|d| d.from_block <= at.0)
-                else {
-                    stats.unapproved_swap += 1;
-                    continue;
-                };
-                let Some(leg) = row.direct(deployment)? else {
-                    stats.missing_tokens += 1;
-                    continue;
-                };
+            if f.creation().is_none() {
                 let pool = if f == Family::Balancer {
                     row.text("pool")?
                 } else {
                     emitter
+                };
+                let (factory, role, assets) = if plan.creations.is_empty() {
+                    let Some(d) = plan.factories.get(emitter).filter(|d| d.from_block <= at.0)
+                    else {
+                        stats.unapproved_swap += 1;
+                        continue;
+                    };
+                    (emitter, "emitter", d.assets.as_deref().unwrap_or_default())
+                } else {
+                    let key = Key::of(f, emitter, pool)?;
+                    let Some(entry) = self.other.registered(&key, at, &row, stats)? else {
+                        continue;
+                    };
+                    (entry.factory.as_str(), "factory", entry.assets.as_slice())
+                };
+                let Some(leg) = row.direct(f, assets)? else {
+                    stats.missing_tokens += 1;
+                    continue;
                 };
                 if !rules::directional(leg.input, leg.output)?
                     || leg.input_token == leg.output_token
@@ -513,7 +557,7 @@ impl Registry {
                         f.protocol(),
                         f.project(),
                         version,
-                        emitter,
+                        factory,
                         pool,
                         leg.sender,
                         user,
@@ -522,7 +566,7 @@ impl Registry {
                         leg.output_token,
                         leg.output,
                         f.execution_type(),
-                        "emitter",
+                        role,
                     ],
                 );
                 stats.accepted += 1;

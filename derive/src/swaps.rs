@@ -7,7 +7,7 @@ mod inputs;
 mod rows;
 mod rules;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -132,14 +132,24 @@ enum Amounts {
     },
 }
 
+#[derive(Deserialize, Serialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Role {
+    Vault,
+    Factory,
+    LegacyFactory,
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Deployment {
     protocol: Family,
     address: String,
     from_block: i64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    coins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<Role>,
+    #[serde(default, alias = "coins", skip_serializing_if = "Option::is_none")]
+    assets: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -167,7 +177,17 @@ impl Manifest {
                 "zero or duplicate deployment"
             );
             // Direct emitters do not need any creation log before the swap window.
-            let earliest = if factory.protocol.creation().is_some() {
+            ensure!(
+                matches!(
+                    (factory.protocol, factory.role),
+                    (_, None)
+                        | (Family::Balancer, Some(Role::Vault))
+                        | (Family::Bancor, Some(Role::Factory | Role::LegacyFactory))
+                ),
+                "invalid deployment role for {}",
+                factory.protocol.protocol()
+            );
+            let earliest = if factory.source().is_some() {
                 pin.first()
             } else {
                 0
@@ -176,15 +196,25 @@ impl Manifest {
                 (earliest..=last).contains(&factory.from_block),
                 "deployment start outside covered blocks"
             );
-            if factory.protocol == Family::Curvefi {
-                curve::validate(&factory.coins)?;
-            } else {
-                ensure!(factory.coins.is_empty(), "coins are only valid for CurveFi");
+            if factory.protocol == Family::Curvefi || factory.assets.is_some() {
+                ensure!(
+                    matches!(
+                        factory.protocol,
+                        Family::Curvefi | Family::Bancor | Family::Woofi
+                    ) && factory.role.is_none(),
+                    "asset lists require a directly approved pool"
+                );
+                rules::validate_assets(factory.assets.as_deref().unwrap_or_default())?;
             }
-            deployments
-                .entry(factory.protocol)
-                .or_default()
-                .insert(factory.address.clone(), factory.clone());
+            let group = deployments.entry(factory.protocol).or_default();
+            ensure!(
+                group
+                    .values()
+                    .next()
+                    .is_none_or(|d| d.source().is_some() == factory.source().is_some()),
+                "cannot mix direct emitters and registry sources in one family"
+            );
+            group.insert(factory.address.clone(), factory.clone());
         }
         Ok(deployments)
     }
@@ -203,9 +233,20 @@ struct Plan {
     family: Family,
     start: i64,
     factories: Factories,
-    creations: Option<Arc<inputs::Input>>,
+    creations: Vec<Arc<inputs::Input>>,
     swaps: Vec<Arc<inputs::Input>>,
 }
+impl Plan {
+    fn registry_digest(&self, through: NaiveDate) -> i64 {
+        let inputs = if self.creations.is_empty() {
+            &self.swaps
+        } else {
+            &self.creations
+        };
+        digest(inputs.iter().map(|input| input.digest(through)))
+    }
+}
+
 fn fingerprint(plans: &[Plan], through: NaiveDate) -> i64 {
     digest(plans.iter().flat_map(|p| {
         p.creations
@@ -269,12 +310,11 @@ impl Run<'_> {
                     .of_block(p.head)
                     .context("missing registry head")?
                     .date;
-                let creations = plan.creations.as_ref().context("missing creation input")?;
-                registry.digest == Some(digest([creations.digest(through)]))
+                registry.digest == Some(plan.registry_digest(through))
             };
             ensure!(
                 p.first == plan.start && valid,
-                "{name}: changed or regressed creation history, rebuild required"
+                "{name}: changed or regressed pool history, rebuild required"
             );
         }
         Ok(registry)
@@ -283,7 +323,7 @@ impl Run<'_> {
     async fn registry(
         &self,
         plan: &Plan,
-        mut output: delta::Output,
+        output: &mut delta::Output,
         stats: &mut rows::Counts,
         addresses: &mut HashSet<[u8; 20]>,
     ) -> Result<rows::Registry> {
@@ -314,24 +354,42 @@ impl Run<'_> {
             low
         };
 
-        let creations = plan.creations.as_ref().context("missing creation input")?;
-        creations
-            .scan(self.pin, since, async |batch| {
-                let day = rows::date(&batch)?;
-                let accepted =
-                    registry.admit(&batch, plan, stats, addresses, output.schema.clone())?;
-                output.write(day, accepted).await
-            })
-            .await?;
-        output
-            .publish(
-                plan.start,
-                low,
-                self.last,
-                digest([creations.digest(self.date)]),
-                self.id,
-            )
-            .await?;
+        // Consider all signatures for one day together. An earlier converter
+        // can be in the second table, and the first run can span years.
+        let days: BTreeSet<_> = plan
+            .creations
+            .iter()
+            .flat_map(|input| input.days(since))
+            .collect();
+        for day in days {
+            for input in &plan.creations {
+                input
+                    .scan_day(self.pin, day, async |batch| {
+                        if plan.family.creation().is_some() {
+                            let accepted = registry.admit(
+                                &batch,
+                                plan,
+                                stats,
+                                addresses,
+                                output.schema.clone(),
+                            )?;
+                            output.write(day, accepted).await
+                        } else {
+                            registry.register(
+                                &batch,
+                                plan,
+                                input.name(),
+                                stats,
+                                output.schema.clone(),
+                            )
+                        }
+                    })
+                    .await?;
+            }
+            registry
+                .flush(output, plan, addresses, day, self.last, stats)
+                .await?;
+        }
         Ok(registry)
     }
 
@@ -353,7 +411,7 @@ impl Run<'_> {
         } else {
             // The swaps log is always created before any registry. Losing
             // it cannot be treated as permission to start a new history.
-            for family in deployments.keys().filter(|f| f.creation().is_some()) {
+            for family in deployments.keys().filter(|f| f.execution_type() == "pool") {
                 let name = format!("{}_pools", family.protocol());
                 ensure!(
                     !delta::exists(self.config, &name).await?,
@@ -373,16 +431,13 @@ impl Run<'_> {
         // and cover the earliest requested factory on that shared input.
         let mut starts = BTreeMap::<&str, i64>::new();
         for (family, factories) in &deployments {
-            if let Some(name) = family.creation() {
-                let start = factories
-                    .values()
-                    .map(|d| d.from_block)
-                    .min()
-                    .context("no factories")?;
-                starts
-                    .entry(name)
-                    .and_modify(|n| *n = (*n).min(start))
-                    .or_insert(start);
+            for factory in factories.values() {
+                if let Some(name) = factory.source() {
+                    starts
+                        .entry(name)
+                        .and_modify(|n| *n = (*n).min(factory.from_block))
+                        .or_insert(factory.from_block);
+                }
             }
             for &name in family.trades() {
                 starts.insert(name, first);
@@ -397,12 +452,20 @@ impl Run<'_> {
         }
         let mut plans = Vec::new();
         for (family, factories) in deployments {
-            let start = factories
-                .values()
-                .map(|d| d.from_block)
-                .min()
-                .context("no factories")?;
-            let creations = family.creation().map(|name| pinned[name].clone());
+            let sources: BTreeSet<_> = factories.values().filter_map(Deployment::source).collect();
+            let creations: Vec<_> = sources
+                .into_iter()
+                .map(|name| pinned[name].clone())
+                .collect();
+            let start = if creations.is_empty() {
+                first
+            } else {
+                factories
+                    .values()
+                    .map(|d| d.from_block)
+                    .min()
+                    .context("no factories")?
+            };
             let swaps: Vec<_> = family
                 .trades()
                 .iter()
@@ -418,8 +481,8 @@ impl Run<'_> {
                 json!({
                     "protocol": family, "chain": self.pin.chain, "policy": self.policy,
                     "blocks_version": self.pin.version, "snapshots": snapshots,
-                    "creation_version": creations.as_ref().map(|c|c.version()),
-                    "swap_version": swaps.first().map(|s|s.version()), "creation_first": creations.as_ref().map(|_|start),
+                    "creation_version": creations.first().map(|c|c.version()),
+                    "swap_version": swaps.first().map(|s|s.version()), "creation_first": creations.first().map(|_|start),
                     "swap_first": first, "through": self.last,
                 }),
             );
@@ -461,7 +524,7 @@ impl Run<'_> {
         let previous = output.progress.map(|p| p.head);
         let mut registries = Vec::with_capacity(plans.len());
         for plan in &plans {
-            registries.push(if plan.creations.is_some() {
+            registries.push(if plan.family.execution_type() == "pool" {
                 Some(self.open_registry(plan, previous).await?)
             } else {
                 None
@@ -481,14 +544,18 @@ impl Run<'_> {
             let mut active = Vec::new();
             for plan in group {
                 let mut counts = rows::Counts::default();
-                let registry = match tables.next().context("missing preflight")? {
-                    Some(table) => {
-                        self.registry(plan, table, &mut counts, &mut addresses)
+                let mut table = tables.next().context("missing preflight")?;
+                let registry = match table.as_mut() {
+                    Some(output) => {
+                        self.registry(plan, output, &mut counts, &mut addresses)
                             .await?
                     }
                     None => rows::Registry::new(&self.pin.chain),
                 };
-                active.push((plan, registry, counts));
+                // A retry may already have committed this registry. Its rows
+                // remain available for joins but must not be written twice.
+                let pending = table.filter(|t| t.progress.is_none_or(|p| p.head < self.last));
+                active.push((plan, registry, counts, pending));
             }
             for input in &group[0].swaps {
                 // Count each decoded log only once even if multiple adapters
@@ -497,9 +564,9 @@ impl Run<'_> {
                 let before = seen.len();
                 let mut candidates = 0usize;
                 input
-                    .scan(self.pin, self.date, async |batch| {
+                    .scan_day(self.pin, self.date, async |batch| {
                         candidates += batch.num_rows();
-                        for (plan, registry, counts) in &mut active {
+                        for (plan, registry, counts, pending) in &mut active {
                             let rows = registry.trades(
                                 &batch,
                                 plan,
@@ -508,6 +575,11 @@ impl Run<'_> {
                                 &mut seen,
                                 output.schema.clone(),
                             )?;
+                            if plan.creations.is_empty() {
+                                if let Some(table) = pending {
+                                    registry.observe(&rows, plan, table.schema.clone())?;
+                                }
+                            }
                             output.write(self.date, rows).await?;
                         }
                         Ok(())
@@ -526,7 +598,36 @@ impl Run<'_> {
                     }),
                 );
             }
-            for (plan, _, counts) in active {
+            for (plan, mut registry, mut counts, pending) in active {
+                if let Some(mut table) = pending {
+                    if plan.creations.is_empty() {
+                        registry
+                            .flush(
+                                &mut table,
+                                plan,
+                                &mut addresses,
+                                self.date,
+                                self.last,
+                                &mut counts,
+                            )
+                            .await?;
+                    }
+                    let start_day = self
+                        .pin
+                        .dates
+                        .of_block(plan.start)
+                        .context("missing pool start")?
+                        .date;
+                    table
+                        .publish(
+                            plan.start,
+                            start_day,
+                            self.last,
+                            plan.registry_digest(self.date),
+                            self.id,
+                        )
+                        .await?;
+                }
                 self.log
                     .emit("family", json!({"protocol":plan.family,"counts":counts}));
             }
