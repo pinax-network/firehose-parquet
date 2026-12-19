@@ -263,9 +263,11 @@ async fn consume<S: Sink>(
             );
             let mut outputs = match &mut input {
                 Input::Extended(rx) => {
-                    let (id, bytes) = rx.next().await.ok_or_else(|| {
+                    let (mut id, bytes) = rx.next().await.ok_or_else(|| {
                         ScanError::Extended(format!("stream ended before block {number}"))
                     })?;
+                    id.apply_evm_genesis_timestamp()
+                        .map_err(|e| ScanError::Extended(e.to_string()))?;
                     if id.block_num != number as u64
                         || hash.strip_prefix("0x").is_none_or(|s| {
                             !s.eq_ignore_ascii_case(

@@ -119,7 +119,11 @@ regressions](../../blocks/src/evm/persistence.rs) for the exact cases.
 
 ## Source limits and reader migration
 
-* `timestamp` and the UTC partition use delivery metadata. Compare
+* `timestamp` and the UTC partition use delivery metadata. For Ethereum
+  mainnet block 0 only, a missing or zero time uses 2015-07-30 15:26:28 UTC
+  (block 1). The genesis hash identifies the network. This matches earlier
+  lakes that waited for the first timestamped block, so a build can now
+  stop after genesis. The original header stays unchanged. Compare
   `header_timestamp_seconds` and `header_timestamp_nanos` when checking
   the original header. `size` is the chain block size. `payload_length`
   counts the original serialized block bytes inside Firehose's envelope.

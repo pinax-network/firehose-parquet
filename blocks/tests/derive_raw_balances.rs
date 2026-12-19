@@ -81,6 +81,74 @@ async fn assert_refused(dir: &Scratch, table: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ethereum_genesis_alone_matches_both_replay_paths() {
+    for timestamp in [None, Some(prost_types::Timestamp::default())] {
+        let dir = Scratch::new();
+        let hash: prost::bytes::Bytes =
+            hex::decode("d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3")
+                .unwrap()
+                .into();
+        let genesis = eth::Block {
+            ver: 3,
+            hash: hash.clone(),
+            header: Some(eth::BlockHeader {
+                hash: hash.clone(),
+                parent_hash: vec![0; 32].into(),
+                state_root: vec![1; 32].into(),
+                timestamp,
+                ..Default::default()
+            }),
+            balance_changes: vec![eth::BalanceChange {
+                reason: eth::balance_change::Reason::GenesisBalance as i32,
+                address: vec![2; 20].into(),
+                new_value: Some(eth::BigInt {
+                    bytes: vec![7].into(),
+                }),
+                ordinal: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // No second block to supply a lookahead timestamp.
+        let blocks = [chain::payload(&genesis)];
+        build_payloads(
+            &dir.lake(),
+            dir.path(),
+            &blocks,
+            &Build::of_chain("mainnet"),
+        )
+        .await;
+        let server = Firehose::start("mainnet", &blocks);
+        let direct = dir.root("direct");
+        derive_core(
+            dir.path(),
+            &dir.lake(),
+            &direct,
+            &["--tables", BOTH, "--balances-endpoint", &server.endpoint],
+            &[],
+        )
+        .await
+        .assert_ok();
+        offline(&dir, &dir.core(), BOTH).await.assert_ok();
+        for table in [NATIVE, ERC20] {
+            let actual = DerivedTable::open(&dir.core(), table).await;
+            let expected = DerivedTable::open(&direct, table).await;
+            assert_eq!(actual.progress, expected.progress);
+            assert_eq!(actual.progress.first, Some(0));
+            assert_eq!(actual.progress.head, Some(0));
+            assert_rows(&actual.rows().await, &expected.rows().await, table);
+        }
+        let native = DerivedTable::open(&dir.core(), "native_balances").await;
+        let rows = native.rows_of("2015-07-30").await.in_blocks(0, 0);
+        assert_eq!(
+            rows.column("timestamp"),
+            vec![json!(1_438_269_988_000_000_i64)]
+        );
+        assert_eq!(rows.column("amount"), vec![json!("7")]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn offline_replay_matches_extended_across_compaction_append_and_idle_resume() {
     let dir = Scratch::new();
     let blocks = payloads();

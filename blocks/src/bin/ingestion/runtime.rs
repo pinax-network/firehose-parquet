@@ -321,7 +321,7 @@ impl<'run, 'owner> IngestionRuntime<'run, 'owner> {
         block_bytes: Vec<u8>,
         type_url: String,
         cursor_str: String,
-        identity: BlockIdentity,
+        mut identity: BlockIdentity,
         step: i32,
     ) -> Result<()> {
         // Receipt must precede every filter and any buffered lookahead.
@@ -363,6 +363,11 @@ impl<'run, 'owner> IngestionRuntime<'run, 'owner> {
             bail!("raw EVM v2 requires sf.ethereum.type.v2.Block, received {type_url}");
         }
 
+        // Keep the original source time in the receipt and pace measurements.
+        // Only the canonical columns and partition routing use this clock.
+        if self.state.mapper_kind == Some(ChainKind::Evm) {
+            identity.apply_evm_genesis_timestamp()?;
+        }
         let block_number = identity.block_num;
         let ts = identity.timestamp;
         let fork_step_owned = fork_step_str.map(str::to_owned);

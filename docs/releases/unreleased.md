@@ -16,6 +16,12 @@ empty when the release is cut.
 
 ## Fixes
 
+* Ethereum genesis (#786). Raw can ingest block 0 alone. Core accepts
+  its zero or missing timestamp in both raw Parquet and Extended replay
+  after checking the genesis hash and the exact lake time. Rerun the
+  same [balance job](../derived-tables.md#core-balance-observations) to
+  fill the missing day. No Raw rebuild or decoder version change is needed.
+
 ## Performance
 
 ## Internal

@@ -300,6 +300,19 @@ pub struct EventIdentity {
     pub source_timestamp: Option<i64>,
 }
 impl EventIdentity {
+    /// The receipt keeps the unmodified source time. An untimed Ethereum
+    /// genesis has a fixed routing time even without a lookahead anchor.
+    pub(super) fn routing_timestamp(&self, stream: &StreamDescriptor) -> Option<i64> {
+        if self.source_timestamp.is_none()
+            && stream.family == BlockFamily::Evm
+            && self.block_num >= stream.origin_start
+            && !(stream.final_blocks_only && self.fork_step == 2)
+        {
+            return crate::traits::evm_genesis_timestamp(self.block_num, &self.block_id);
+        }
+        self.source_timestamp
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.block_id.is_empty()
             || self.block_id.len() > 4096
