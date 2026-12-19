@@ -11,7 +11,7 @@ Each GitHub release attaches `fireparq` binaries for Linux and macOS
 (`x86_64` and `aarch64`), with build provenance attestations:
 
 ```bash
-curl -LO https://github.com/pinax-network/firehose-parquet/releases/download/v2.3.1/fireparq-linux-x86_64.tar.gz
+curl -LO https://github.com/pinax-network/firehose-parquet/releases/download/v2.3.2/fireparq-linux-x86_64.tar.gz
 tar xzf fireparq-linux-x86_64.tar.gz
 ./fireparq-linux-x86_64/fireparq --version
 ```
@@ -129,16 +129,16 @@ duckdb -c "INSTALL delta; LOAD delta;
 ## Docker
 
 The image `ghcr.io/pinax-network/firehose-parquet` is published to GitHub
-Container Registry for each release tag; this release is tagged `2.3.1`, `2.3`,
+Container Registry for each release tag; this release is tagged `2.3.2`, `2.3`,
 `2` and `latest`. Its entrypoint is `fireparq`.
 
 ```bash
-docker pull ghcr.io/pinax-network/firehose-parquet:2.3.1
+docker pull ghcr.io/pinax-network/firehose-parquet:2.3.2
 
 docker run --rm \
   -e PINAX_API_KEY=your-key \
   -v $(pwd)/output:/output \
-  ghcr.io/pinax-network/firehose-parquet:2.3.1 \
+  ghcr.io/pinax-network/firehose-parquet:2.3.2 \
   build \
   --endpoint https://eth.firehose.pinax.network:443 \
   --start-block 19000000 \
