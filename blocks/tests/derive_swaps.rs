@@ -456,8 +456,14 @@ async fn a_quiet_day_counts_exclusions_and_cannot_be_skipped() {
     let offline = dir.path().join("offline");
     std::fs::rename(&registry, &offline).unwrap();
     assert_refused(&dir, TRADED).await;
+    assert_refused(&dir, NEXT).await;
     assert!(!registry.exists());
     std::fs::rename(&offline, &registry).unwrap();
+    let trades = protocols.dir().join("evm_swaps");
+    std::fs::rename(&trades, &offline).unwrap();
+    assert_refused(&dir, NEXT).await;
+    assert!(!trades.exists());
+    std::fs::rename(&offline, &trades).unwrap();
     assert_refused(&dir, CREATED).await;
     derive(&dir, NEXT).await.assert_ok();
     let after = DerivedTable::open(&protocols, "evm_swaps").await;

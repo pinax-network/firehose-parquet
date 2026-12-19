@@ -177,53 +177,66 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    // A replay must also notice a missing or replaced registry, without
-    // rereading all its data files or creating a replacement on the spot.
-    async fn check_replay(&self, plans: &[Plan]) -> Result<()> {
-        for plan in plans {
-            let name = format!("{}_pools", plan.family.protocol());
+    // Preflight all registry logs before appending any rows. A previous
+    // publication guarantees that each registry already covers its head.
+    async fn open_registry(&self, plan: &Plan, previous: Option<i64>) -> Result<delta::Output> {
+        let name = format!("{}_pools", plan.family.protocol());
+        if previous.is_some() {
             ensure!(
                 delta::exists(self.config, &name).await?,
                 "missing registry {name}"
             );
-            let registry = delta::Output::open(
-                self.config,
-                self.pin,
-                &name,
-                &self.policy,
-                &rows::columns(Kind::Creation),
-            )
-            .await?;
-            let p = registry.progress.context("missing registry progress")?;
-            // A failed subsequent day may already have advanced this registry.
-            // The next append validates its digest over that longer window.
-            ensure!(
-                p.first == plan.start
-                    && p.head >= self.last
-                    && (p.head > self.last
-                        || registry.digest == Some(digest([plan.creations.digest(self.date)]))),
-                "{name}: inconsistent registry on replay"
-            );
         }
-        Ok(())
-    }
-
-    async fn registry(
-        &self,
-        plan: &Plan,
-        stats: &mut rows::Counts,
-        addresses: &mut HashSet<[u8; 20]>,
-    ) -> Result<rows::Registry> {
-        let family = plan.family;
-        let name = format!("{}_pools", family.protocol());
-        let mut output = delta::Output::open(
+        let registry = delta::Output::open(
             self.config,
             self.pin,
             &name,
             &self.policy,
             &rows::columns(Kind::Creation),
+            plan.start,
         )
         .await?;
+        if let Some(head) = previous {
+            ensure!(
+                registry.progress.is_some_and(|p| p.head >= head),
+                "{name}: registry behind published swaps"
+            );
+        }
+        if let Some(p) = registry.progress {
+            // With no published swaps, a committed registry is evidence of
+            // an interrupted first day. Do not move that start on retry.
+            ensure!(
+                previous.is_some() || p.head == self.last,
+                "{name}: retry the original first swap date"
+            );
+            // A failed next day may have advanced the registry beyond a
+            // replay. Its longer input window is checked on the next append.
+            let valid = if p.head > self.last {
+                previous == Some(self.last)
+            } else {
+                let through = self
+                    .pin
+                    .dates
+                    .of_block(p.head)
+                    .context("missing registry head")?
+                    .date;
+                registry.digest == Some(digest([plan.creations.digest(through)]))
+            };
+            ensure!(
+                p.first == plan.start && valid,
+                "{name}: changed or regressed creation history, rebuild required"
+            );
+        }
+        Ok(registry)
+    }
+
+    async fn registry(
+        &self,
+        plan: &Plan,
+        mut output: delta::Output,
+        stats: &mut rows::Counts,
+        addresses: &mut HashSet<[u8; 20]>,
+    ) -> Result<rows::Registry> {
         let low = self
             .pin
             .dates
@@ -238,12 +251,6 @@ impl Run<'_> {
                 .of_block(p.head)
                 .context("missing registry head")?
                 .date;
-            ensure!(
-                p.first == plan.start
-                    && through <= self.date
-                    && output.digest == Some(digest([plan.creations.digest(through)])),
-                "{name}: changed or regressed creation history, rebuild required"
-            );
             output
                 .load_pools(self.pin, |batch| {
                     registry.restore(batch, plan, p.head, addresses)
@@ -278,15 +285,32 @@ impl Run<'_> {
     }
 
     async fn derive(&self, deployments: BTreeMap<Family, Factories>) -> Result<()> {
+        let range = self.pin.dates.get(self.date).context("missing date")?;
         let columns = rows::columns(Kind::Swap);
-        let open =
-            || delta::Output::open(self.config, self.pin, "evm_swaps", &self.policy, &columns);
+        let open = || {
+            delta::Output::open(
+                self.config,
+                self.pin,
+                "evm_swaps",
+                &self.policy,
+                &columns,
+                range.first,
+            )
+        };
         let existing = if delta::exists(self.config, "evm_swaps").await? {
             Some(open().await?)
         } else {
+            // The swaps log is always created before any registry. Losing
+            // it cannot be treated as permission to start a new history.
+            for family in deployments.keys() {
+                let name = format!("{}_pools", family.protocol());
+                ensure!(
+                    !delta::exists(self.config, &name).await?,
+                    "{name} exists without evm_swaps, restore the matching outputs"
+                );
+            }
             None
         };
-        let range = self.pin.dates.get(self.date).context("missing date")?;
         let progress = existing.as_ref().and_then(|out| out.progress);
         let first = progress.map_or(range.first, |p| p.first);
         let low = progress.map_or(self.date, |p| p.low);
@@ -348,24 +372,30 @@ impl Run<'_> {
                 through <= self.date && output.digest == Some(fingerprint(&plans, through)),
                 "changed or regressed swap inputs, rebuild required"
             );
-            if through == self.date {
-                self.check_replay(&plans).await?;
-                self.log.emit(
-                    "table",
-                    json!({"table":"evm_swaps","state":"unchanged","date":self.date.to_string()}),
-                );
-                return Ok(());
-            }
             ensure!(
-                p.head.checked_add(1) == Some(range.first),
+                through == self.date || p.head.checked_add(1) == Some(range.first),
                 "refusing a gap after {through}"
             );
         }
+        let previous = output.progress.map(|p| p.head);
+        let mut registries = Vec::with_capacity(plans.len());
+        for plan in &plans {
+            registries.push(self.open_registry(plan, previous).await?);
+        }
+        if previous == Some(self.last) {
+            self.log.emit(
+                "table",
+                json!({"table":"evm_swaps","state":"unchanged","date":self.date.to_string()}),
+            );
+            return Ok(());
+        }
         let mut seen = HashSet::new();
         let mut addresses = HashSet::new();
-        for plan in &plans {
+        for (plan, table) in plans.iter().zip(registries) {
             let mut counts = rows::Counts::default();
-            let registry = self.registry(plan, &mut counts, &mut addresses).await?;
+            let registry = self
+                .registry(plan, table, &mut counts, &mut addresses)
+                .await?;
             plan.swaps
                 .scan(self.pin, self.date, async |batch| {
                     let swaps = registry.trades(

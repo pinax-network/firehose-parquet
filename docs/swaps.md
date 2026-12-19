@@ -158,7 +158,9 @@ or out-of-range amount fails validation.
 
 ## Progress and retries
 
-Choose the first output day deliberately. Advance one closed day at a
+Choose the first output day deliberately. Table creation records the
+initial block in `fireparq.swaps.firstBlock`, including when an interruption
+leaves the first day unpublished. Advance one closed day at a
 time in block order. A repeat of the latest committed date with unchanged
 inputs returns `unchanged`. An earlier date or a gap fails. A quiet day
 advances progress even when there are no swap rows.
@@ -167,6 +169,9 @@ Registry commits precede the swap commit. These are individual Delta
 transactions. A failed run can leave a registry ahead of `evm_swaps`.
 Retry the same day with the same manifest and inputs. Read only committed
 snapshots and use the swap table's progress for trade coverage.
+If a published registry or the swap table goes missing, restore the
+matching tables together. The job refuses to silently start a new history
+beside an existing registry or to skip an interrupted first day.
 
 For each new day the job loads one family's registry into memory at a time.
 It also tracks the contract addresses across families and all accepted log

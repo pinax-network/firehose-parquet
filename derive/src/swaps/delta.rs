@@ -36,6 +36,7 @@ use crate::Config;
 
 const DIGEST: &str = "fireparq-swaps:inputs";
 const FILES: &str = "fireparq-swaps:files";
+const START: &str = "fireparq.swaps.firstBlock";
 const VERSION: i64 = 1;
 
 /// Probe the log only. An access failure must never be treated as absence.
@@ -157,6 +158,7 @@ pub(super) struct Output {
     pub schema: SchemaRef,
     pub progress: Option<Progress>,
     pub digest: Option<i64>,
+    start: i64,
     delta: DeltaTable,
     store: ObjectStoreRef,
     writer: Option<(NaiveDate, PartitionWriter)>,
@@ -173,6 +175,7 @@ impl Output {
         name: &str,
         policy: &str,
         columns: &[(&str, ColumnType)],
+        first_if_empty: i64,
     ) -> Result<Self> {
         let identity = [
             (table::TABLE_PROPERTY, name),
@@ -214,7 +217,8 @@ impl Output {
                 .with_configuration(
                     identity
                         .into_iter()
-                        .map(|(key, value)| (key, Some(value.to_owned()))),
+                        .map(|(key, value)| (key, Some(value.to_owned())))
+                        .chain([(START, Some(first_if_empty.to_string()))]),
                 );
             for (key, value) in table::DELTA_PROPERTIES {
                 builder = builder.with_configuration_property(key, Some(value));
@@ -231,7 +235,7 @@ impl Output {
                 && protocol.reader_features().is_none()
                 && protocol.writer_features().is_none()
                 && !props.contains_key(DESCRIPTOR_PROPERTY)
-                && meta.partition_columns() == &[PARTITION_COLUMN.to_string()]
+                && meta.partition_columns() == [PARTITION_COLUMN]
                 && snap.schema().fields().eq(fields.iter()),
             "{name}: incompatible Delta layout"
         );
@@ -294,10 +298,19 @@ impl Output {
             }
             _ => anyhow::bail!("{name}: incomplete or incompatible progress"),
         };
+        // Bind the first block in the creation transaction itself. If the
+        // writer dies before publishing any data, another day cannot win
+        // the empty log and silently move the coverage boundary.
+        let start: i64 = props.get(START).context("missing first block")?.parse()?;
+        ensure!(
+            start == progress.map_or(first_if_empty, |p| p.first),
+            "{name}: expected original start at block {start}"
+        );
         let store = config.data_store(name, delta.object_store());
         Ok(Self {
             schema,
             progress,
+            start,
             digest: tx[4],
             delta,
             store,
@@ -418,7 +431,8 @@ impl Output {
         run_id: &str,
     ) -> Result<()> {
         ensure!(
-            first <= head
+            first == self.start
+                && first <= head
                 && self.dates.of_block(first).is_some_and(|r| r.date == low)
                 && self
                     .dates
@@ -502,10 +516,14 @@ mod tests {
         let pin = pinned(350);
         let columns: Vec<_> = SPEC.columns.iter().map(|c| (c.name, c.ty)).collect();
         let name = "evm_swaps";
-        let open = || Output::open(&config, &pin, name, "policy", &columns);
+        let open = || Output::open(&config, &pin, name, "policy", &columns, 200);
         assert!(!exists(&config, name).await?);
         let mut out = open().await?;
         assert!(exists(&config, name).await?);
+        // Simulate interruption between creating the log and publishing.
+        assert!(Output::open(&config, &pin, name, "policy", &columns, 100)
+            .await
+            .is_err());
         let batch = rows(&SPEC, 201..=202, 1, "trade");
         out.write(day(21), batch.clone()).await?;
         out.publish(200, day(21), 299, 33, "first").await?;
