@@ -148,9 +148,10 @@ pub(super) async fn read<S: Sink>(
                     })
                     .into());
                 }
-                let (id, bytes) = rx.next().await.ok_or_else(|| {
+                let (mut id, bytes) = rx.next().await.ok_or_else(|| {
                     ScanError::Extended(format!("stream ended before block {number}"))
                 })?;
+                id.apply_evm_genesis_timestamp();
                 let hash = hashes.value(row);
                 let micros = times.value(row);
                 if hashes.is_null(row)

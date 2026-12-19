@@ -249,6 +249,72 @@ async fn balances(dir: &Scratch, server: &Firehose, tables: &str) -> Run {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ethereum_genesis_replays_against_the_lookahead_clock() {
+    for timestamp in [None, Some(prost_types::Timestamp::default())] {
+        let dir = Scratch::new();
+        let hash: prost::bytes::Bytes = vec![
+            0xd4, 0xe5, 0x67, 0x40, 0xf8, 0x76, 0xae, 0xf8, 0xc0, 0x10, 0xb8, 0x6a, 0x40, 0xd5,
+            0xf5, 0x67, 0x45, 0xa1, 0x18, 0xd0, 0x90, 0x6a, 0x34, 0xe6, 0x9a, 0xec, 0x8c, 0x0d,
+            0xb1, 0xcb, 0x8f, 0xa3,
+        ]
+        .into();
+        let genesis = eth::Block {
+            ver: 3,
+            hash: hash.clone(),
+            header: Some(eth::BlockHeader {
+                hash: hash.clone(),
+                parent_hash: vec![0; 32].into(),
+                state_root: vec![1; 32].into(),
+                timestamp,
+                ..Default::default()
+            }),
+            balance_changes: vec![eth::BalanceChange {
+                reason: eth::balance_change::Reason::GenesisBalance as i32,
+                address: vec![2; 20].into(),
+                new_value: Some(eth::BigInt {
+                    bytes: vec![7].into(),
+                }),
+                ordinal: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // A 1.x build gets the canonical timestamp by looking ahead to block 1.
+        let mut next = ProtoChain::new("2015-07-30", 1, 1).empty(1..=1).block(1);
+        next.ver = 3;
+        let header = next.header.as_mut().unwrap();
+        header.parent_hash = hash;
+        header.state_root = vec![3; 32].into();
+        header.timestamp.as_mut().unwrap().seconds = 1_438_269_988;
+        let blocks = [chain::payload(&genesis), chain::payload(&next)];
+        build_payloads(
+            &dir.lake(),
+            dir.path(),
+            &blocks,
+            &Build::of_chain("mainnet"),
+        )
+        .await;
+        let server = Firehose::start("mainnet", &blocks);
+        let tables = BALANCES.join(",");
+        balances(&dir, &server, &tables).await.assert_ok();
+        for table in BALANCES {
+            let output = DerivedTable::open(&dir.core(), table).await;
+            assert_eq!(output.progress.first, Some(0));
+            assert_eq!(output.progress.head, Some(1));
+        }
+        assert!(balances(&dir, &server, &tables).await.of("date").is_empty());
+        assert_eq!(server.requests(), 1);
+        let native = DerivedTable::open(&dir.core(), "native_balances").await;
+        let rows = native.rows_of("2015-07-30").await.in_blocks(0, 0);
+        assert_eq!(
+            rows.column("timestamp"),
+            vec![json!(1_438_269_988_000_000_i64)]
+        );
+        assert_eq!(rows.column("amount"), vec![json!("7")]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn balances_share_one_final_stream_alongside_transfers_and_skip_an_idle_rerun() {
     let dir = Scratch::new();
     let payloads = [chain::mainnet_26049575()];

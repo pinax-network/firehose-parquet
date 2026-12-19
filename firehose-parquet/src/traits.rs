@@ -111,10 +111,32 @@ pub struct BlockIdentity {
 }
 
 impl BlockIdentity {
+    /// Apply only after recording the original Firehose metadata for recovery.
+    pub fn apply_evm_genesis_timestamp(&mut self) {
+        if (self.timestamp, self.timestamp_nanos) == (0, 0) {
+            if let Some(seconds) = evm_genesis_timestamp(self.block_num, &self.block_id) {
+                self.timestamp = seconds;
+            }
+        }
+    }
+
     /// Block time in unix milliseconds, for the canonical `timestamp` column.
     pub fn timestamp_millis(&self) -> Result<i64> {
         timestamp_millis(self.timestamp, self.timestamp_nanos)
     }
+}
+
+/// Ethereum mainnet's genesis has no clock. Match the original lake's
+/// first timestamped block (block 1, 2015-07-30 15:26:28 UTC) even when
+/// decoding block 0 alone. Identify the chain by hash, not endpoint alias.
+pub fn evm_genesis_timestamp(number: u64, id: &str) -> Option<i64> {
+    const ETHEREUM: &str = "d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3";
+    (number == 0
+        && id
+            .strip_prefix("0x")
+            .unwrap_or(id)
+            .eq_ignore_ascii_case(ETHEREUM))
+    .then_some(1_438_269_988)
 }
 
 /// Validate unix seconds against the calendar range used by partition paths.
@@ -635,6 +657,26 @@ mod tests {
     use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
     use parquet::arrow::ArrowWriter;
     use parquet::basic::{LogicalType, TimeUnit as ParquetTimeUnit};
+
+    #[test]
+    fn only_untimed_ethereum_genesis_gets_the_lake_clock() {
+        let id = "d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3";
+        let mut block = BlockIdentity {
+            block_id: id.to_uppercase(),
+            ..Default::default()
+        };
+        block.apply_evm_genesis_timestamp();
+        assert_eq!(block.timestamp, 1_438_269_988);
+        block.timestamp = 17;
+        block.apply_evm_genesis_timestamp();
+        assert_eq!(block.timestamp, 17);
+        block.timestamp = 0;
+        block.timestamp_nanos = 1;
+        block.apply_evm_genesis_timestamp();
+        assert_eq!((block.timestamp, block.timestamp_nanos), (0, 1));
+        assert_eq!(evm_genesis_timestamp(1, id), None);
+        assert_eq!(evm_genesis_timestamp(0, &"a".repeat(64)), None);
+    }
 
     /// Write one canonical-identity batch to an in-memory Parquet file.
     fn canonical_parquet_bytes(timestamp_millis: i64) -> Bytes {
