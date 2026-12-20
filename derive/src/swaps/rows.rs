@@ -1,5 +1,6 @@
 //! Project event provenance once per batch. Only the registries that
 //! consume the current swap signature need to be in memory together.
+mod hooks;
 mod pools;
 mod registrations;
 
@@ -158,12 +159,18 @@ impl<'a> Row<'a> {
         let (pool, t0, t1) = match (persisted, family) {
             (false, Family::V1) => ("exchange", "", "token"),
             (false, Family::Traderjoe) => ("lb_pair", "token_x", "token_y"),
-            (false, Family::V4) => ("id", "currency0", "currency1"),
-            (false, Family::V2) => ("pair", "token0", "token1"),
+            (false, f) if f.managed() => ("id", "currency0", "currency1"),
+            (false, Family::V2 | Family::DyorV2) => ("pair", "token0", "token1"),
             _ => ("pool", "token0", "token1"),
         };
         let param = |name: &str| -> Result<i64> {
-            if !matches!(family, Family::V3 | Family::V4 | Family::KyberElastic) {
+            if !(family.managed()
+                || matches!(
+                    family,
+                    Family::V3 | Family::PancakeswapV3 | Family::KyberElastic
+                )
+                || (family.slipstream() && name == "tick_spacing"))
+            {
                 return Ok(0);
             }
             if persisted {
@@ -197,7 +204,7 @@ impl<'a> Row<'a> {
             token1,
             fee: param("fee")?,
             tick_spacing: param("tick_spacing")?,
-            hooks: if family == Family::V4 {
+            hooks: if family.managed() {
                 self.text("hooks")?.into()
             } else {
                 String::new()
@@ -294,13 +301,22 @@ impl<'a> Row<'a> {
                     out1,
                 }
             }
-            Family::V2 | Family::Aerodrome => Amounts::Unsigned {
-                in0: self.text("amount0_in")?.into(),
-                in1: self.text("amount1_in")?.into(),
-                out0: self.text("amount0_out")?.into(),
-                out1: self.text("amount1_out")?.into(),
-            },
-            Family::V3 | Family::V4 | Family::KyberElastic => Amounts::Signed {
+            Family::V2 | Family::DyorV2 | Family::Eulerswap | Family::Aerodrome => {
+                Amounts::Unsigned {
+                    in0: self.text("amount0_in")?.into(),
+                    in1: self.text("amount1_in")?.into(),
+                    out0: self.text("amount0_out")?.into(),
+                    out1: self.text("amount1_out")?.into(),
+                }
+            }
+            Family::V3
+            | Family::PancakeswapV3
+            | Family::V4
+            | Family::VelodromeSlipstream
+            | Family::AeroSlipstream
+            | Family::AerodromeSlipstream
+            | Family::Erc4626Hook
+            | Family::KyberElastic => Amounts::Signed {
                 amount0: self.text("amount0")?.into(),
                 amount1: self.text("amount1")?.into(),
             },
@@ -319,7 +335,7 @@ enum Key {
 
 impl Key {
     fn of(family: Family, emitter: &str, pool: &str) -> Result<Self> {
-        Ok(if family == Family::V4 {
+        Ok(if family.managed() {
             Self::Managed(rules::bytes(emitter)?, rules::bytes(pool)?)
         } else if family == Family::Balancer {
             Self::Vault(rules::bytes(emitter)?, rules::bytes(pool)?)
@@ -346,6 +362,7 @@ pub(super) struct Registry {
     chain: String,
     pools: HashMap<Key, Pool>,
     other: registrations::Pools,
+    hook_legs: hooks::Legs,
 }
 
 enum Admission {
@@ -360,6 +377,7 @@ impl Registry {
             chain: chain.into(),
             pools: HashMap::new(),
             other: registrations::Pools::default(),
+            hook_legs: hooks::Legs::default(),
         }
     }
 
@@ -422,6 +440,7 @@ impl Registry {
                 row.text("factory")? == c.factory && row.text("asset_source")? == plan.evidence(),
                 "invalid persisted pool provenance"
             );
+            ensure!(plan.owns_pool(&c)?, "wrong registry for managed pool");
             rules::validate_creation(&c)?;
             ensure!(
                 matches!(self.insert(&c, addresses)?, Admission::New),
@@ -453,7 +472,13 @@ impl Registry {
                 stats.unapproved += 1;
                 continue;
             }
+            if f.hook_event().is_some() && !plan.handles(emitter, row.text("id")?) {
+                continue;
+            }
             let c = row.creation(f, false)?;
+            if !plan.owns_pool(&c)? {
+                continue;
+            }
             if rules::validate_creation(&c).is_err() {
                 stats.invalid_creation += 1;
                 continue;
@@ -469,7 +494,11 @@ impl Registry {
                     continue;
                 }
             }
-            let (fee, spacing) = if matches!(f, Family::V3 | Family::V4 | Family::KyberElastic) {
+            let (fee, spacing) = if f.slipstream() {
+                (String::new(), c.tick_spacing.to_string())
+            } else if f.managed()
+                || matches!(f, Family::V3 | Family::PancakeswapV3 | Family::KyberElastic)
+            {
                 (c.fee.to_string(), c.tick_spacing.to_string())
             } else {
                 (String::new(), String::new())
@@ -572,11 +601,14 @@ impl Registry {
                 stats.accepted += 1;
                 continue;
             }
-            let pool = if f == Family::V4 {
+            let pool = if f.managed() {
                 row.text("id")?
             } else {
                 emitter
             };
+            if f.managed() && !plan.handles(emitter, pool) {
+                continue;
+            }
             let key = Key::of(f, emitter, pool)?;
             let Some(entry) = self.pools.get(&key) else {
                 stats.unmatched += 1;
@@ -592,8 +624,12 @@ impl Registry {
                 stats.before_creation += 1;
                 continue;
             }
-            let Some((zero_in, input, output)) = rules::normalize(f, &row.amounts(f, table)?)?
-            else {
+            let leg = if f.hook_event().is_some() {
+                self.hook_legs.match_anchor(&row, plan, emitter, pool, at)?
+            } else {
+                rules::normalize(f, &row.amounts(f, table)?)?
+            };
+            let Some((zero_in, input, output)) = leg else {
                 stats.ambiguous += 1;
                 continue;
             };
@@ -617,11 +653,7 @@ impl Registry {
                     &hex(&entry.tokens[1 - token]),
                     &output,
                     f.execution_type(),
-                    if f == Family::V4 {
-                        "manager"
-                    } else {
-                        "factory"
-                    },
+                    if f.managed() { "manager" } else { "factory" },
                 ],
             );
             stats.accepted += 1;

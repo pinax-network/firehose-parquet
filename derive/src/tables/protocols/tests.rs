@@ -13,12 +13,13 @@ use crate::tables::tests::digests;
 use crate::tables::{find, protocols, ColumnType, Derivation, Family, Tier};
 
 /// Every table of the tier with its event as the contract declares it,
-/// spelled a second time and compared, declaration by declaration, with the
-/// ABI files `substreams-evm-dex` decodes by (`abi/dex/` of
-/// `substreams-abis` v2.0.0). They agree in every type, order, `indexed` and
-/// name except for the unnamed factory counts in Uniswap V2 and Aerodrome.
+/// spelled a second time and compared with the ABI files used by
+/// `substreams-evm-dex` (`abi/dex/` of `substreams-abis` v2.0.0), or
+/// the linked Solidity interfaces for Slipstream, EulerSwap, HookSwap and PancakeSwap.
+/// They agree in every type, order, `indexed` and name except for the
+/// unnamed factory counts in Uniswap V2 and Aerodrome.
 /// Tuple types use canonical signature syntax, without field names.
-const DECLARED: [(&str, &str); 80] = [
+const DECLARED: [(&str, &str); 84] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         "TokenPurchase(address indexed buyer, uint256 indexed eth_sold, uint256 indexed \
@@ -395,6 +396,26 @@ const DECLARED: [(&str, &str); 80] = [
          uint256 toAmount, address from, address indexed to, address rebateTo, uint256 swapVol, \
          uint256 swapFee)",
     ),
+    (
+        "velodrome_slipstream_factory_evt_pool_created",
+        "PoolCreated(address indexed token0, address indexed token1, int24 indexed tickSpacing, \
+         address pool)",
+    ),
+    (
+        "eulerswap_pool_evt_swap",
+        "Swap(address indexed sender, uint256 amount0In, uint256 amount1In, uint256 amount0Out, \
+         uint256 amount1Out, uint112 reserve0, uint112 reserve1, address indexed to)",
+    ),
+    (
+        "erc4626_hook_evt_hook_swap",
+        "HookSwap(bytes32 indexed poolId, address indexed sender, int128 amount0, int128 amount1, \
+         uint128 hookLPfeeAmount0, uint128 hookLPfeeAmount1)",
+    ),
+    (
+        "pancakeswap_v3_pool_evt_swap",
+        "Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, \
+         uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint128 protocolFeesToken0, uint128 protocolFeesToken1)",
+    ),
 ];
 
 /// `0x` and the lowercase hex of `keccak256(text)`.
@@ -416,6 +437,10 @@ fn snake_case(name: &str) -> String {
         "CoW" => return "cow".into(),
         "CryptoSwap" => return "cryptoswap".into(),
         "CryptoSwapFactory" => return "cryptoswap_factory".into(),
+        "PancakeSwap V3" => return "pancakeswap_v3".into(),
+        "EulerSwap" => return "eulerswap".into(),
+        "hookLPfeeAmount0" => return "hook_lp_fee_amount0".into(),
+        "hookLPfeeAmount1" => return "hook_lp_fee_amount1".into(),
         "Trader Joe" => return "traderjoe".into(),
         "BurnRTokens" => return "burn_r_tokens".into(),
         "LBPair" => return "lb_pair".into(),
@@ -692,7 +717,7 @@ fn the_fixed_input_of_every_table_has_a_candidate_for_each_rule() {
 /// A table's decoder version, with the digests of its shape and of the rows
 /// its rules derive from its fixed input (`testing::mixed_event_logs`,
 /// `mixed_transactions`) when the version was set.
-const PINS: [(&str, i64, &str, &str); 80] = [
+const PINS: [(&str, i64, &str, &str); 84] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         1,
@@ -1172,6 +1197,30 @@ const PINS: [(&str, i64, &str, &str); 80] = [
         1,
         "b7f4fa10e228db0d3d0005527b476abfa688a3137f0984741642a0e1b5746ec2",
         "4273cc6b1d5d59fb53b2c14987c71baa2ded4ca97e7e0651973be7ee35ab5e8d",
+    ),
+    (
+        "velodrome_slipstream_factory_evt_pool_created",
+        1,
+        "a85a2f62387418e5717c804581ec415cc4833590aa6329f27a55ee67ccaeb133",
+        "80b717c812dbf79a165cb3a03775d16c9e1881917f5e07c37741d622c639b211",
+    ),
+    (
+        "eulerswap_pool_evt_swap",
+        1,
+        "9e629ce7fc1c8efa4660fc9c3f166ab28af82825b5c6a055423f11dad010e3b3",
+        "42e3804a6dec520a9dabbbefa4a6e361c43245993f37afc13e4dfe3b2f153ef8",
+    ),
+    (
+        "erc4626_hook_evt_hook_swap",
+        1,
+        "4666f337786204a17477eaecf3e67d57b839c3fe7c12d437bb90fa18197941cf",
+        "6797fcbde88ad67758028fbfddb8ebcf8320475a426991e0f466d2b2b93a4b7c",
+    ),
+    (
+        "pancakeswap_v3_pool_evt_swap",
+        1,
+        "2a3d59725ab896d7c2b504a77c15bc19f28b98414e8f7b6801e9893131574aa3",
+        "a9ba6869b2d7de2ab0650cb3a55ce9f54130f0595409c602bc30e21ba9c02716",
     ),
 ];
 

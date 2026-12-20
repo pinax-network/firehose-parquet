@@ -1,7 +1,8 @@
 //! The protocols tier (#762): the events of DEX protocols, one table each.
 //!
-//! The EVM events follow `pinax-network/substreams-evm-dex` at `d8c3634`
-//! and its pinned `substreams-abis` v2.0.0 at `6d4dd57`.
+//! The first 80 EVM events follow `pinax-network/substreams-evm-dex` at
+//! `d8c3634` and its pinned `substreams-abis` v2.0.0 at `6d4dd57`. Later
+//! additions cite the Solidity interfaces in their modules.
 //! This module lists each [`Event`]. [`super::event`] builds its table
 //! specification and derives the rows.
 //!
@@ -30,12 +31,16 @@ pub mod bancor;
 pub mod cow;
 pub mod curve;
 pub mod dodo;
+pub mod erc4626_hook;
+pub mod eulerswap;
 pub mod kyber_elastic;
+pub mod pancakeswap_v3;
 pub mod traderjoe;
 pub mod uniswap_v1;
 pub mod uniswap_v2;
 pub mod uniswap_v3;
 pub mod uniswap_v4;
+pub mod velodrome_slipstream;
 pub mod woofi;
 
 #[cfg(test)]
@@ -47,7 +52,7 @@ use super::event::{self, Event};
 use super::TableSpec;
 
 /// Every event of the tier in run order, grouped by protocol and contract.
-static EVENTS: [&Event; 80] = [
+static EVENTS: [&Event; 84] = [
     &uniswap_v1::TOKEN_PURCHASE,
     &uniswap_v1::ETH_PURCHASE,
     &uniswap_v1::ADD_LIQUIDITY,
@@ -128,6 +133,11 @@ static EVENTS: [&Event; 80] = [
     &traderjoe::COMPOSITION_FEES,
     &traderjoe::LB_PAIR_CREATED,
     &woofi::WOO_SWAP,
+    // DYORSwap shares both V2 signatures. Slipstream shares V3's Swap.
+    &velodrome_slipstream::POOL_CREATED,
+    &eulerswap::SWAP,
+    &erc4626_hook::HOOK_SWAP,
+    &pancakeswap_v3::SWAP,
 ];
 
 /// One specification per event, made once.

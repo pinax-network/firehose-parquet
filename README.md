@@ -183,7 +183,7 @@ stay separate from Core daily intervals.
 ## Other table schemas
 
 - [Raw chain schemas](docs/schemas/README.md) cover all nine supported chain families.
-- [EVM protocols](docs/schemas/evm-protocols.md#tables) lists all 80 DEX event schemas across [13 packages](docs/derived-tables.md#the-protocols-tiers-tables), including their typed ABI parameters.
+- [EVM protocols](docs/schemas/evm-protocols.md#tables) lists all 84 DEX event schemas, including [shared signatures](docs/derived-tables.md#the-protocols-tiers-tables), including their typed ABI parameters.
 - [HyperLiquid reference tables](docs/hypercore-reference.md#tables) cover the `hl_*` tables written by `fireparq hypercore-reference` in their own root.
 
 ## Features
@@ -194,7 +194,7 @@ stay separate from Core daily intervals.
 - **Finalized output by default**; non-final streams write an append-only event history with a documented live view ([non-final streams](docs/non-final-streams.md)).
 - **Failed transactions modeled explicitly** on every chain that has them ([failed transaction filtering](docs/chains/failed-transactions.md)).
 - **Adaptive flushing**: an interval at the chain head, full-size files while catching up ([flush interval and catch-up](docs/cli.md#flush-interval-and-catch-up)).
-- **Derived tables** include ERC-20 and native transfers, block and daily balances, and 80 DEX event tables across 13 EVM protocol packages. Each table tracks its progress in its own Delta log ([derived tables](docs/derived-tables.md)).
+- **Derived tables** include ERC-20 and native transfers, block and daily balances, and 84 DEX event tables for EVM protocols. Each table tracks its progress in its own Delta log ([derived tables](docs/derived-tables.md)).
 - **Operations**: Prometheus metrics with `/health` and `/ready` ([metrics](docs/metrics.md)), and the maintenance job with example CronJobs ([Delta maintenance](docs/delta-maintenance.md)).
 
 The [full feature list](docs/features.md) links each feature to its page.

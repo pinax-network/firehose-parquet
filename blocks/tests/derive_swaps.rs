@@ -10,6 +10,8 @@ mod curve;
 mod direct;
 #[path = "derive_swaps/registrations.rs"]
 mod registrations;
+#[path = "derive_swaps/venues.rs"]
+mod venues;
 
 use common::derive::{
     build, chain, derive_job, Build, DerivedTable, ProtoChain, Run, Scratch, U256_MAX,

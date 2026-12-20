@@ -385,7 +385,7 @@ generated from their specifications as the core tier's is.
 
 Each table holds the typed parameters of one event signature from the lake's
 `logs`. Names follow `<protocol>_<contract>_evt_<event>`, for example
-`uniswap_v3_pool_evt_swap`. The 80 tables cover the EVM events in
+`uniswap_v3_pool_evt_swap`. The first 80 of 84 tables cover the EVM events in
 [substreams-evm-dex](https://github.com/pinax-network/substreams-evm-dex/tree/d8c3634/dex)
 at `d8c3634`, using the ABIs in `substreams-abis` v2.0.0 and the exclusions
 in [#762](https://github.com/pinax-network/firehose-parquet/issues/762).
@@ -402,6 +402,10 @@ in [#762](https://github.com/pinax-network/firehose-parquet/issues/762).
 | Kyber Elastic | 1 | Reinvestment token burns |
 | Trader Joe | 5 | Liquidity Book swaps, bin deposits and withdrawals, composition fees and pair creation |
 | WOOFi | 1 | WooPP V2 swaps |
+| Velodrome Slipstream | 1 | Factory pool creation with indexed tick spacing |
+| EulerSwap v1 | 1 | Pool swaps with net input amounts and reserves |
+| ERC-4626 hook | 1 | HookSwap, a signature also used by other hooks |
+| PancakeSwap V3 | 1 | Pool swap including both protocol fee amounts |
 
 - A row requires a successful transaction, the signature hash as `topic0`,
   one more 32-byte topic per indexed parameter and a 20-byte emitter.
@@ -411,7 +415,9 @@ in [#762](https://github.com/pinax-network/firehose-parquet/issues/762).
 - Matching includes forks. Use `contract_address` to identify the emitter.
   Aerodrome's `Mint` goes to `uniswap_v2_pair_evt_mint`. Kyber Elastic's
   `Swap`, `Mint`, `Burn`, `Flash`, `Initialize` and `PoolCreated` share the
-  corresponding Uniswap V3 tables. An event alone does not prove that a
+  corresponding Uniswap V3 tables. DYORSwap V2 reuses the V2 pair and factory
+  signatures. Slipstream swaps reuse V3. PancakeSwap V3 shares V3 pool creation
+  and emits a distinct swap signature. An event alone does not prove that a
   protocol deployed on a network.
 - The tables omit Tron-only events and the admin list in #762. They include
   the Uniswap fee settings because no swap states the protocol's share.
@@ -456,7 +462,7 @@ the exit statuses are those of the rest of this page. What differs:
   output root for both jobs. Give each its own all the same: a bucket, its
   policy and its maintenance job are then those of one set of tables.
 - **The lines.** The `start` line has `"mode":"protocols"`, a `run_id` that
-  starts with `protocols-`, and the job's 80 tables. Each table has the
+  starts with `protocols-`, and the job's 84 tables. Each table has the
   property `fireparq.derive.tier` = `protocols` (`core` on a core table).
 - **The source.** It reads `blocks`, `transactions` and `logs`, never
   `calls`.
@@ -481,7 +487,7 @@ the exit statuses are those of the rest of this page. What differs:
 - **Adding events to an existing root.** Keep the existing protocols
   bucket and namespace. Expand the bucket and gateway policies first and
   include the new tables in `DERIVE_TABLES` if set, in the maintenance
-  jobs' `LAKE_TABLES`, and in the catalog sync. The job creates all 80
+  jobs' `LAKE_TABLES`, and in the catalog sync. The job creates all 84
   logs even on networks where only a few tables have rows. Configure
   the sync to register each table only after its first data file.
   New tables begin on the open day and backfill newest first. Existing
@@ -1108,7 +1114,7 @@ Which user:
 | Root | Requests |
 |---|---|
 | source (`blocks`, `transactions`, `logs`, `calls`; the protocols job reads no `calls`) | `LIST prefix=<T>/_delta_log/`, `GET <T>/_delta_log/_last_checkpoint`, `GET` of log entries and checkpoint parts, ranged `GET` of data files. Nothing else: no `PUT`, `POST` or `DELETE` ever goes to the source |
-| output (four block-based Core tables or 80 protocols tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
+| output (four block-based Core tables or 84 protocols tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
 | output (two daily Core tables) | Read `erc20_balances` and `native_balances` under the Core root. Allow the daily job to read and write the two `*_balances_daily` Delta logs and unpartitioned Parquet files. Policies restricted to `date=*` miss the interval files. |
 
 A missing `_last_checkpoint` must answer 404, not 403, and a second
@@ -1317,7 +1323,7 @@ no `date` column: it is in the log and the directory, as in the lake.
   `num-bigint`. `run::tests` runs the protocols job on a lake whose logs
   hold five of its events: every table created, the others empty,
   what the source gains appended to all of them, the two jobs on one
-  lake, each date of `logs` asked for as often by 80 tables as by one, rows
+  lake, each date of `logs` asked for as often by 84 tables as by one, rows
   that fail one table's step and no other's, and a table that is ahead of
   the others. `scan::tests` holds the shared read itself against each
   table's own read.
@@ -1330,9 +1336,9 @@ no `date` column: it is in the log and the directory, as in the lake.
     step, a refill's included, finished by the next run, and `derive
     protocols` on a lake with two of its events (the other tables empty,
     each job refusing the other's tables, and a run killed inside a step
-    its tables share, finished by the next run). A two-day lake with all 80
-    events exercises the upgrade from the original 25. Only the 55 new
-    tables backfill. The test reads every table through delta-rs and checks
+    its tables share, finished by the next run). A two-day lake with all 84
+    events exercises both upgrades, from 25 tables to 80 and then 84.
+    Only the newly added tables backfill at each step. The test reads every table through delta-rs and checks
     row counts and nested values in DuckDB.
   - `derive_source_columns.rs`: the columns `build` writes are the ones derive
     reads, in the types its reads require;

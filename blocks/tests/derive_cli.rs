@@ -790,7 +790,7 @@ async fn assert_protocols(roots: &SmallLake, head: i64) -> Vec<&'static str> {
     filled
 }
 
-/// Start with the v1.10 inventory, then add the rest in the same root.
+/// Grow the v1.10 inventory to 80 tables, then 84, in the same root.
 /// Every event occurs once on both the open day and the backfill day.
 #[tokio::test]
 async fn adding_protocols_backfills_only_new_tables_and_preserves_typed_values() {
@@ -836,17 +836,44 @@ async fn adding_protocols_backfills_only_new_tables_and_preserves_typed_values()
     )
     .await;
     first.assert_ok();
-    let logs = || {
-        original
+    let logs = |n: usize| {
+        tables[..n]
             .iter()
             .map(|name| common::delta_log(&root.join(name)))
             .collect::<Vec<_>>()
     };
-    let before = logs();
-    let upgraded = derive_job("protocols", &roots.root, &roots.source(), &output, &[], &[]).await;
-    upgraded.assert_ok();
-    assert_eq!(logs(), before, "no commits to existing tables");
-    assert_eq!(common::delta_tables(&root).len(), 80);
+    assert_eq!(tables.len(), 84);
+    let previous = tables[..80].join(",");
+    let selected: &[&str] = &["--tables", &previous];
+    for (present, requested, args) in [(25, 80, selected), (80, tables.len(), &[])] {
+        let before = logs(present);
+        let upgraded = derive_job(
+            "protocols",
+            &roots.root,
+            &roots.source(),
+            &output,
+            args,
+            &[],
+        )
+        .await;
+        upgraded.assert_ok();
+        assert_eq!(logs(present), before, "no commits to existing tables");
+        assert_eq!(common::delta_tables(&root).len(), requested);
+        for spec in &tables::protocols()[..present] {
+            assert!(upgraded.steps(spec).is_empty(), "{}", spec.name);
+        }
+        for spec in &tables::protocols()[present..requested] {
+            assert_eq!(
+                upgraded.steps(spec),
+                [
+                    ("start".to_owned(), d(2).to_string()),
+                    ("backfill".to_owned(), d(1).to_string()),
+                ],
+                "{}",
+                spec.name
+            );
+        }
+    }
     for spec in tables::protocols() {
         // Read the active Parquet files through delta-rs even on machines
         // without the optional DuckDB CLI.
@@ -858,19 +885,6 @@ async fn adding_protocols_backfills_only_new_tables_and_preserves_typed_values()
             "{}",
             spec.name
         );
-        if original.iter().any(|name| name == spec.name) {
-            assert!(upgraded.steps(spec).is_empty());
-        } else {
-            assert_eq!(
-                upgraded.steps(spec),
-                [
-                    ("start".to_owned(), d(2).to_string()),
-                    ("backfill".to_owned(), d(1).to_string()),
-                ],
-                "{}",
-                spec.name
-            );
-        }
     }
     let idle = derive_job("protocols", &roots.root, &roots.source(), &output, &[], &[]).await;
     idle.assert_ok();

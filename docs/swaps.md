@@ -2,14 +2,16 @@
 
 `fireparq derive swaps` writes **one row per accepted execution log** to
 `swaps` for one closed UTC day. Each row identifies both tokens and
-both raw amounts. The 13 EVM families in
+both raw amounts. The 20 EVM families cover the original 13 in
 [Substreams DEX](https://github.com/pinax-network/substreams-evm-dex/tree/d8c3634/dex/swaps)
-use 14 distinct decoded trade tables. The manifest selects trusted
+and seven additional adapters for Slipstream, DYORSwap, PancakeSwap V3 and V4 hooks.
+They share 15 primary trade tables and use two additional hook event tables.
+The manifest selects trusted
 deployments for a chain. SunPump is Tron-only and outside this EVM job.
 
 The same command writes **one row per accepted pool key** to `pools`.
 It combines the `<protocol>_pools` registries of all selected pool families
-(up to 11). Read `pools` on its own. Adding the family tables would count
+(up to 18). Read `pools` on its own. Adding the family tables would count
 their rows twice. Every row identifies the first qualifying evidence and
 the source of its ordered assets. CoW orders and DODO routes have no
 pool registry. A run with only those families advances an empty `pools`.
@@ -141,6 +143,57 @@ apply to both roots.
 | `aerodrome` | `aerodrome_pool_factory_evt_pool_created` | `aerodrome_pool_evt_swap` | `aerodrome_pools` |
 | `kyber_elastic` | `uniswap_v3_factory_evt_pool_created` | `uniswap_v3_pool_evt_swap` | `kyber_elastic_pools` |
 | `traderjoe` | `traderjoe_lb_factory_evt_lb_pair_created` | `traderjoe_lb_pair_evt_swap` | `traderjoe_pools` |
+| `pancakeswap_v3` | `uniswap_v3_factory_evt_pool_created` | `pancakeswap_v3_pool_evt_swap` | `pancakeswap_v3_pools` |
+| `dyorswap_v2` | `uniswap_v2_factory_evt_pair_created` | `uniswap_v2_pair_evt_swap` | `dyorswap_v2_pools` |
+| `velodrome_slipstream` | `velodrome_slipstream_factory_evt_pool_created` | `uniswap_v3_pool_evt_swap` | `velodrome_slipstream_pools` |
+| `aero_slipstream` | `velodrome_slipstream_factory_evt_pool_created` | `uniswap_v3_pool_evt_swap` | `aero_slipstream_pools` |
+| `aerodrome_slipstream` | `velodrome_slipstream_factory_evt_pool_created` | `uniswap_v3_pool_evt_swap` | `aerodrome_slipstream_pools` |
+| `eulerswap` | V4 Initialize | V4 Swap with `eulerswap_pool_evt_swap` | `eulerswap_pools` |
+| `erc4626_hook` | V4 Initialize | V4 Swap with `erc4626_hook_evt_hook_swap` | `erc4626_hook_pools` |
+
+Slipstream factories share one creation signature. Use the reviewed factory
+for each chain to distinguish Velodrome, Aero and Aerodrome. For example,
+Base has both [Aero](https://github.com/dromos-labs/metadex-slipstream-public/blob/f99f2095918cab69eafeffa2c3d0a8762de737b7/deployment-addresses/cl-base.json#L2)
+and [Aerodrome](https://github.com/aerodrome-finance/slipstream/blob/f8717faaae6e6717db3c8e3850149c01a79c0603/script/constants/output/DeployCL-Base.json#L7)
+deployments. Aerodrome classic uses a separate creation table.
+
+### Reviewed V4 hooks
+
+Declare each reviewed pool once under its manager. The example selects one
+EulerSwap v1 pool on Unichain. Use a new output root when changing the policy.
+
+```json
+{
+  "chain": "unichain",
+  "release": "2.1",
+  "factories": [{
+    "protocol": "uniswap_v4",
+    "address": "0x1f98400000000000000000000000000000000004",
+    "from_block": 0,
+    "hooks": [{
+      "protocol": "eulerswap",
+      "address": "0xb5c643879006742699d1cc2581c28f177963a8a8",
+      "pool_id": "0xe97d693d41eeab488bedbfbebcfee35627a3ac07108982cfb867ff1516b48fe5",
+      "from_block": 25219201
+    }]
+  }]
+}
+```
+
+Use the manager's earliest covered block and the hook pool's initialization
+block. Each assignment binds a manager, a 32-byte pool ID and the hook
+address from the validated PoolKey. The associated registry owns this
+initialization exclusively. Other keys remain in `uniswap_v4_pools`.
+A conflicting hook address or a start after initialization fails the run.
+
+For a reviewed key, accept only a zero/zero manager swap with a hook event
+at the immediately preceding `block_index` in the same block and transaction.
+Check the emitter, sender and either the Euler recipient (the manager) or
+the ERC-4626 event's pool ID. The manager supplies the execution key.
+An unmatched hook log never produces a second execution. Direct Euler trades,
+wraps and unsupported hook patterns remain outside these adapters. Check
+unexpected nonzero deltas on a reviewed key during qualification.
+The raw Protocols tables preserve all decoded events.
 
 ### Balancer and Bancor roles
 
@@ -307,7 +360,7 @@ Do not assume a NULL `created_at` means the join failed.
 
 ### Pool evidence and assets
 
-`pools` and all 11 registries share a schema. `evidence` describes the source
+`pools` and all 18 registries share a schema. `evidence` describes the source
 of the row. `timestamp`, `tx_hash` and `tx_from` always describe that
 event, including when the first accepted trade supplied the evidence.
 
@@ -352,9 +405,11 @@ FROM delta_scan('./protocols/pools')
 WHERE protocol = 'curvefi' AND len(assets) >= 3
 ```
 
-V3, Kyber and V4 store `fee` and `tick_spacing` as decimal strings.
+V3, PancakeSwap V3, Kyber and V4 store `fee` and `tick_spacing` as decimal strings.
 Balancer registration stores its initial raw `swap_fee_percentage` in
-`fee` and leaves `hooks` empty. Only V4 stores a `hooks` address.
+`fee` and leaves `hooks` empty. V4 and reviewed V4 hooks retain the `hooks` address
+and PoolKey settings. Slipstream stores the positive tick spacing and
+leaves the fee empty because the factory event omits it.
 Inapplicable configuration fields use empty strings. The job checks
 the V4 pool ID against the ABI-encoded currencies, configured fee, tick
 spacing and hooks. For a V4 pool with dynamic fees, `fee` holds the
@@ -375,6 +430,11 @@ the full integer width.
 | Uniswap V2 | Exactly one nonzero input and one output of the other token | `tx_from` |
 | Uniswap V3 | Positive pool delta is input, negative is output | `tx_from` |
 | Uniswap V4 | Negative swapper delta is input, positive is output | `tx_from` |
+| PancakeSwap V3 | V3 direction, keep the protocol fees separate from the two balance deltas | `tx_from` |
+| DYORSwap V2 | Same direction rule as V2 | `tx_from` |
+| Slipstream (Velodrome, Aero or Aerodrome) | Same direction rule as V3 | `tx_from` |
+| EulerSwap v1 | One net input after fees and the opposite output, excluding reserves | `tx_from` |
+| ERC-4626 hook | Positive hook delta is input, negative is output | `tx_from` |
 | Aerodrome classic | Same direction rule as V2 | Event `sender` |
 | Kyber Elastic | [Positive pool delta](https://github.com/KyberNetwork/ks-elastic-sc/blob/main/contracts/Pool.sol#L455-L482) | Event `sender` |
 | Trader Joe LB | [X is the low 128 bits, Y the high 128](https://github.com/traderjoe-xyz/joe-v2/blob/main/src/libraries/math/PackedUint128Math.sol#L92-L107) of each packed amount | Event `sender` |
@@ -418,8 +478,10 @@ or append, the writer checks the registry table identities, active files
 through the published `pools` head and per-date row totals. A partially
 committed next day leaves the earlier history verifiable.
 
-For each new day the job loads registries by swap signature. V3 and Kyber
-share one swap scan and keep both registries in memory together.
+For each new day the job loads registries by swap signature. V3, Kyber
+and Slipstream share one scan, as do V2 and DYORSwap. V4 and its reviewed
+hooks use one manager scan. Allow memory for each group's registries
+and that day's matching hook events.
 It also tracks the contract addresses across families and all accepted log
 positions for the day. Registration and first-observation inputs keep one
 candidate row per new pool until that day's signatures have been compared.
@@ -465,6 +527,9 @@ when no trade occurred. Check exclusions before comparing market share.
 
 For each trade table, `coverage` reports `candidates`, `accepted` and
 `excluded` for the requested day. Shared signatures count once there.
+Hook inputs supply evidence for the V4 count. They contribute no separate
+candidates. The hook family's `inputs` entry lists its manager, hook address,
+pool ID and first eligible block.
 The same candidate can appear in two families' counters, for example a
 V3 pool with no match in the Kyber registry. Read the `counts` on each
 `family` entry separately. Newly scanned creation, initialization and

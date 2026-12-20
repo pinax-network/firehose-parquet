@@ -1139,9 +1139,9 @@ async fn read<S: Sink>(
         .collect())
 }
 
-/// Partition the candidate row numbers once per batch. In a shared scan of
-/// 80 event tables a matching log should cost one lookup, not 80 passes
-/// over its signature. No Arrow columns are copied or reordered.
+/// Partition the candidate row numbers once per batch. A matching log
+/// costs one lookup across all event tables in the scan. No Arrow columns
+/// are copied or reordered.
 struct EventRows {
     by_topic: HashMap<&'static str, Vec<usize>>,
     indexed: bool,
