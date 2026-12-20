@@ -2,6 +2,8 @@
 
 Start with `docs/repo-navigation.md` for the current workspace map, architecture/data-flow mental model, task routing, and command/CI anchors. `docs/development.md` has the build and test commands.
 
+For EVM DEX deployments, Protocols events, swaps or pools, use [add-fireparq-dex](.agents/skills/add-fireparq-dex/SKILL.md). Check `pinax-network/substreams-abis` first and keep fireparq's native event engine aligned with the pinned bindings.
+
 ## Operating Notes
 
 - Prefer updating tool-agnostic docs in `docs/` when capturing durable repository knowledge.

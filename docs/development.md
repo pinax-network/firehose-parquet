@@ -183,6 +183,54 @@ dump_schemas`) and commit `docs/schemas/evm-core.md` (or
 cargo test -p fireparq-derive --lib a_changed_shape_or_changed_rows_need_a_higher_decoder_version --locked
 ```
 
+### Adding DEX coverage
+
+Start in [substreams-abis](https://github.com/pinax-network/substreams-abis).
+Compare the contract's creation and execution events against the ABI in
+`abi/`, the generated Rust readers and real receipts. Check parameter order,
+widths, signedness, tuples and which fields are indexed. A matching `topic0`
+does not establish indexing or venue identity.
+
+- Reuse an exact binding for a new factory or fork, even if the venue needs
+  a new protocol ID. For a missing or changed layout, add its ABI, regenerate
+  the reader and test valid and malformed logs in `substreams-abis` first.
+  Consumer tests can run against that change during review. Before merging
+  dependent work, pin a reviewed upstream release tag or immutable commit.
+  Never pin a moving branch.
+- [Substreams EVM DEX](https://github.com/pinax-network/substreams-evm-dex)
+  consumes the pinned generated readers directly, without local ABI copies.
+  It handles venue validation, pool stores and swap normalization.
+- In fireparq, mirror the verified layout in the native `Event` definition.
+  Cite the pinned ABI revision and source path in the module. This
+  requires no Substreams runtime or generated code in the writer.
+  Reuse existing Protocols tables for matching layouts.
+  For a new signature follow the table procedure below. If indexing differs
+  under an existing signature, resolve the layout conflict before accepting
+  that deployment. A second table cannot reuse the same `topic0`.
+
+Keep venue rules in [`derive/src/swaps/`](../derive/src/swaps/). Use decoded
+history with the [reviewed manifest](swaps.md#coverage-rules). Preserve the
+first valid creation from a trusted active deployment for each pool key,
+including manager and pool ID where applicable. Require it to precede the
+swap, even in the same block. Follow the [direct emitter rules](swaps.md#deployments-approved-directly)
+for venues without registration. Keep the ordered assets and source evidence.
+
+Before a decoded backfill, record the chain, deployment address and activation
+block, source links, pinned revisions and required event inventory. Replay
+the same receipt fixtures through both consumers. Match executions by
+`(chain, block_num, block_index)` on finalized blocks. Compare decoded
+fields, acceptance, venue, pool keys, ordered assets, direction and raw
+quantities. Include a competing factory, out-of-order registration and
+ambiguous amounts. Resolve differences and report coverage gaps before
+approving the affected venue. Reusing complete input histories avoids
+redecoding them. A changed manifest still requires a
+[replacement root and aggregate replay](swaps.md#adding-a-protocol).
+
+```bash
+cargo test -p fireparq-derive --lib --locked
+cargo test -p blocks --test derive_swaps --locked
+```
+
 ### Adding an event's table
 
 A table of the protocols tier (#762; `fireparq derive protocols` derives the
