@@ -3009,6 +3009,6 @@ fn swaps_requires_a_day_and_a_manifest_and_hides_unrelated_options() {
         .unwrap_err()
         .to_string();
     assert!(help.contains("--factories") && help.contains("--date"));
-    assert!(help.contains("pools") && help.contains("release"));
+    assert!(help.contains("per-family pool registries") && help.contains("release"));
     assert!(!help.contains("--balances-endpoint") && !help.contains("--tables"));
 }

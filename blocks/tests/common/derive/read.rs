@@ -371,10 +371,9 @@ impl DerivedTable {
             .unwrap_or_default();
         let schema = builder.schema().clone();
         let mut columns: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
-        let is_registry = self.name == "pools" || self.name.ends_with("_pools");
         let assets = columns
             .iter()
-            .position(|name| is_registry && name == "assets");
+            .position(|name| name == "assets" && self.name.ends_with("_pools"));
         columns.push("date".to_owned());
         let names: Vec<&str> = columns.iter().map(String::as_str).collect();
         let mut rows = Rows::new(&names);

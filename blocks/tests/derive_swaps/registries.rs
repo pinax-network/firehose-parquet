@@ -1,4 +1,4 @@
-//! The combined registry retains each family's evidence and coverage.
+//! Per-family registries can commit independently before the swaps table.
 
 use super::*;
 use fireparq_derive::tables::{
@@ -61,54 +61,74 @@ pub(super) fn all_families() -> Vec<eth::Block> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn orders_and_routes_advance_empty_pools_from_the_requested_swap_window() {
-    let dir = Scratch::new();
-    let protocols = dir.root("protocols");
-    let mut blocks = ProtoChain::new(CREATED, 100, 1)
-        .empty(100..=100)
-        .empty(102..=102)
-        .blocks(100..=102);
-    emit(
-        &mut blocks[1],
-        &[
-            // The seventh field is the 56-byte order UID.
-            (0xfa, cow::TRADE, &event_words(&cow::TRADE, 50, 1)),
-            (
-                0xfc,
-                dodo::ORDER_HISTORY,
-                &event_words(&dodo::ORDER_HISTORY, 1, 1),
-            ),
-        ],
-    );
-    build(
-        &dir.lake(),
-        dir.path(),
-        &blocks,
-        &Build::of_chain("mainnet"),
-    )
-    .await;
-    decode(&dir, [cow::TRADE, dodo::ORDER_HISTORY]).await;
-    factories(&dir, "mainnet", &[("cow", 0xfa), ("dodo", 0xfc)]);
-    derive(&dir, TRADED).await.assert_ok();
-    let swaps = DerivedTable::open(&protocols, "swaps").await;
-    let rows = swaps.rows().await;
-    assert_eq!(rows.len(), 2);
-    for execution in ["order", "route"] {
-        assert_eq!(rows.find(&[("execution_type", json!(execution))]).len(), 1);
+async fn orders_only_and_orders_with_routes_resume_without_writing_any_pool_table() {
+    for (deployments, executions) in [
+        (&[("cow", 0xfa)][..], &["order"][..]),
+        (
+            &[("cow", 0xfa), ("dodo", 0xfc)][..],
+            &["order", "route"][..],
+        ),
+    ] {
+        let dir = Scratch::new();
+        let protocols = dir.root("protocols");
+        let mut blocks = ProtoChain::new(CREATED, 100, 1)
+            .empty(100..=100)
+            .empty(103..=103)
+            .blocks(100..=103);
+        for block in &mut blocks[1..=2] {
+            emit(
+                block,
+                &[
+                    // The seventh field is the 56-byte order UID.
+                    (0xfa, cow::TRADE, &event_words(&cow::TRADE, 50, 1)),
+                    (
+                        0xfc,
+                        dodo::ORDER_HISTORY,
+                        &event_words(&dodo::ORDER_HISTORY, 1, 1),
+                    ),
+                ],
+            );
+        }
+        build(
+            &dir.lake(),
+            dir.path(),
+            &blocks,
+            &Build::of_chain("mainnet"),
+        )
+        .await;
+        decode(&dir, [cow::TRADE, dodo::ORDER_HISTORY]).await;
+        factories(&dir, "mainnet", deployments);
+        for (day, head) in [(TRADED, 101), (NEXT, 102)] {
+            derive(&dir, day).await.assert_ok();
+            let swaps = DerivedTable::open(&protocols, "swaps").await;
+            assert_eq!(swaps.progress.expect_first(), 101);
+            assert_eq!(swaps.progress.head, Some(head));
+            assert_eq!(swaps.progress.low_date().as_deref(), Some(TRADED));
+            let rows = swaps.rows_of(day).await;
+            assert_eq!(rows.len(), executions.len());
+            for execution in executions {
+                assert_eq!(rows.find(&[("execution_type", json!(execution))]).len(), 1);
+            }
+            let replay = derive(&dir, day).await;
+            replay.assert_ok();
+            assert_eq!(replay.table("swaps")["state"], "unchanged");
+            assert_eq!(
+                DerivedTable::open(&protocols, "swaps").await.version,
+                swaps.version
+            );
+            for name in ["pools", "cow_pools", "dodo_pools"] {
+                assert!(!protocols.dir().join(name).exists(), "{name}");
+            }
+        }
+        assert_eq!(
+            DerivedTable::open(&protocols, "swaps")
+                .await
+                .rows()
+                .await
+                .len(),
+            2 * executions.len()
+        );
     }
-    let pools = DerivedTable::open(&protocols, "pools").await;
-    assert_eq!(pools.progress.expect_first(), 101);
-    assert_eq!(pools.progress.head, swaps.progress.head);
-    assert_eq!(pools.progress.low_date().as_deref(), Some(TRADED));
-    assert!(pools.files.is_empty());
-    for name in ["cow_pools", "dodo_pools"] {
-        assert!(!DerivedTable::exists(&protocols, name).await);
-    }
-    // With no family registry, pools alone still signals a missing swaps table.
-    let trades = protocols.dir().join("swaps");
-    std::fs::rename(&trades, dir.path().join("offline")).unwrap();
-    assert_refused(&dir, TRADED).await;
-    assert!(!trades.exists());
 }
 
 async fn recovery_fixture() -> Scratch {
@@ -136,16 +156,17 @@ fn hide_commit(dir: &Scratch, table: &DerivedTable) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn retry_after_committed_pools_only_publishes_the_missing_swaps() {
+async fn retry_after_committed_registries_only_publishes_the_missing_swaps() {
     let dir = recovery_fixture().await;
     let protocols = dir.root("protocols");
     for day in [TRADED, NEXT] {
         derive(&dir, day).await.assert_ok();
         let swaps = DerivedTable::open(&protocols, "swaps").await;
         let expected = swaps.rows().await;
-        let pools = DerivedTable::open(&protocols, "pools").await;
-        assert_eq!(pools.progress.head, swaps.progress.head);
-        let registry = pools.rows().await;
+        let registries = [
+            DerivedTable::open(&protocols, "uniswap_v2_pools").await,
+            DerivedTable::open(&protocols, "uniswap_v3_pools").await,
+        ];
 
         hide_commit(&dir, &swaps);
         let interrupted = DerivedTable::open(&protocols, "swaps").await;
@@ -161,9 +182,13 @@ async fn retry_after_committed_pools_only_publishes_the_missing_swaps() {
         let recovered = DerivedTable::open(&protocols, "swaps").await;
         assert_eq!(recovered.rows().await, expected);
         assert_eq!(recovered.progress, swaps.progress);
-        let restored = DerivedTable::open(&protocols, "pools").await;
-        assert_eq!(restored.version, pools.version);
-        assert_eq!(restored.rows().await, registry);
+        for registry in registries {
+            let restored = DerivedTable::open(&protocols, &registry.name).await;
+            assert_eq!(restored.progress.head, swaps.progress.head);
+            assert_eq!(restored.version, registry.version);
+            assert_eq!(restored.files, registry.files);
+        }
+        assert!(!protocols.dir().join("pools").exists());
     }
 }
 
@@ -175,27 +200,22 @@ async fn retry_includes_a_pair_already_committed_by_one_family_exactly_once() {
     derive(&dir, NEXT).await.assert_ok();
     let v2 = DerivedTable::open(&protocols, "uniswap_v2_pools").await;
     let v3 = DerivedTable::open(&protocols, "uniswap_v3_pools").await;
-    let pools = DerivedTable::open(&protocols, "pools").await;
     let swaps = DerivedTable::open(&protocols, "swaps").await;
     let pair = v2.rows_of(NEXT).await;
     assert_eq!(pair.len(), 1);
     assert_eq!(pair.object(0)["pool"], address(0xa4));
-    let expected = pools.rows().await;
     let trades = swaps.rows().await;
 
-    // Published trades cannot be ahead of the combined registry.
-    hide_commit(&dir, &pools);
+    // Published trades cannot be ahead of even one family registry.
+    hide_commit(&dir, &v3);
     assert_refused(&dir, NEXT).await;
     hide_commit(&dir, &swaps);
-    hide_commit(&dir, &v3);
 
     // Only V2 advanced. Replaying the prior day must leave that work in place.
     let replay = derive(&dir, TRADED).await;
     replay.assert_ok();
-    for name in ["pools", "swaps"] {
-        assert_eq!(replay.table(name)["state"], "unchanged");
-    }
-    for table in [&v3, &pools, &swaps] {
+    assert_eq!(replay.table("swaps")["state"], "unchanged");
+    for table in [&v3, &swaps] {
         let prior = DerivedTable::open(&protocols, &table.name).await;
         assert_eq!(prior.version + 1, table.version);
         assert_eq!(prior.progress.head, Some(101));
@@ -203,13 +223,11 @@ async fn retry_includes_a_pair_already_committed_by_one_family_exactly_once() {
 
     let resumed = derive(&dir, NEXT).await;
     resumed.assert_ok();
-    assert_eq!(resumed.table("pools")["rows"], 1);
+    assert_eq!(resumed.table("swaps")["rows"], 1);
     let current = DerivedTable::open(&protocols, &v2.name).await;
     assert_eq!(current.version, v2.version);
     assert_eq!(current.files, v2.files);
-    let combined = DerivedTable::open(&protocols, "pools").await;
-    assert_eq!(combined.rows_of(NEXT).await, pair);
-    assert_eq!(combined.rows().await, expected);
+    assert_eq!(current.rows_of(NEXT).await, pair);
     assert_eq!(
         DerivedTable::open(&protocols, &v3.name).await.progress,
         v3.progress
@@ -230,7 +248,7 @@ async fn another_builds_registry_with_identical_rows_cannot_replace_the_original
         .rows()
         .await;
     // Build an independent set of outputs against the same decoded inputs.
-    for name in ["swaps", "pools", "uniswap_v2_pools", "uniswap_v3_pools"] {
+    for name in ["swaps", "uniswap_v2_pools", "uniswap_v3_pools"] {
         std::fs::rename(protocols.dir().join(name), dir.path().join(name)).unwrap();
     }
     derive(&dir, TRADED).await.assert_ok();

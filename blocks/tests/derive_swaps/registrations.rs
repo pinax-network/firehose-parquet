@@ -125,10 +125,6 @@ async fn balancer_requires_registration_in_the_reporting_vault_and_both_assets()
         .rows()
         .await;
     assert_eq!(pools.len(), 1);
-    assert_eq!(
-        DerivedTable::open(&protocols, "pools").await.rows().await,
-        pools
-    );
     let pool = pools.object(0);
     assert_eq!(pool["block_index"], 2);
     assert_eq!(pool["timestamp"], source.seconds_of(100) * 1_000_000);
@@ -207,14 +203,10 @@ async fn balancer_keeps_the_first_valid_registration_for_a_vault_and_pool() {
             counts["invalid_creation"],
             if date == CREATED { 2 } else { 0 }
         );
-        let pools = DerivedTable::open(&protocols, "balancer_pools")
-            .await
-            .rows()
-            .await;
+        let registry = DerivedTable::open(&protocols, "balancer_pools").await;
+        assert_eq!(registry.dates(), [CREATED]);
+        let pools = registry.rows().await;
         assert_eq!(pools.len(), 1);
-        let combined = DerivedTable::open(&protocols, "pools").await;
-        assert_eq!(combined.rows().await, pools);
-        assert_eq!(combined.dates(), [CREATED]);
         let pool = pools.object(0);
         assert_eq!(pool["block_num"], 100);
         assert_eq!(pool["block_index"], 3);
@@ -351,7 +343,10 @@ async fn bancor_binds_each_converter_signature_to_its_approved_factory() {
     let counts = &created.of("family")[0]["counts"];
     assert_eq!(counts["conflict"], 3);
     assert_eq!(counts["duplicate_creation"], 1);
-    let original = DerivedTable::open(&protocols, "pools").await.rows().await;
+    let original = DerivedTable::open(&protocols, "bancor_pools")
+        .await
+        .rows()
+        .await;
     derive(&dir, TRADED).await.assert_ok();
 
     let pools = DerivedTable::open(&protocols, "bancor_pools")
@@ -361,10 +356,6 @@ async fn bancor_binds_each_converter_signature_to_its_approved_factory() {
     let swaps = DerivedTable::open(&protocols, "swaps").await.rows().await;
     assert_eq!(pools.len(), 2);
     assert_eq!(original, pools);
-    assert_eq!(
-        DerivedTable::open(&protocols, "pools").await.rows().await,
-        original
-    );
     assert_eq!(swaps.len(), 4);
     for (converter, factory, owner, creation, first, second) in
         [(0xa1, 0xf1, 0x41, 6, 8, 0), (0xa2, 0xf2, 0x42, 5, 7, 1)]

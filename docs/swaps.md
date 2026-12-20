@@ -1,4 +1,4 @@
-# Derive swaps and pools from decoded events
+# Derive swaps from decoded events
 
 `fireparq derive swaps` writes **one row per accepted execution log** to
 `swaps` for one closed UTC day. Each row identifies both tokens and
@@ -7,12 +7,12 @@ both raw amounts. The 13 EVM families in
 use 14 distinct decoded trade tables. The manifest selects trusted
 deployments for a chain. SunPump is Tron-only and outside this EVM job.
 
-The same command writes **one row per accepted pool key** to `pools`.
-It combines the `<protocol>_pools` registries of all selected pool families
-(up to 11). Read `pools` on its own. Adding the family tables would count
-their rows twice. Every row identifies the first qualifying evidence and
-the source of its ordered assets. CoW orders and DODO routes have no
-pool registry. A run with only those families advances an empty `pools`.
+Eleven families also write **one row per pool** to `<protocol>_pools`.
+Each row identifies the event that established the pool and the source
+of its ordered asset list. CoW orders and DODO routes have no pool registry.
+The name `pools` is reserved for a future cross-protocol aggregate. This
+version keeps the registries separate and leaves each protocol's decoded
+events intact.
 
 For pool volume, filter on **`execution_type = 'pool'`**. A two-hop
 transaction can emit two pool executions plus a DODO `route` or a CoW
@@ -21,17 +21,17 @@ twice. Order and route records use the settlement or proxy in `pool`.
 
 The job checks the finalized raw lake's block coverage and reads
 [decoded Protocols events](schemas/evm-protocols.md). It writes the
-selected registries, `pools` and `swaps` beside the event tables in the same
+selected registries and `swaps` beside the event tables in the same
 Protocols root. It needs no Firehose stream, RPC, live pool store or price
 feed. Running `derive protocols` alone leaves these outputs untouched.
 
-## One pair of tables per network
+## One swaps table per network
 
-Each network has a separate Protocols root. In a catalog the Base tables
-would be `base_protocols.swaps` and `base_protocols.pools`. Ethereum
-would have its own pair in `eth_protocols`. A future Solana adapter
-could reuse both names in its own namespace. This command currently
-accepts EVM inputs only.
+Each network has a separate Protocols root. Its `swaps` Delta table
+combines all selected protocols. In a catalog, `base_protocols.swaps`
+and `eth_protocols.swaps` would be separate tables. A future Solana
+adapter could use the same table name in its own namespace. This command
+currently accepts EVM inputs only.
 
 A protocol is a value in the `protocol` column. One job owns the whole
 table for a network and publishes a closed day once. Use
@@ -44,7 +44,7 @@ A later swap in the same transaction has its own log index.
 The manifest accepts an optional `"release": "2.1"` for a compatible
 coverage change. Use two decimal integers without leading zeros. The
 writer records the supplied label as the `fireparq.swaps.release` Delta
-table property on both tables and each family registry. Keep the label
+table property on `swaps` and each family registry. Keep the label
 unchanged for that root, including on replay. Omitting it leaves the
 property absent. The row's `version` identifies the DEX version.
 A release label changes neither table names nor bucket names.
@@ -60,7 +60,7 @@ with the full set of deployments. Keep the original available. Validate
 each overlapping day by execution key, compare existing rows and counts
 per protocol, and investigate any changed attribution. Compare the
 [pool keys](#joining-trades-to-pools), evidence and ordered assets too.
-Verify new rows and their first covered date. Publish one validated pair
+Verify new rows and their first covered date. Publish one validated set
 under the same logical names through a separately reviewed catalog change.
 Never concatenate overlapping copies of the table. This command performs
 no catalog switch or automatic policy migration.
@@ -98,7 +98,7 @@ chain label and synthetic addresses. These are test data only.
 
 With a local copy of the synthetic `lake/` and `factories.json`, the
 equivalent CLI sequence first decodes the four required event tables,
-then writes the pool registries, `pools` and `swaps`.
+then writes the pool registries and swaps.
 
 ```bash
 fireparq derive protocols --source "$PWD/lake" --output "$PWD/protocols" \
@@ -280,7 +280,7 @@ of `factory`.
 | `manager` | The V4 PoolManager |
 | `emitter` | The approved direct source, including the vault for direct Balancer |
 
-Filter on `execution_type = 'pool'` and join `swaps` to `pools` on
+Filter on `execution_type = 'pool'` and join the corresponding registry on
 `(chain, protocol, factory, pool)`. **For Balancer**, join on
 `(chain, protocol, contract_address, pool)` in both modes. The vault
 emits both the registration and the swap, and a registration in a
@@ -289,25 +289,18 @@ The registry date belongs to the evidence log and can precede the swap
 by years.
 
 ```sql
-SELECT s.tx_hash, s.block_index, s.protocol, s.pool,
-       s.input_token, s.input_amount, s.output_token, s.output_amount,
-       p.evidence, p.assets, p.created_at, p.creation_tx_hash, p.initiator
+SELECT s.tx_hash, s.block_index, s.pool, p.factory, p.evidence,
+       p.asset_source, p.assets
 FROM delta_scan('./protocols/swaps') AS s
-LEFT JOIN delta_scan('./protocols/pools') AS p
-  ON s.chain = p.chain AND s.protocol = p.protocol AND s.pool = p.pool
- AND CASE WHEN s.protocol = 'balancer'
-          THEN s.contract_address = p.contract_address
-          ELSE s.factory = p.factory END
-WHERE s.execution_type = 'pool' AND s.date = DATE '2026-09-21'
+JOIN delta_scan('./protocols/balancer_pools') AS p
+  USING (chain, protocol, contract_address, pool)
+WHERE s.protocol = 'balancer' AND s.execution_type = 'pool'
+  AND s.date = DATE '2026-09-21'
 ```
-
-For every pool execution, expect exactly one match. A NULL `evidence`
-or a repeated execution key indicates a missing or ambiguous join.
-Do not assume a NULL `created_at` means the join failed.
 
 ### Pool evidence and assets
 
-`pools` and all 11 registries share a schema. `evidence` describes the source
+All 11 registries use the same schema. `evidence` describes the source
 of the row. `timestamp`, `tx_hash` and `tx_from` always describe that
 event, including when the first accepted trade supplied the evidence.
 
@@ -348,8 +341,8 @@ indices start at one, so `assets[3]` corresponds to Curve coin index 2.
 
 ```sql
 SELECT chain, pool, assets, assets[3] AS third_token, evidence, asset_source
-FROM delta_scan('./protocols/pools')
-WHERE protocol = 'curvefi' AND len(assets) >= 3
+FROM delta_scan('./protocols/curvefi_pools')
+WHERE len(assets) >= 3
 ```
 
 V3, Kyber and V4 store `fee` and `tick_spacing` as decimal strings.
@@ -401,22 +394,16 @@ time in block order. A repeat of the latest committed date with unchanged
 inputs returns `unchanged`. An earlier date or a gap fails. A quiet day
 advances progress even when there are no swap rows.
 
-The job commits the family registries first, then `pools`, then `swaps`.
-These are separate Delta transactions. Use the `swaps` head as the last
-complete day. For a consistent snapshot while a run is in progress, limit
-pool evidence to that block too. A registry or `pools` can be one day
-ahead after an interruption. Retry the same day and manifest. The job
-reuses committed tables and completes missing work. If a published table
-goes missing, restore the matching outputs together.
-
-The first `pools` commit starts at the earlier of the first swap window
-and the earliest registry start. The job streams accepted rows in batches
-from committed registry files into independent Delta files by evidence
-date. Later commits only copy newly covered partitions. Account for the
-extra copy of pool rows and the read of new registry files. Before replay
-or append, the writer checks the registry table identities, active files
-through the published `pools` head and per-date row totals. A partially
-committed next day leaves the earlier history verifiable.
+Registry commits precede the swap commit. These are individual Delta
+transactions. A failed run can leave a registry ahead of `swaps`.
+Retry the same day with the same manifest and inputs. Read only committed
+snapshots and use the swap table's progress for trade coverage.
+Each swap commit records a fingerprint of the decoded inputs and the
+identities and active files of the registries through that block.
+Replacing a registry, even with an identical row set, breaks this check.
+If a published registry or the swap table goes missing, restore the
+matching tables together. The job refuses to silently start a new history
+beside an existing registry or to skip an interrupted first day.
 
 For each new day the job loads registries by swap signature. V3 and Kyber
 share one swap scan and keep both registries in memory together.
@@ -439,15 +426,14 @@ The earlier prototype used `evm_swaps` and registries with `token0` and
 `token1`. The `swaps` table has a new storage path and table identity.
 Pool registries replace the two token columns with `assets` and add
 provenance fields. Use a fresh Protocols root for the replacement.
-This also applies to a prototype that published `swaps` without `pools`.
 Preserve the old root while checking the new one.
 
 1. Run `derive protocols` against the intended raw lake with the new
    output root. Include the trade tables and all history required by
    the manifest. Wait until the required ranges are sealed.
 2. Pass the same roots to `derive swaps` and replay closed dates from
-   the intended first output day in order. Rebuild the registries,
-   `pools` and `swaps` together.
+   the intended first output day in order. Rebuild registries and
+   executions together.
 3. Compare execution counts, pool keys, evidence and asset order.
    Update readers to use `assets` and the corresponding join keys before
    switching them to the new root.
@@ -484,9 +470,7 @@ and new first-swap observations cover the requested day.
 | `ambiguous` | Execution without distinct assets, a valid pool or two positive directional amounts |
 | `accepted` | Execution rows selected for this family |
 
-The `pools` table log counts rows newly copied into the combined table.
-After an interruption these can include an earlier attempt's registry
-commits. Check that each trade table's `candidates` equals `accepted` plus `excluded`.
+Check that each table's `candidates` equals `accepted` plus `excluded`.
 The final `swaps` row count should match both the sum of accepted
 executions across tables and the sum across families. This count includes
 pool executions, orders and routes. An `unchanged` result skips the

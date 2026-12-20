@@ -1,7 +1,5 @@
 //! Append-only Delta outputs. Each commit advances the covered range and
 //! fingerprints the sealed inputs, even for a day with no accepted events.
-mod combined;
-
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -257,7 +255,7 @@ impl Output {
             if key == POLICY {
                 ensure!(
                     props.get(POLICY).map(String::as_str) == Some(policy),
-                    "{name}: deployment policy changed, rebuild swaps, pools and registries in a fresh Protocols root"
+                    "{name}: deployment policy changed, rebuild swaps and registries in a fresh Protocols root"
                 );
                 continue;
             }
@@ -347,6 +345,24 @@ impl Output {
         })
     }
 
+    // A registry can be a day ahead after an interrupted publication.
+    // Bind the covered prefix and table identity, including empty registries.
+    pub(super) fn registry_identity(&self, through: i64) -> Result<String> {
+        ensure!(
+            self.progress.is_some_and(|p| p.head >= through),
+            "registry behind published swaps"
+        );
+        let meta = self.delta.snapshot()?.metadata();
+        Ok(serde_json::to_string(&(
+            meta.configuration()
+                .get(table::TABLE_PROPERTY)
+                .context("missing registry name")?,
+            meta.id(),
+            self.start,
+            manifest(&self.files, through),
+        ))?)
+    }
+
     pub async fn load_pools(
         &self,
         pin: &Pinned,
@@ -354,33 +370,22 @@ impl Output {
     ) -> Result<()> {
         ensure!(self.dates == pin.dates, "registry lake coverage changed");
         for (path, file) in &self.files {
-            self.read_file(path, file, async |batch| visit(&batch))
-                .await?;
+            let reader = StoreReader::new(self.store.clone(), Path::parse(path)?, file.size);
+            let mut stream = ParquetRecordBatchStreamBuilder::new(reader)
+                .await?
+                .with_batch_size(8192)
+                .build()?;
+            let mut count = 0u64;
+            while let Some(batch) = stream.try_next().await? {
+                check_rows(&batch, &self.schema, file.date, file.first, file.last)?;
+                count += batch.num_rows() as u64;
+                visit(&batch)?;
+            }
+            ensure!(
+                count == file.rows,
+                "persisted pool count mismatch in {path}"
+            );
         }
-        Ok(())
-    }
-
-    async fn read_file(
-        &self,
-        path: &str,
-        file: &File,
-        mut visit: impl AsyncFnMut(RecordBatch) -> Result<()>,
-    ) -> Result<()> {
-        let reader = StoreReader::new(self.store.clone(), Path::parse(path)?, file.size);
-        let mut stream = ParquetRecordBatchStreamBuilder::new(reader)
-            .await?
-            .with_batch_size(8192)
-            .build()?;
-        let mut count = 0u64;
-        while let Some(batch) = stream.try_next().await? {
-            check_rows(&batch, &self.schema, file.date, file.first, file.last)?;
-            count += batch.num_rows() as u64;
-            visit(batch).await?;
-        }
-        ensure!(
-            count == file.rows,
-            "persisted pool count mismatch in {path}"
-        );
         Ok(())
     }
 
