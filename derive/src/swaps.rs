@@ -32,12 +32,23 @@ enum Family {
     V1,
     #[serde(rename = "uniswap_v2")]
     V2,
+    #[serde(rename = "dyorswap_v2")]
+    DyorV2,
     #[serde(rename = "uniswap_v3")]
     V3,
     // Adjacent families with identical inputs share a single swap scan.
     KyberElastic,
+    VelodromeSlipstream,
+    AeroSlipstream,
+    AerodromeSlipstream,
+    #[serde(rename = "pancakeswap_v3")]
+    PancakeswapV3,
     #[serde(rename = "uniswap_v4")]
     V4,
+    // These share the manager's execution key. Hook events supply amounts.
+    Eulerswap,
+    #[serde(rename = "erc4626_hook")]
+    Erc4626Hook,
     Aerodrome,
     Traderjoe,
     Balancer,
@@ -49,11 +60,28 @@ enum Family {
 }
 
 impl Family {
+    fn slipstream(self) -> bool {
+        matches!(
+            self,
+            Self::VelodromeSlipstream | Self::AeroSlipstream | Self::AerodromeSlipstream
+        )
+    }
+
+    fn managed(self) -> bool {
+        matches!(self, Self::V4 | Self::Eulerswap | Self::Erc4626Hook)
+    }
     fn protocol(self) -> &'static str {
         match self {
             Self::V1 => "uniswap_v1",
             Self::V2 => "uniswap_v2",
+            Self::DyorV2 => "dyorswap_v2",
+            Self::VelodromeSlipstream => "velodrome_slipstream",
+            Self::AeroSlipstream => "aero_slipstream",
+            Self::AerodromeSlipstream => "aerodrome_slipstream",
+            Self::Eulerswap => "eulerswap",
+            Self::Erc4626Hook => "erc4626_hook",
             Self::V3 => "uniswap_v3",
+            Self::PancakeswapV3 => "pancakeswap_v3",
             Self::V4 => "uniswap_v4",
             Self::Aerodrome => "aerodrome",
             Self::KyberElastic => "kyber_elastic",
@@ -70,14 +98,25 @@ impl Family {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 => "uniswap",
             Self::KyberElastic => "kyber",
+            Self::DyorV2 => "dyorswap",
+            Self::PancakeswapV3 => "pancakeswap",
+            Self::VelodromeSlipstream => "velodrome",
+            Self::AeroSlipstream => "aero",
+            Self::AerodromeSlipstream => "aerodrome",
+            Self::Erc4626Hook => "erc4626",
             _ => self.protocol(),
         }
     }
     fn version(self) -> &'static str {
         match self {
-            Self::V1 => "1",
+            Self::V1 | Self::Eulerswap => "1",
+            Self::DyorV2 => "2",
+            Self::VelodromeSlipstream | Self::AeroSlipstream | Self::AerodromeSlipstream => {
+                "slipstream"
+            }
+            Self::Erc4626Hook => "hook",
             Self::V2 | Self::Dodo | Self::Woofi => "2",
-            Self::V3 | Self::Balancer => "3",
+            Self::V3 | Self::PancakeswapV3 | Self::Balancer => "3",
             Self::V4 => "4",
             Self::Aerodrome => "classic",
             Self::KyberElastic => "elastic",
@@ -146,6 +185,15 @@ enum Role {
 
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
+struct Hook {
+    protocol: Family,
+    address: String,
+    pool_id: String,
+    from_block: i64,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Deployment {
     protocol: Family,
     address: String,
@@ -154,6 +202,8 @@ struct Deployment {
     role: Option<Role>,
     #[serde(default, alias = "coins", skip_serializing_if = "Option::is_none")]
     assets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hooks: Vec<Hook>,
 }
 
 #[derive(Deserialize)]
@@ -183,13 +233,40 @@ impl Manifest {
         }
         let mut deployments = BTreeMap::<Family, Factories>::new();
         let mut seen = HashSet::new();
-        for factory in &self.factories {
+        let mut factories = self.factories.clone();
+        for factory in &mut factories {
+            factory
+                .hooks
+                .sort_unstable_by(|a, b| a.pool_id.cmp(&b.pool_id));
             rules::validate_address(&factory.address)?;
             ensure!(
                 factory.address != "0x0000000000000000000000000000000000000000"
                     && seen.insert(&factory.address),
                 "zero or duplicate deployment"
             );
+            ensure!(
+                factory.protocol.hook_event().is_none()
+                    && (factory.hooks.is_empty() || factory.protocol == Family::V4),
+                "hook pools must be declared on their V4 manager"
+            );
+            let mut ids = HashSet::new();
+            for hook in &factory.hooks {
+                ensure!(
+                    hook.protocol.hook_event().is_some()
+                        && rules::bytes::<20>(&hook.address)? != [0; 20]
+                        && rules::bytes::<32>(&hook.pool_id)? != [0; 32]
+                        && ids.insert(&hook.pool_id)
+                        && (factory.from_block..=last).contains(&hook.from_block),
+                    "invalid hook protocol, address, duplicate pool or activation"
+                );
+                // The same manager can initialize several reviewed pools.
+                // A given PoolKey belongs to exactly one registry.
+                deployments
+                    .entry(hook.protocol)
+                    .or_default()
+                    .entry(factory.address.clone())
+                    .or_insert_with(|| factory.clone());
+            }
             // Direct emitters do not need any creation log before the swap window.
             ensure!(
                 matches!(
@@ -249,6 +326,7 @@ struct Plan {
     factories: Factories,
     creations: Vec<Arc<inputs::Input>>,
     swaps: Vec<Arc<inputs::Input>>,
+    hook_events: Option<Arc<inputs::Input>>,
 }
 impl Plan {
     fn registry_digest(&self, through: NaiveDate) -> i64 {
@@ -266,6 +344,7 @@ fn fingerprint(plans: &[Plan], through: NaiveDate) -> i64 {
         p.creations
             .iter()
             .chain(&p.swaps)
+            .chain(&p.hook_events)
             .map(|input| input.digest(through))
     }))
 }
@@ -458,7 +537,7 @@ impl Run<'_> {
             self.pin.dates.get(low).is_some_and(|r| r.first == first),
             "swap window changed"
         );
-        // V3 and Kyber share both physical tables. Pin each snapshot once
+        // Pin each shared event snapshot once (including V2, V3 and V4)
         // and cover the earliest requested factory on that shared input.
         let mut starts = BTreeMap::<&str, i64>::new();
         for (family, factories) in &deployments {
@@ -470,7 +549,7 @@ impl Run<'_> {
                         .or_insert(factory.from_block);
                 }
             }
-            for &name in family.trades() {
+            for name in family.trades().iter().copied().chain(family.hook_event()) {
                 starts.insert(name, first);
             }
         }
@@ -488,43 +567,53 @@ impl Run<'_> {
                 .into_iter()
                 .map(|name| pinned[name].clone())
                 .collect();
-            let start = if creations.is_empty() {
-                first
-            } else {
-                factories
-                    .values()
-                    .map(|d| d.from_block)
-                    .min()
-                    .context("no factories")?
-            };
-            let swaps: Vec<_> = family
-                .trades()
-                .iter()
-                .map(|&name| pinned[name].clone())
-                .collect();
-            let snapshots: BTreeMap<_, _> = creations
-                .iter()
-                .chain(&swaps)
-                .map(|input| (input.name(), input.version()))
-                .collect();
-            // Report the eligible window even for a deployment with no trades.
-            // A late activation and an early factory history are both possible.
-            let coverage = factories
-                .values()
-                .map(|deployment| {
-                    let block = first.max(deployment.from_block);
+            let mut start = self.last;
+            let mut coverage = Vec::new();
+            for deployment in factories.values() {
+                let mut add = |from: i64, mut entry: serde_json::Value| -> Result<()> {
+                    start = start.min(from);
+                    let block = first.max(from);
                     let date = self
                         .pin
                         .dates
                         .of_block(block)
                         .context("missing deployment start")?
                         .date;
-                    Ok(json!({
-                        "address": deployment.address, "from_block": deployment.from_block,
-                        "first_swap_block": block, "first_swap_date": date.to_string(),
-                    }))
-                })
-                .collect::<Result<Vec<_>>>()?;
+                    entry["from_block"] = json!(from);
+                    entry["first_swap_block"] = json!(block);
+                    entry["first_swap_date"] = json!(date.to_string());
+                    coverage.push(entry);
+                    Ok(())
+                };
+                if family.hook_event().is_some() {
+                    for hook in deployment.hooks.iter().filter(|h| h.protocol == family) {
+                        add(
+                            hook.from_block,
+                            json!({
+                                "manager":deployment.address,"address":hook.address,"pool_id":hook.pool_id,
+                            }),
+                        )?;
+                    }
+                } else {
+                    add(deployment.from_block, json!({"address":deployment.address}))?;
+                }
+            }
+            ensure!(!coverage.is_empty(), "no deployments");
+            if creations.is_empty() {
+                start = first;
+            }
+            let swaps: Vec<_> = family
+                .trades()
+                .iter()
+                .map(|&name| pinned[name].clone())
+                .collect();
+            let hook_events = family.hook_event().map(|name| pinned[name].clone());
+            let snapshots: BTreeMap<_, _> = creations
+                .iter()
+                .chain(&swaps)
+                .chain(&hook_events)
+                .map(|input| (input.name(), input.version()))
+                .collect();
             self.log.emit(
                 "inputs",
                 json!({
@@ -542,6 +631,7 @@ impl Run<'_> {
                 factories,
                 creations,
                 swaps,
+                hook_events,
             });
         }
         let mut output = match existing {
@@ -624,13 +714,20 @@ impl Run<'_> {
             for plan in group {
                 let mut counts = rows::Counts::default();
                 let table = tables.next().context("missing preflight")?;
-                let registry = match table.as_mut() {
+                let mut registry = match table.as_mut() {
                     Some(output) => {
                         self.registry(plan, output, &mut counts, &mut addresses)
                             .await?
                     }
                     None => rows::Registry::new(&self.pin.chain),
                 };
+                if let Some(events) = &plan.hook_events {
+                    events
+                        .scan_day(self.pin, self.date, async |batch| {
+                            registry.index_hook_legs(&batch, plan)
+                        })
+                        .await?;
+                }
                 // A retry may already have committed this registry. Its rows
                 // remain available for joins but must not be written twice.
                 let pending = table

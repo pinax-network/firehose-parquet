@@ -178,9 +178,16 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
     let families = [
         V1,
         V2,
+        DyorV2,
         V3,
         KyberElastic,
+        VelodromeSlipstream,
+        AeroSlipstream,
+        AerodromeSlipstream,
+        PancakeswapV3,
         V4,
+        Eulerswap,
+        Erc4626Hook,
         Aerodrome,
         Traderjoe,
         Balancer,
@@ -208,9 +215,18 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
             assert!(tables::find(creation).is_some());
         }
         assert!(!family.trades().is_empty());
-        for &name in family.trades() {
+        for name in family.trades().iter().copied().chain(family.hook_event()) {
             if !mapped.insert(name) {
-                assert_eq!((family, name), (KyberElastic, uniswap_v3::SWAP.table));
+                assert_eq!(
+                    name,
+                    match family {
+                        DyorV2 => uniswap_v2::SWAP.table,
+                        KyberElastic | VelodromeSlipstream | AeroSlipstream
+                        | AerodromeSlipstream => uniswap_v3::SWAP.table,
+                        Eulerswap | Erc4626Hook => uniswap_v4::SWAP.table,
+                        _ => panic!("unexpected shared input"),
+                    }
+                );
             }
         }
     }
@@ -232,12 +248,13 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
                     | "Trade"
                     | "TokenExchange"
                     | "OrderHistory"
+                    | "HookSwap"
                     | "WooSwap"
             )
         })
         .map(|e| e.table)
         .collect();
-    assert_eq!(events.len(), 14);
+    assert_eq!(events.len(), 17);
     assert_eq!(mapped, events);
 }
 
@@ -308,5 +325,43 @@ fn manifest_binds_registry_roles_and_reviewed_assets_to_the_right_deployments() 
         assert!(!valid(
             json!([{"protocol":protocol,"address":address(4),"from_block":100,"role":role}])
         ));
+    }
+}
+
+#[test]
+fn hook_pools_are_unique_and_belong_to_a_reviewed_manager() {
+    use crate::swaps::Manifest;
+    use crate::tables::testing::address;
+    use serde_json::json;
+    let pin = pinned(350);
+    let approved = |protocol: &str, hooks: serde_json::Value| {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "chain":pin.chain, "factories":[{"protocol":protocol, "address":address(1),"from_block":100,"hooks":hooks}]
+        })).unwrap();
+        manifest
+            .approved(&pin, 299)
+            .map(|v| serde_json::to_string(&v).unwrap())
+    };
+    let euler = json!({"protocol":"eulerswap","address":address(2),"pool_id":format!("0x{:064x}",5),"from_block":101});
+    let erc = json!({"protocol":"erc4626_hook","address":address(3),"pool_id":format!("0x{:064x}",6),"from_block":102});
+    assert_eq!(
+        approved("uniswap_v4", json!([euler, erc])).unwrap(),
+        approved("uniswap_v4", json!([erc, euler])).unwrap()
+    );
+    assert!(approved("uniswap_v4", json!([euler, euler])).is_err());
+    assert!(approved("dyorswap_v2", json!([euler])).is_err());
+    assert!(approved("eulerswap", json!([])).is_err());
+    assert!(!approved("uniswap_v4", json!([])).unwrap().contains("hooks"));
+    for (key, value) in [
+        ("protocol", json!("uniswap_v4")),
+        ("address", json!(address(0))),
+        ("pool_id", json!(address(1))),
+        ("pool_id", json!(format!("0x{:064x}", 0))),
+        ("from_block", json!(99)),
+        ("from_block", json!(300)),
+    ] {
+        let mut invalid = euler.clone();
+        invalid[key] = value;
+        assert!(approved("uniswap_v4", json!([invalid])).is_err(), "{key}");
     }
 }

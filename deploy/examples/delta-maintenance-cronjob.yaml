@@ -47,7 +47,7 @@ metadata:
   namespace: lake
 data:
   LAKE_BUCKET: eth-v2-datasets
-  # All 23 tables of a fresh 2.4 EVM root. Keep 25-table roots on their original release.
+  # All 23 tables of a fresh 2.5 EVM root. Keep 25-table roots on their original release.
   # A HyperCore network has twelve (docs/schemas/hypercore.md):
   # blocks,fills,outcome_fills,liquidations,transfers,bridge_transfers,
   # vault_events,staking_events,other_events,funding_deltas,funding_rates,
@@ -108,7 +108,7 @@ spec:
             - name: maintenance
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production, the writer's.
-              image: ghcr.io/pinax-network/firehose-parquet:2.4.0
+              image: ghcr.io/pinax-network/firehose-parquet:2.5.0
               args: ["maintenance"]
               envFrom:
                 - configMapRef:
@@ -177,7 +177,7 @@ spec:
             - name: maintenance
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production, the writer's.
-              image: ghcr.io/pinax-network/firehose-parquet:2.4.0
+              image: ghcr.io/pinax-network/firehose-parquet:2.5.0
               args: ["maintenance"]
               env:
                 - name: FULL_VACUUM

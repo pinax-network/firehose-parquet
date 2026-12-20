@@ -223,3 +223,34 @@ fn actor_matches_the_family_convention() {
     }
     assert_eq!(user(Aerodrome, "origin", "sender"), "sender");
 }
+
+#[test]
+fn concentrated_pool_activation_requires_canonical_factory_settings() {
+    for family in [
+        Family::VelodromeSlipstream,
+        Family::AerodromeSlipstream,
+        Family::AeroSlipstream,
+        Family::PancakeswapV3,
+    ] {
+        let mut c = creation(family);
+        c.pool = "0x0000000000000000000000000000000000000001".into();
+        c.token0 = "0x0000000000000000000000000000000000000002".into();
+        for (spacing, ok) in [
+            (-1, false),
+            (0, false),
+            (1, true),
+            (16_383, true),
+            (16_384, false),
+        ] {
+            c.tick_spacing = spacing;
+            assert_eq!(validate_creation(&c).is_ok(), ok);
+        }
+        if family == Family::PancakeswapV3 {
+            c.tick_spacing = 10;
+            for (fee, ok) in [(-1, false), (0, true), (999_999, true), (1_000_000, false)] {
+                c.fee = fee;
+                assert_eq!(validate_creation(&c).is_ok(), ok);
+            }
+        }
+    }
+}

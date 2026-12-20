@@ -22,7 +22,7 @@ const ALIASES: [(&str, &str); 3] = [
 impl Plan {
     pub(super) fn evidence(&self) -> &'static str {
         match self.family {
-            Family::V4 => "initialization",
+            f if f.managed() => "initialization",
             _ if self.creations.is_empty() => "first_swap",
             Family::Balancer => "registration",
             _ => "creation",

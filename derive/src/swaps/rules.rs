@@ -48,7 +48,19 @@ pub(super) fn validate_creation(c: &Creation) -> Result<()> {
             "expected distinct tokens in ascending order"
         );
     }
-    if c.family != Family::V4 {
+    if c.family == Family::PancakeswapV3 {
+        ensure!(
+            (0..1_000_000).contains(&c.fee) && (1..16_384).contains(&c.tick_spacing),
+            "invalid PancakeSwap V3 fee or tick spacing"
+        );
+    }
+    if c.family.slipstream() {
+        ensure!(
+            (1..16_384).contains(&c.tick_spacing),
+            "invalid Slipstream tick spacing"
+        );
+    }
+    if !c.family.managed() {
         ensure!(
             (token0 == [0; 20]) == (c.family == Family::V1),
             "invalid native currency position"
@@ -140,7 +152,12 @@ fn signed<'a>(text: &'a str, max: &str, min_abs: &str) -> Result<(bool, &'a str)
 pub(super) fn normalize(family: Family, a: &Amounts) -> Result<Option<(bool, String, String)>> {
     match (family, a) {
         (
-            Family::V1 | Family::V2 | Family::Aerodrome | Family::Traderjoe,
+            Family::V1
+            | Family::V2
+            | Family::DyorV2
+            | Family::Eulerswap
+            | Family::Aerodrome
+            | Family::Traderjoe,
             Amounts::Unsigned {
                 in0,
                 in1,
@@ -157,10 +174,20 @@ pub(super) fn normalize(family: Family, a: &Amounts) -> Result<Option<(bool, Str
                 _ => None,
             })
         }
-        (Family::V3 | Family::KyberElastic | Family::V4, Amounts::Signed { amount0, amount1 }) => {
+        (
+            Family::V3
+            | Family::PancakeswapV3
+            | Family::VelodromeSlipstream
+            | Family::AeroSlipstream
+            | Family::AerodromeSlipstream
+            | Family::KyberElastic
+            | Family::V4
+            | Family::Erc4626Hook,
+            Amounts::Signed { amount0, amount1 },
+        ) => {
             // V3 and Kyber report pool balance changes. V4 reports the swapper's
             // delta before afterSwap hooks, so its input is negative.
-            let (max, min_abs) = if family == Family::V4 {
+            let (max, min_abs) = if family.managed() {
                 (I128_MAX, I128_MIN_ABS)
             } else {
                 (I256_MAX, I256_MIN_ABS)
@@ -182,7 +209,18 @@ pub(super) fn normalize(family: Family, a: &Amounts) -> Result<Option<(bool, Str
 /// Match dex.swaps.v1's user convention. Either address may be a router.
 pub(super) fn user<'a>(family: Family, tx_from: &'a str, sender: &'a str) -> &'a str {
     match family {
-        Family::V1 | Family::V2 | Family::V3 | Family::V4 | Family::Balancer => tx_from,
+        Family::V1
+        | Family::V2
+        | Family::V3
+        | Family::PancakeswapV3
+        | Family::V4
+        | Family::Balancer
+        | Family::DyorV2
+        | Family::VelodromeSlipstream
+        | Family::AeroSlipstream
+        | Family::AerodromeSlipstream
+        | Family::Eulerswap
+        | Family::Erc4626Hook => tx_from,
         _ => sender,
     }
 }

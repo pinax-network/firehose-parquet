@@ -4031,7 +4031,7 @@ mod tests {
         assert!(derived < row && row < conventions);
         let protocols = at(
             "| EVM protocols | `fireparq derive protocols` | a lake of `--block-type evm` \
-             ([evm.md](evm.md)) | 80 | [evm-protocols.md](evm-protocols.md) |\n",
+             ([evm.md](evm.md)) | 84 | [evm-protocols.md](evm-protocols.md) |\n",
         );
         assert!(row < protocols && protocols < conventions);
         assert!(!index[chains..derived].contains("evm-protocols"));

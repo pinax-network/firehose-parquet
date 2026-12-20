@@ -5,7 +5,9 @@ use deltalake_core::arrow::array::RecordBatch;
 
 use super::*;
 use crate::tables::hex::HexError;
-use crate::tables::protocols::{uniswap_v1, uniswap_v2, uniswap_v3, uniswap_v4};
+use crate::tables::protocols::{
+    erc4626_hook, eulerswap, uniswap_v1, uniswap_v2, uniswap_v3, uniswap_v4, velodrome_slipstream,
+};
 use crate::tables::testing::{
     abi_word, address, block_id, bytes, cell, cells, derive, derive_batches, event_log,
     event_log_of, event_words, logs, pushed_down, split, topic, tx_hash, with_null, word, Log, Txs,
@@ -41,6 +43,89 @@ fn rejected(event: &Event, log: Log) -> Option<&'static str> {
 fn signed(value: i128) -> String {
     let fill = if value < 0 { "ff" } else { "00" };
     format!("0x{}{:032x}", fill.repeat(16), value as u128)
+}
+
+#[test]
+fn slipstream_pool_creation_indexes_signed_spacing_and_has_no_fee() {
+    let event = &velodrome_slipstream::POOL_CREATED;
+    let log = event_log_of(event, 0, &[topic(1), topic(2), signed(100), topic(3)]);
+    assert_eq!(log.topics[3], Some(signed(100)));
+    assert_eq!(log.data, Some(topic(3)));
+    // Same event name, different signature. Neither table claims both.
+    let v3 = event_log(&uniswap_v3::POOL_CREATED, 1, 1, 0);
+    let input = [log, v3];
+    let (rows, counts) = derived(event, &input);
+    assert_eq!((counts.candidates, counts.rows), (1, 1));
+    assert_eq!(cell(&rows, "token0", 0), address(1));
+    assert_eq!(cell(&rows, "token1", 0), address(2));
+    assert_eq!(cell(&rows, "tick_spacing", 0), "100");
+    assert_eq!(cell(&rows, "pool", 0), address(3));
+    assert!(rows.column_by_name("fee").is_none());
+    assert_eq!(derived(&uniswap_v3::POOL_CREATED, &input).1.rows, 1);
+}
+
+/// Receipt topics and data from Unichain in synthetic transaction envelopes.
+/// The hook logs and their PoolManager Swap anchors are distinct raw events.
+#[test]
+fn hook_events_preserve_their_own_amounts_and_indexed_fields() {
+    // 0x38db625dc26f2add38182faf7c9f7fdac3bc1232c5127df9461dbaca2ae9d424, log 49.
+    let sender = "0x000000000000000000000000fd8a0154dbb4169c3b77707854223ccfc2733bd7";
+    let euler = event_log(&eulerswap::SWAP, 0, 1, 0)
+        .address("0xb5c643879006742699d1cc2581c28f177963a8a8".into())
+        .topic(1, Some(sender.into()))
+        .topic(
+            2,
+            Some("0x0000000000000000000000001f98400000000000000000000000000000000004".into()),
+        )
+        .data(Some(
+            concat!(
+                "0x0000000000000000000000000000000000000000000000000000000000000000",
+                "00000000000000000000000000000000000000000000000000000000016965e1",
+                "0000000000000000000000000000000000000000000000000000000001691a07",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "0000000000000000000000000000000000000000000000000000000018444aed",
+                "000000000000000000000000000000000000000000000000000000005eed1c94",
+            )
+            .into(),
+        ));
+    // 0x7880405e5269e45030b6242e5ab3e4adfbf037f08fea8c1f5ccbe571014bb85c, log 72.
+    let id = "0xbed85e8e08c0494d070850b24a2bd7de870fd9e7df3227fd7ddf9c713b3e1edb";
+    let erc = event_log(&erc4626_hook::HOOK_SWAP, 1, 1, 0)
+        .address("0xc92338e0713a1f38d06b77976e6bdd1928734888".into())
+        .topic(1, Some(id.into()))
+        .topic(2, Some(sender.into()))
+        .data(Some(
+            concat!(
+                "0x00000000000000000000000000000000000000000000000000000000006a0bb0",
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff95ddc0",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            )
+            .into(),
+        ));
+    let input = [euler, erc, event_log(&uniswap_v4::SWAP, 2, 0, 0)];
+    let (rows, counts) = derived(&eulerswap::SWAP, &input);
+    assert_eq!((counts.candidates, counts.rows), (1, 1));
+    let row = |name| cell(&rows, name, 0);
+    assert_eq!(row("sender"), "0xfd8a0154dbb4169c3b77707854223ccfc2733bd7");
+    assert_eq!(row("to"), "0x1f98400000000000000000000000000000000004");
+    assert_eq!(row("amount0_in"), "0");
+    assert_eq!(row("amount1_in"), "23684577");
+    assert_eq!(row("amount0_out"), "23665159");
+    assert_eq!(row("amount1_out"), "0");
+    assert_eq!(row("reserve0"), "407128813");
+    assert_eq!(row("reserve1"), "1592597652");
+
+    let (rows, counts) = derived(&erc4626_hook::HOOK_SWAP, &input);
+    assert_eq!((counts.candidates, counts.rows), (1, 1));
+    let row = |name| cell(&rows, name, 0);
+    assert_eq!(row("pool_id"), id);
+    assert_eq!(row("sender"), "0xfd8a0154dbb4169c3b77707854223ccfc2733bd7");
+    assert_eq!(row("amount0"), "6949808");
+    assert_eq!(row("amount1"), "-6955584");
+    assert_eq!(row("hook_lp_fee_amount0"), "0");
+    assert_eq!(row("hook_lp_fee_amount1"), "0");
+    assert_eq!(derived(&uniswap_v4::SWAP, &input).1.rows, 1);
 }
 
 #[test]

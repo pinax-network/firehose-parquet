@@ -100,6 +100,10 @@ Generated from the table specifications of `fireparq derive` (`fireparq_derive::
 | [`traderjoe_lb_pair_evt_composition_fees`](#traderjoe_lb_pair_evt_composition_fees) | 1 | `(block_num, block_index)` | 16 | `logs` and `transactions` |
 | [`traderjoe_lb_factory_evt_lb_pair_created`](#traderjoe_lb_factory_evt_lb_pair_created) | 1 | `(block_num, block_index)` | 17 | `logs` and `transactions` |
 | [`woofi_woo_pp_v2_evt_woo_swap`](#woofi_woo_pp_v2_evt_woo_swap) | 1 | `(block_num, block_index)` | 21 | `logs` and `transactions` |
+| [`velodrome_slipstream_factory_evt_pool_created`](#velodrome_slipstream_factory_evt_pool_created) | 1 | `(block_num, block_index)` | 16 | `logs` and `transactions` |
+| [`eulerswap_pool_evt_swap`](#eulerswap_pool_evt_swap) | 1 | `(block_num, block_index)` | 20 | `logs` and `transactions` |
+| [`erc4626_hook_evt_hook_swap`](#erc4626_hook_evt_hook_swap) | 1 | `(block_num, block_index)` | 18 | `logs` and `transactions` |
+| [`pancakeswap_v3_pool_evt_swap`](#pancakeswap_v3_pool_evt_swap) | 1 | `(block_num, block_index)` | 21 | `logs` and `transactions` |
 
 ## `uniswap_v1_exchange_evt_token_purchase`
 
@@ -3385,5 +3389,180 @@ WOOFi WooPPV2 `WooSwap(address indexed fromToken, address indexed toToken, uint2
 - `address_length`: `address` is 20 bytes.
 - `topic_length`: `topic1`, `topic2` and `topic3` are 32 bytes each.
 - `data_length`: `data` is exactly 192 bytes, one ABI word for each of the event's 6 parameters that are not indexed. NULL `data` is empty data.
+- `encoding`: each parameter's word is the ABI encoding of its type: an `address` starts with 12 zero bytes, a `uint<N>` has no bit set above its N, and an `int<N>` is sign-extended from its N bits. A word that is not is not cut to a value.
+- A candidate whose transaction is not in `transactions` fails the date. So does an `address`, a topic or `data` that is not `0x` hex, or a NULL in a column the raw lake declares NOT NULL, once the rules reach it, that is, in a candidate no earlier rule rejected. A candidate an earlier rule rejected is counted under that rule, whatever the values it was not read for hold. No row is derived with a NULL in place of a value the rules could not read.
+
+## `velodrome_slipstream_factory_evt_pool_created`
+
+Velodrome Slipstream Factory `PoolCreated(address indexed token0, address indexed token1, int24 indexed tickSpacing, address pool)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. The factory created a concentrated liquidity pool. Use the factory's `contract_address` for attribution and join `pool` to the emitting contract in `uniswap_v3_pool_evt_swap`. The event omits the swap fee.
+
+- Decoder version: 1.
+- Key: `(block_num, block_index)`.
+- Derived from `logs`, at most one row from each of its rows, joined to `transactions` on `block_num` and `logs.tx_index` = `transactions.index`.
+- Columns read of `logs`: `block_num`, `block_id`, `timestamp`, `tx_hash`, `tx_index`, `log_index`, `block_index`, `address`, `topic0`, `topic1`, `topic2`, `topic3`, `data` and `ordinal`.
+- Columns read of `transactions`: `block_num`, `index`, `from`, `to`, `status` and `begin_ordinal`.
+- Pushed into the read of `logs`: `topic0 = '0xab0d57f0df537bb25e80245ef7748fa62353808c54d6e528a9dd20887aed9ac2'`.
+
+| Column | Type | Nullable | From | Description |
+|---|---|---|---|---|
+| `block_num` | `long` | no | `logs.block_num` | Block number. |
+| `block_id` | `string` (hex) | no | `logs.block_id` | Hash of the block, copied from the source. |
+| `timestamp` | `timestamp` | no | `logs.timestamp` | Block time, UTC, copied from the source (whole milliseconds, stored in microseconds). Rows are in block order, never ordered by this. |
+| `tx_hash` | `string` (hex) | no | `logs.tx_hash` | Hash of the transaction that emitted the log. |
+| `tx_index` | `long` | no | `logs.tx_index` | Position of the transaction in its block. |
+| `log_index` | `long` | no | `logs.log_index` | Index of the log within its transaction (Firehose `Log.index`). It counts the logs of reverted calls too, so it has gaps and is not unique within a block. |
+| `block_index` | `long` | no | `logs.block_index` | Index of the log within its block: the JSON-RPC `logIndex`. With `block_num` it is the key of the source's `logs` row. |
+| `ordinal` | `long` | no | `logs.ordinal` | Firehose execution ordinal of the log within its block: it orders the row against the calls and the other logs of its block. |
+| `contract_address` | `string` (hex) | no | `logs.address` | The contract that emitted the event. It is not checked against any list: a row is a log with the event's signature and shape, whatever contract emitted it. |
+| `token0` | `string` (hex) | no | `logs.topic1` | The pool's first token. The event's `address indexed token0`: `topic1`, its last 20 bytes, as `0x` and lowercase hex. |
+| `token1` | `string` (hex) | no | `logs.topic2` | The pool's second token. The event's `address indexed token1`: `topic2`, its last 20 bytes, as `0x` and lowercase hex. |
+| `tick_spacing` | `long` (int24) | no | `logs.topic3` | The spacing between usable ticks. The event's `int24 indexed tickSpacing`: `topic3`, the number. |
+| `pool` | `string` (hex) | no | `logs.data` | The pool deployed by this factory. The event's `address pool`: bytes 0 to 31 of `data`, its last 20 bytes, as `0x` and lowercase hex. |
+| `tx_from` | `string` (hex) | no | `transactions.from` | Sender of the transaction. |
+| `tx_to` | `string` (hex) | no | `transactions.to` | Recipient of the transaction; for a contract-creation transaction, the contract it created. |
+| `date` | `date` (partition) | no | the source row's `date` partition | Partition column: the UTC date of the block time, the `date` partition of the source row. Stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
+
+### Rules of `velodrome_slipstream_factory_evt_pool_created`
+
+- A candidate is a `logs` row whose `topic0` is `0xab0d57f0df537bb25e80245ef7748fa62353808c54d6e528a9dd20887aed9ac2`, the signature of `PoolCreated(address,address,int24,address)`, compared as text. It is the one condition pushed into the read of `logs`. The contract that emitted the log is no condition.
+- `tx_status`: the row's transaction, the `transactions` row with the same `block_num` and `index = tx_index`, has `status = 'SUCCEEDED'`. The raw `logs` table is not filtered by transaction status.
+- `topics`: `topic1`, `topic2` and `topic3` are set: the log has four topics, the signature and the event's three indexed parameters. A log with the same signature and fewer topics is another event.
+- `address_length`: `address` is 20 bytes.
+- `topic_length`: `topic1`, `topic2` and `topic3` are 32 bytes each.
+- `data_length`: `data` is exactly 32 bytes, one ABI word for the event's one parameter that is not indexed. NULL `data` is empty data.
+- `encoding`: each parameter's word is the ABI encoding of its type: an `address` starts with 12 zero bytes, a `uint<N>` has no bit set above its N, and an `int<N>` is sign-extended from its N bits. A word that is not is not cut to a value.
+- A candidate whose transaction is not in `transactions` fails the date. So does an `address`, a topic or `data` that is not `0x` hex, or a NULL in a column the raw lake declares NOT NULL, once the rules reach it, that is, in a candidate no earlier rule rejected. A candidate an earlier rule rejected is counted under that rule, whatever the values it was not read for hold. No row is derived with a NULL in place of a value the rules could not read.
+
+## `eulerswap_pool_evt_swap`
+
+EulerSwap Pool `Swap(address indexed sender, uint256 amount0In, uint256 amount1In, uint256 amount0Out, uint256 amount1Out, uint112 reserve0, uint112 reserve1, address indexed to)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. A direct swap or a swap through the pool's Uniswap V4 hook. The pool reports inputs after fees and its new reserves.
+
+- Decoder version: 1.
+- Key: `(block_num, block_index)`.
+- Derived from `logs`, at most one row from each of its rows, joined to `transactions` on `block_num` and `logs.tx_index` = `transactions.index`.
+- Columns read of `logs`: `block_num`, `block_id`, `timestamp`, `tx_hash`, `tx_index`, `log_index`, `block_index`, `address`, `topic0`, `topic1`, `topic2`, `topic3`, `data` and `ordinal`.
+- Columns read of `transactions`: `block_num`, `index`, `from`, `to`, `status` and `begin_ordinal`.
+- Pushed into the read of `logs`: `topic0 = '0x4813b0ad1586a6c47f088a07b488c1eadc58e7e7a9c3f1a71b3f33c5379133aa'`.
+
+| Column | Type | Nullable | From | Description |
+|---|---|---|---|---|
+| `block_num` | `long` | no | `logs.block_num` | Block number. |
+| `block_id` | `string` (hex) | no | `logs.block_id` | Hash of the block, copied from the source. |
+| `timestamp` | `timestamp` | no | `logs.timestamp` | Block time, UTC, copied from the source (whole milliseconds, stored in microseconds). Rows are in block order, never ordered by this. |
+| `tx_hash` | `string` (hex) | no | `logs.tx_hash` | Hash of the transaction that emitted the log. |
+| `tx_index` | `long` | no | `logs.tx_index` | Position of the transaction in its block. |
+| `log_index` | `long` | no | `logs.log_index` | Index of the log within its transaction (Firehose `Log.index`). It counts the logs of reverted calls too, so it has gaps and is not unique within a block. |
+| `block_index` | `long` | no | `logs.block_index` | Index of the log within its block: the JSON-RPC `logIndex`. With `block_num` it is the key of the source's `logs` row. |
+| `ordinal` | `long` | no | `logs.ordinal` | Firehose execution ordinal of the log within its block: it orders the row against the calls and the other logs of its block. |
+| `contract_address` | `string` (hex) | no | `logs.address` | The contract that emitted the event. It is not checked against any list: a row is a log with the event's signature and shape, whatever contract emitted it. |
+| `sender` | `string` (hex) | no | `logs.topic1` | The swap initiator, or the router for a hook swap. The event's `address indexed sender`: `topic1`, its last 20 bytes, as `0x` and lowercase hex. |
+| `amount0_in` | `string` (uint256) | no | `logs.data` | Asset0 received after fees, in raw units. The event's `uint256 amount0In`: bytes 0 to 31 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `amount1_in` | `string` (uint256) | no | `logs.data` | Asset1 received after fees, in raw units. The event's `uint256 amount1In`: bytes 32 to 63 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `amount0_out` | `string` (uint256) | no | `logs.data` | Asset0 paid out, in raw units. The event's `uint256 amount0Out`: bytes 64 to 95 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `amount1_out` | `string` (uint256) | no | `logs.data` | Asset1 paid out, in raw units. The event's `uint256 amount1Out`: bytes 96 to 127 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `reserve0` | `string` (uint112) | no | `logs.data` | The new reserve of asset0, in raw units. The event's `uint112 reserve0`: bytes 128 to 159 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `reserve1` | `string` (uint112) | no | `logs.data` | The new reserve of asset1, in raw units. The event's `uint112 reserve1`: bytes 160 to 191 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `to` | `string` (hex) | no | `logs.topic2` | The recipient, or the PoolManager for a hook swap. The event's `address indexed to`: `topic2`, its last 20 bytes, as `0x` and lowercase hex. |
+| `tx_from` | `string` (hex) | no | `transactions.from` | Sender of the transaction. |
+| `tx_to` | `string` (hex) | no | `transactions.to` | Recipient of the transaction; for a contract-creation transaction, the contract it created. |
+| `date` | `date` (partition) | no | the source row's `date` partition | Partition column: the UTC date of the block time, the `date` partition of the source row. Stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
+
+### Rules of `eulerswap_pool_evt_swap`
+
+- A candidate is a `logs` row whose `topic0` is `0x4813b0ad1586a6c47f088a07b488c1eadc58e7e7a9c3f1a71b3f33c5379133aa`, the signature of `Swap(address,uint256,uint256,uint256,uint256,uint112,uint112,address)`, compared as text. It is the one condition pushed into the read of `logs`. The contract that emitted the log is no condition.
+- `tx_status`: the row's transaction, the `transactions` row with the same `block_num` and `index = tx_index`, has `status = 'SUCCEEDED'`. The raw `logs` table is not filtered by transaction status.
+- `topics`: `topic1` and `topic2` are set and `topic3` is NULL: the log has exactly three topics, the signature and the event's two indexed parameters. A log with the same signature and another number of topics is another event.
+- `address_length`: `address` is 20 bytes.
+- `topic_length`: `topic1` and `topic2` are 32 bytes each.
+- `data_length`: `data` is exactly 192 bytes, one ABI word for each of the event's 6 parameters that are not indexed. NULL `data` is empty data.
+- `encoding`: each parameter's word is the ABI encoding of its type: an `address` starts with 12 zero bytes, a `uint<N>` has no bit set above its N, and an `int<N>` is sign-extended from its N bits. A word that is not is not cut to a value.
+- A candidate whose transaction is not in `transactions` fails the date. So does an `address`, a topic or `data` that is not `0x` hex, or a NULL in a column the raw lake declares NOT NULL, once the rules reach it, that is, in a candidate no earlier rule rejected. A candidate an earlier rule rejected is counted under that rule, whatever the values it was not read for hold. No row is derived with a NULL in place of a value the rules could not read.
+
+## `erc4626_hook_evt_hook_swap`
+
+ERC4626 Hook `HookSwap(bytes32 indexed poolId, address indexed sender, int128 amount0, int128 amount1, uint128 hookLPfeeAmount0, uint128 hookLPfeeAmount1)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. The hook executed a swap outside the default pool math. Other hooks can emit this signature. Verify the emitter and pool against the PoolManager's `Initialize` event before attributing a trade.
+
+- Decoder version: 1.
+- Key: `(block_num, block_index)`.
+- Derived from `logs`, at most one row from each of its rows, joined to `transactions` on `block_num` and `logs.tx_index` = `transactions.index`.
+- Columns read of `logs`: `block_num`, `block_id`, `timestamp`, `tx_hash`, `tx_index`, `log_index`, `block_index`, `address`, `topic0`, `topic1`, `topic2`, `topic3`, `data` and `ordinal`.
+- Columns read of `transactions`: `block_num`, `index`, `from`, `to`, `status` and `begin_ordinal`.
+- Pushed into the read of `logs`: `topic0 = '0x365f10e9e7ce45d7acfd986c42e0b666f8af282e440e6dafc78c1f2b2f786760'`.
+
+| Column | Type | Nullable | From | Description |
+|---|---|---|---|---|
+| `block_num` | `long` | no | `logs.block_num` | Block number. |
+| `block_id` | `string` (hex) | no | `logs.block_id` | Hash of the block, copied from the source. |
+| `timestamp` | `timestamp` | no | `logs.timestamp` | Block time, UTC, copied from the source (whole milliseconds, stored in microseconds). Rows are in block order, never ordered by this. |
+| `tx_hash` | `string` (hex) | no | `logs.tx_hash` | Hash of the transaction that emitted the log. |
+| `tx_index` | `long` | no | `logs.tx_index` | Position of the transaction in its block. |
+| `log_index` | `long` | no | `logs.log_index` | Index of the log within its transaction (Firehose `Log.index`). It counts the logs of reverted calls too, so it has gaps and is not unique within a block. |
+| `block_index` | `long` | no | `logs.block_index` | Index of the log within its block: the JSON-RPC `logIndex`. With `block_num` it is the key of the source's `logs` row. |
+| `ordinal` | `long` | no | `logs.ordinal` | Firehose execution ordinal of the log within its block: it orders the row against the calls and the other logs of its block. |
+| `contract_address` | `string` (hex) | no | `logs.address` | The contract that emitted the event. It is not checked against any list: a row is a log with the event's signature and shape, whatever contract emitted it. |
+| `pool_id` | `string` (hex) | no | `logs.topic1` | The Uniswap V4 pool ID. The event's `bytes32 indexed poolId`: `topic1`, the 32 bytes, as `0x` and lowercase hex. |
+| `sender` | `string` (hex) | no | `logs.topic2` | The caller that initiated the swap. The event's `address indexed sender`: `topic2`, its last 20 bytes, as `0x` and lowercase hex. |
+| `amount0` | `string` (int128) | no | `logs.data` | Currency0 in raw units, positive for input and negative for output. The event's `int128 amount0`: bytes 0 to 31 of `data`, the number as an exact decimal, `-` before a negative one, without leading zeros (`0` for zero). |
+| `amount1` | `string` (int128) | no | `logs.data` | Currency1 in raw units, positive for input and negative for output. The event's `int128 amount1`: bytes 32 to 63 of `data`, the number as an exact decimal, `-` before a negative one, without leading zeros (`0` for zero). |
+| `hook_lp_fee_amount0` | `string` (uint128) | no | `logs.data` | Liquidity provider fee in raw units of currency0. The event's `uint128 hookLPfeeAmount0`: bytes 64 to 95 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `hook_lp_fee_amount1` | `string` (uint128) | no | `logs.data` | Liquidity provider fee in raw units of currency1. The event's `uint128 hookLPfeeAmount1`: bytes 96 to 127 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `tx_from` | `string` (hex) | no | `transactions.from` | Sender of the transaction. |
+| `tx_to` | `string` (hex) | no | `transactions.to` | Recipient of the transaction; for a contract-creation transaction, the contract it created. |
+| `date` | `date` (partition) | no | the source row's `date` partition | Partition column: the UTC date of the block time, the `date` partition of the source row. Stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
+
+### Rules of `erc4626_hook_evt_hook_swap`
+
+- A candidate is a `logs` row whose `topic0` is `0x365f10e9e7ce45d7acfd986c42e0b666f8af282e440e6dafc78c1f2b2f786760`, the signature of `HookSwap(bytes32,address,int128,int128,uint128,uint128)`, compared as text. It is the one condition pushed into the read of `logs`. The contract that emitted the log is no condition.
+- `tx_status`: the row's transaction, the `transactions` row with the same `block_num` and `index = tx_index`, has `status = 'SUCCEEDED'`. The raw `logs` table is not filtered by transaction status.
+- `topics`: `topic1` and `topic2` are set and `topic3` is NULL: the log has exactly three topics, the signature and the event's two indexed parameters. A log with the same signature and another number of topics is another event.
+- `address_length`: `address` is 20 bytes.
+- `topic_length`: `topic1` and `topic2` are 32 bytes each.
+- `data_length`: `data` is exactly 128 bytes, one ABI word for each of the event's 4 parameters that are not indexed. NULL `data` is empty data.
+- `encoding`: each parameter's word is the ABI encoding of its type: an `address` starts with 12 zero bytes, a `uint<N>` has no bit set above its N, and an `int<N>` is sign-extended from its N bits. A word that is not is not cut to a value.
+- A candidate whose transaction is not in `transactions` fails the date. So does an `address`, a topic or `data` that is not `0x` hex, or a NULL in a column the raw lake declares NOT NULL, once the rules reach it, that is, in a candidate no earlier rule rejected. A candidate an earlier rule rejected is counted under that rule, whatever the values it was not read for hold. No row is derived with a NULL in place of a value the rules could not read.
+
+## `pancakeswap_v3_pool_evt_swap`
+
+PancakeSwap V3 Pool `Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint128 protocolFeesToken0, uint128 protocolFeesToken1)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. A swap through a pool. Join the emitter to the approved factory's PoolCreated in `uniswap_v3_factory_evt_pool_created`. The two protocol fees are already accounted for in the swap amounts.
+
+- Decoder version: 1.
+- Key: `(block_num, block_index)`.
+- Derived from `logs`, at most one row from each of its rows, joined to `transactions` on `block_num` and `logs.tx_index` = `transactions.index`.
+- Columns read of `logs`: `block_num`, `block_id`, `timestamp`, `tx_hash`, `tx_index`, `log_index`, `block_index`, `address`, `topic0`, `topic1`, `topic2`, `topic3`, `data` and `ordinal`.
+- Columns read of `transactions`: `block_num`, `index`, `from`, `to`, `status` and `begin_ordinal`.
+- Pushed into the read of `logs`: `topic0 = '0x19b47279256b2a23a1665c810c8d55a1758940ee09377d4f8d26497a3577dc83'`.
+
+| Column | Type | Nullable | From | Description |
+|---|---|---|---|---|
+| `block_num` | `long` | no | `logs.block_num` | Block number. |
+| `block_id` | `string` (hex) | no | `logs.block_id` | Hash of the block, copied from the source. |
+| `timestamp` | `timestamp` | no | `logs.timestamp` | Block time, UTC, copied from the source (whole milliseconds, stored in microseconds). Rows are in block order, never ordered by this. |
+| `tx_hash` | `string` (hex) | no | `logs.tx_hash` | Hash of the transaction that emitted the log. |
+| `tx_index` | `long` | no | `logs.tx_index` | Position of the transaction in its block. |
+| `log_index` | `long` | no | `logs.log_index` | Index of the log within its transaction (Firehose `Log.index`). It counts the logs of reverted calls too, so it has gaps and is not unique within a block. |
+| `block_index` | `long` | no | `logs.block_index` | Index of the log within its block: the JSON-RPC `logIndex`. With `block_num` it is the key of the source's `logs` row. |
+| `ordinal` | `long` | no | `logs.ordinal` | Firehose execution ordinal of the log within its block: it orders the row against the calls and the other logs of its block. |
+| `contract_address` | `string` (hex) | no | `logs.address` | The contract that emitted the event. It is not checked against any list: a row is a log with the event's signature and shape, whatever contract emitted it. |
+| `sender` | `string` (hex) | no | `logs.topic1` | The pool's caller. The event's `address indexed sender`: `topic1`, its last 20 bytes, as `0x` and lowercase hex. |
+| `recipient` | `string` (hex) | no | `logs.topic2` | The recipient of the swap output. The event's `address indexed recipient`: `topic2`, its last 20 bytes, as `0x` and lowercase hex. |
+| `amount0` | `string` (int256) | no | `logs.data` | Signed change in token0 balance. Positive is input. The event's `int256 amount0`: bytes 0 to 31 of `data`, the number as an exact decimal, `-` before a negative one, without leading zeros (`0` for zero). |
+| `amount1` | `string` (int256) | no | `logs.data` | Signed change in token1 balance. Positive is input. The event's `int256 amount1`: bytes 32 to 63 of `data`, the number as an exact decimal, `-` before a negative one, without leading zeros (`0` for zero). |
+| `sqrt_price_x96` | `string` (uint160) | no | `logs.data` | The square root of the pool price after the swap, scaled by 2^96. The event's `uint160 sqrtPriceX96`: bytes 64 to 95 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `liquidity` | `string` (uint128) | no | `logs.data` | The pool's in-range liquidity after the swap. The event's `uint128 liquidity`: bytes 96 to 127 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `tick` | `long` (int24) | no | `logs.data` | The tick after the swap. The event's `int24 tick`: bytes 128 to 159 of `data`, the number. |
+| `protocol_fees_token0` | `string` (uint128) | no | `logs.data` | Protocol fee in raw units of token0. The event's `uint128 protocolFeesToken0`: bytes 160 to 191 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `protocol_fees_token1` | `string` (uint128) | no | `logs.data` | Protocol fee in raw units of token1. The event's `uint128 protocolFeesToken1`: bytes 192 to 223 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `tx_from` | `string` (hex) | no | `transactions.from` | Sender of the transaction. |
+| `tx_to` | `string` (hex) | no | `transactions.to` | Recipient of the transaction; for a contract-creation transaction, the contract it created. |
+| `date` | `date` (partition) | no | the source row's `date` partition | Partition column: the UTC date of the block time, the `date` partition of the source row. Stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
+
+### Rules of `pancakeswap_v3_pool_evt_swap`
+
+- A candidate is a `logs` row whose `topic0` is `0x19b47279256b2a23a1665c810c8d55a1758940ee09377d4f8d26497a3577dc83`, the signature of `Swap(address,address,int256,int256,uint160,uint128,int24,uint128,uint128)`, compared as text. It is the one condition pushed into the read of `logs`. The contract that emitted the log is no condition.
+- `tx_status`: the row's transaction, the `transactions` row with the same `block_num` and `index = tx_index`, has `status = 'SUCCEEDED'`. The raw `logs` table is not filtered by transaction status.
+- `topics`: `topic1` and `topic2` are set and `topic3` is NULL: the log has exactly three topics, the signature and the event's two indexed parameters. A log with the same signature and another number of topics is another event.
+- `address_length`: `address` is 20 bytes.
+- `topic_length`: `topic1` and `topic2` are 32 bytes each.
+- `data_length`: `data` is exactly 224 bytes, one ABI word for each of the event's 7 parameters that are not indexed. NULL `data` is empty data.
 - `encoding`: each parameter's word is the ABI encoding of its type: an `address` starts with 12 zero bytes, a `uint<N>` has no bit set above its N, and an `int<N>` is sign-extended from its N bits. A word that is not is not cut to a value.
 - A candidate whose transaction is not in `transactions` fails the date. So does an `address`, a topic or `data` that is not `0x` hex, or a NULL in a column the raw lake declares NOT NULL, once the rules reach it, that is, in a candidate no earlier rule rejected. A candidate an earlier rule rejected is counted under that rule, whatever the values it was not read for hold. No row is derived with a NULL in place of a value the rules could not read.
