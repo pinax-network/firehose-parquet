@@ -223,8 +223,11 @@ fields, acceptance, venue, pool keys, ordered assets, direction and raw
 quantities. Include a competing factory, out-of-order registration and
 ambiguous amounts. Resolve differences and report coverage gaps before
 approving the affected venue. Reusing complete input histories avoids
-redecoding them. A changed manifest still requires a
-[replacement root and aggregate replay](swaps.md#adding-a-protocol).
+redecoding them. A changed manifest requires [rebuilding the affected
+registries and aggregates](swaps.md#adding-a-protocol) under one policy.
+Protect served data. For unpublished staging, follow the operator's
+approved reset procedure. A new ABI or coverage revision alone does
+not require another bucket generation.
 
 ```bash
 cargo test -p fireparq-derive --lib --locked
