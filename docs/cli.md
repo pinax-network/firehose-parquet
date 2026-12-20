@@ -381,8 +381,8 @@ Run these three jobs on a schedule beside `build`. Each resumes from its
 tables' Delta logs without taking a lock.
 
 [`swaps`](swaps.md) takes the same roots as `protocols`. It reads decoded
-events from that Protocols root and appends any needed registries and `swaps`
-there. Supply `--factories FILE` and one closed UTC day with `--date YYYY-MM-DD`.
+events from that Protocols root and appends the family registries, `pools`
+and `swaps` there. Supply `--factories FILE` and one closed UTC day with `--date YYYY-MM-DD`.
 Leave table selection, balance, tuning and adoption options unset. The
 [local example](swaps.md#local-example) uses synthetic factories.
 

@@ -21,8 +21,9 @@ use sha2::{Digest, Sha256};
 use crate::source::{parse_date, Pinned, Source};
 use crate::Config;
 
-// Each network has its own Protocols root and one execution table.
+// Stable table names are scoped to each network's Protocols root.
 const SWAPS: &str = "swaps";
+const POOLS: &str = "pools";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -260,28 +261,13 @@ impl Plan {
     }
 }
 
-fn fingerprint(
-    plans: &[Plan],
-    registries: &[Option<delta::Output>],
-    through: NaiveDate,
-    head: i64,
-) -> Result<i64> {
-    let identities = registries
-        .iter()
-        .flatten()
-        .map(|registry| registry.registry_identity(head))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(digest(
-        plans
+fn fingerprint(plans: &[Plan], through: NaiveDate) -> i64 {
+    digest(plans.iter().flat_map(|p| {
+        p.creations
             .iter()
-            .flat_map(|p| {
-                p.creations
-                    .iter()
-                    .chain(&p.swaps)
-                    .map(|input| input.digest(through))
-            })
-            .chain(identities),
-    ))
+            .chain(&p.swaps)
+            .map(|input| input.digest(through))
+    }))
 }
 
 struct Run<'a> {
@@ -298,9 +284,14 @@ struct Run<'a> {
 impl Run<'_> {
     // Preflight all registry logs before appending any rows. A previous
     // publication guarantees that each registry already covers its head.
-    async fn open_registry(&self, plan: &Plan, previous: Option<i64>) -> Result<delta::Output> {
+    async fn open_registry(
+        &self,
+        plan: &Plan,
+        previous: Option<i64>,
+        pool_head: Option<i64>,
+    ) -> Result<delta::Output> {
         let name = format!("{}_pools", plan.family.protocol());
-        if previous.is_some() {
+        if previous.is_some() || pool_head.is_some() {
             ensure!(
                 delta::exists(self.config, &name).await?,
                 "missing registry {name}"
@@ -447,6 +438,10 @@ impl Run<'_> {
         } else {
             // The swaps log is always created before any registry. Losing
             // it cannot be treated as permission to start a new history.
+            ensure!(
+                !delta::exists(self.config, POOLS).await?,
+                "pools exists without swaps, restore the matching outputs"
+            );
             for family in deployments.keys().filter(|f| f.execution_type() == "pool") {
                 let name = format!("{}_pools", family.protocol());
                 ensure!(
@@ -560,7 +555,7 @@ impl Run<'_> {
                 table
             }
         };
-        let published = if let Some(p) = output.progress {
+        if let Some(p) = output.progress {
             let through = self
                 .pin
                 .dates
@@ -568,30 +563,50 @@ impl Run<'_> {
                 .context("missing swap head")?
                 .date;
             ensure!(
-                through <= self.date,
+                through <= self.date && output.digest == Some(fingerprint(&plans, through)),
                 "changed or regressed swap inputs, rebuild required"
             );
             ensure!(
                 through == self.date || p.head.checked_add(1) == Some(range.first),
                 "refusing a gap after {through}"
             );
-            Some((p.head, through))
-        } else {
-            None
-        };
-        let previous = published.map(|(head, _)| head);
+        }
+        let previous = output.progress.map(|p| p.head);
+        if previous.is_some() {
+            ensure!(
+                delta::exists(self.config, POOLS).await?,
+                "missing pools, restore the matching outputs or rebuild in a fresh Protocols root"
+            );
+        }
+        let pool_start = plans
+            .iter()
+            .filter(|plan| plan.family.execution_type() == "pool")
+            .map(|plan| plan.start)
+            .fold(first, i64::min);
+        let mut pools = delta::Output::open(
+            self.config,
+            self.pin,
+            POOLS,
+            &self.policy,
+            self.release.as_deref(),
+            &rows::columns(Kind::Creation),
+            pool_start,
+        )
+        .await?;
+        let pool_head = pools.progress.map(|p| p.head);
         let mut registries = Vec::with_capacity(plans.len());
         for plan in &plans {
             registries.push(if plan.family.execution_type() == "pool" {
-                Some(self.open_registry(plan, previous).await?)
+                Some(self.open_registry(plan, previous, pool_head).await?)
             } else {
                 None
             });
         }
-        if let Some((head, through)) = published {
-            ensure!(
-                output.digest == Some(fingerprint(&plans, &registries, through, head)?),
-                "changed registry history or swap inputs, rebuild required"
+        pools.check_pools(&registries, pool_start, previous, self.last)?;
+        if previous == Some(self.last) || pool_head == Some(self.last) {
+            self.log.emit(
+                "table",
+                json!({"table":POOLS,"state":"unchanged","date":self.date.to_string()}),
             );
         }
         if previous == Some(self.last) {
@@ -698,12 +713,19 @@ impl Run<'_> {
                     .emit("family", json!({"protocol":plan.family,"counts":counts}));
             }
         }
+        if pool_head != Some(self.last) {
+            let rows = pools.publish_pools(&registries, self.last, self.id).await?;
+            self.log.emit(
+                "table",
+                json!({"table":POOLS,"state":"ok","date":self.date.to_string(),"rows":rows}),
+            );
+        }
         output
             .publish(
                 first,
                 low,
                 self.last,
-                fingerprint(&plans, &registries, self.date, self.last)?,
+                fingerprint(&plans, self.date),
                 self.id,
             )
             .await?;

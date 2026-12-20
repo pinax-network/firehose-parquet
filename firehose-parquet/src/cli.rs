@@ -673,8 +673,8 @@ Example:
     /// transfers and can project balances from Extended Firehose blocks.
     /// Daily reads those balances and writes account-sorted intervals in
     /// the same Core root. Protocols writes one table per DEX event into
-    /// a separate root. Swaps normalizes approved execution events in
-    /// that same root for one closed UTC day. See docs/swaps.md.
+    /// a separate root. The swaps job writes pools and normalized executions
+    /// in that same root for one closed UTC day. See docs/swaps.md.
     /// Core and Protocols process the newest blocks first, then history,
     /// newest date first, a bounded amount per run. A run takes no lock and leaves
     /// nothing to release when it is killed: every commit is one conditional

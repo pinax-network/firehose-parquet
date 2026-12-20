@@ -1,6 +1,8 @@
 //! Build a local lake from a loopback Firehose, decode the receipt events,
 //! then read the pool registries and individual swap legs through Delta.
 
+#[path = "derive_swaps/combined.rs"]
+mod combined;
 mod common;
 #[path = "derive_swaps/curve.rs"]
 mod curve;
@@ -8,8 +10,6 @@ mod curve;
 mod direct;
 #[path = "derive_swaps/registrations.rs"]
 mod registrations;
-#[path = "derive_swaps/registries.rs"]
-mod registries;
 
 use common::derive::{
     build, chain, derive_job, Build, DerivedTable, ProtoChain, Run, Scratch, U256_MAX,
@@ -435,7 +435,7 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
 
     manifest(&dir, "base", 0xf2);
     assert_refused(&dir, TRADED).await;
-    for name in ["swaps", "uniswap_v2_pools", "uniswap_v3_pools"] {
+    for name in ["swaps", "pools", "uniswap_v2_pools", "uniswap_v3_pools"] {
         assert!(!DerivedTable::exists(&protocols, name).await, "{name}");
     }
     manifest(&dir, "mainnet", 0xf2);
@@ -494,10 +494,12 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
         "creation",
         [address(0x08), address(0x22)],
     );
-    assert_eq!(pools.progress.expect_first(), 100);
-    assert_eq!(pools.progress.low_date().as_deref(), Some(CREATED));
+    let combined = DerivedTable::open(&protocols, "pools").await;
+    assert_eq!(combined.progress.expect_first(), 100);
+    assert_eq!(combined.progress.low_date().as_deref(), Some(CREATED));
     assert_eq!(swaps.progress.expect_first(), 101);
-    assert!(!protocols.dir().join("pools").exists());
+    assert_eq!(combined.rows_of(CREATED).await, registry);
+    assert_eq!(combined.rows_of(TRADED).await, v3_registry);
     derive(&dir, TRADED).await.assert_ok();
     // A new allowlist would accept the spoofed pair instead.
     manifest(&dir, "mainnet", 0xff);
@@ -506,7 +508,7 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
     assert_refused(&dir, NEXT).await; // Raw has not crossed midnight.
     build(&lake, dir.path(), &blocks, &how).await;
     assert_refused(&dir, NEXT).await; // Protocols has not caught up yet.
-    for before in [&pairs, &pools, &v3_pools, &swaps] {
+    for before in [&pairs, &pools, &v3_pools, &combined, &swaps] {
         let after = DerivedTable::open(&protocols, &before.name).await;
         assert_eq!(after.version, before.version, "{}", before.name);
         assert_eq!(after.rows().await, before.rows().await, "{}", before.name);
@@ -532,7 +534,7 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
             .unwrap()
             .contains("deployment policy changed"));
         assert!(!DerivedTable::exists(&protocols, "kyber_elastic_pools").await);
-        for before in [&pools, &v3_pools, &swaps] {
+        for before in [&pools, &v3_pools, &combined, &swaps] {
             let after = DerivedTable::open(&protocols, &before.name).await;
             assert_eq!(after.version, before.version);
             assert_eq!(after.rows().await, before.rows().await);
@@ -554,11 +556,12 @@ async fn swaps_resolve_prior_and_same_day_pools_and_replay_without_a_commit() {
         "creation",
         [address(0x11), address(0x33)],
     );
-    assert_eq!(extended.progress.head, Some(102));
-    let v3_after = DerivedTable::open(&protocols, "uniswap_v3_pools").await;
-    assert_eq!(v3_after.progress.head, Some(102));
-    assert_eq!(v3_after.rows().await, v3_registry);
-    assert!(!protocols.dir().join("pools").exists());
+    let all = DerivedTable::open(&protocols, "pools").await;
+    assert_eq!(all.progress.head, Some(102));
+    assert_eq!(all.dates(), [CREATED, TRADED, NEXT]);
+    assert_eq!(all.rows_of(CREATED).await, registry);
+    assert_eq!(all.rows_of(TRADED).await, v3_registry);
+    assert_eq!(all.rows_of(NEXT).await, new_pair);
     let appended = DerivedTable::open(&protocols, "swaps").await;
     assert_eq!(appended.dates(), [TRADED, NEXT]);
     assert_eq!(appended.rows_of(TRADED).await, rows);
@@ -773,6 +776,7 @@ async fn a_quiet_day_counts_exclusions_and_cannot_be_skipped() {
     manifest(&dir, "mainnet", 0xf2);
     assert_refused(&dir, CREATED).await;
     assert!(!DerivedTable::exists(&protocols, "swaps").await);
+    assert!(!DerivedTable::exists(&protocols, "pools").await);
     decode(&dir, V2_V3).await;
     derive(&dir, CREATED).await.assert_ok();
     assert_refused(&dir, NEXT).await;
@@ -786,19 +790,19 @@ async fn a_quiet_day_counts_exclusions_and_cannot_be_skipped() {
     let before = DerivedTable::open(&protocols, "swaps").await;
     assert_eq!(before.progress.head, Some(101));
     assert_eq!(before.dates(), [CREATED]);
-    let pools = DerivedTable::open(&protocols, "uniswap_v3_pools").await;
+    let pools = DerivedTable::open(&protocols, "pools").await;
     assert_eq!(pools.progress.head, Some(101));
     assert_eq!(pools.dates(), [CREATED]);
-    assert_eq!(pools.records_of(CREATED), 2);
+    assert_eq!(pools.records_of(CREATED), 3);
     let replay = derive(&dir, TRADED).await;
     replay.assert_ok();
     assert_eq!(replay.table("swaps")["state"], "unchanged");
     assert_eq!(
-        DerivedTable::open(&protocols, &pools.name).await.version,
+        DerivedTable::open(&protocols, "pools").await.version,
         pools.version
     );
     let offline = dir.path().join("offline");
-    for name in ["uniswap_v3_pools", "uniswap_v2_pools", "swaps"] {
+    for name in ["uniswap_v3_pools", "pools", "swaps"] {
         let missing = protocols.dir().join(name);
         std::fs::rename(&missing, &offline).unwrap();
         assert_refused(&dir, TRADED).await;
@@ -810,7 +814,7 @@ async fn a_quiet_day_counts_exclusions_and_cannot_be_skipped() {
     derive(&dir, NEXT).await.assert_ok();
     let after = DerivedTable::open(&protocols, "swaps").await;
     assert_eq!(after.version, before.version + 1);
-    let advanced = DerivedTable::open(&protocols, &pools.name).await;
+    let advanced = DerivedTable::open(&protocols, "pools").await;
     assert_eq!(advanced.version, pools.version + 1);
     assert_eq!(advanced.progress.head, Some(102));
     assert_eq!(advanced.files, pools.files);
@@ -841,7 +845,7 @@ async fn all_evm_adapters_share_a_single_day_and_resume_together() {
     build(
         &dir.lake(),
         dir.path(),
-        &registries::all_families(),
+        &combined::all_families(),
         &Build::of_chain("mainnet"),
     )
     .await;
@@ -911,19 +915,21 @@ async fn all_evm_adapters_share_a_single_day_and_resume_together() {
         let run = derive(&dir, date).await;
         run.assert_ok();
         assert_eq!(run.of("family").len(), 13);
-        assert!(!protocols.dir().join("pools").exists());
-        assert_eq!(run.of("inputs").len(), 13);
+        // All registries share the combined schema, even before the
+        // first observation in a directly approved pool.
+        let combined = DerivedTable::open(&protocols, "pools").await;
+        assert_eq!(combined.properties["fireparq.swaps.release"], "2.1");
+        assert_eq!(run.table("pools")["rows"], if date == NEXT { 4 } else { 7 });
         for input in run.of("inputs") {
             assert_eq!(input["release"], "2.1");
             let deployment = &input["deployments"][0];
             assert_eq!(deployment["first_swap_block"], 101);
             assert_eq!(deployment["first_swap_date"], TRADED);
         }
-        // All registries share one schema, including directly approved
-        // pools with no accepted swap yet.
-        let reference = DerivedTable::open(&protocols, "uniswap_v2_pools")
-            .await
-            .schema;
+        let reference = &combined.schema;
+        let union = combined.rows().await;
+        assert_eq!(union.len(), pool_count);
+        assert!(union.find(&[("pool", json!(address(0xaf)))]).is_empty());
         assert!(reference
             .iter()
             .any(|(name, _, nullable)| name == "assets" && !nullable));
@@ -935,8 +941,7 @@ async fn all_evm_adapters_share_a_single_day_and_resume_together() {
                 .iter()
                 .any(|(name, _, nullable)| name == column && *nullable));
         }
-        let mut registries = std::collections::BTreeMap::new();
-        let mut observed = 0;
+        let mut registries = Vec::new();
         for name in names {
             let table = format!("{name}_pools");
             assert_eq!(
@@ -946,22 +951,17 @@ async fn all_evm_adapters_share_a_single_day_and_resume_together() {
             );
             if !matches!(name, "cow" | "dodo") {
                 let family = DerivedTable::open(&protocols, &table).await;
-                assert_eq!(family.schema, reference, "{table}");
+                assert_eq!(&family.schema, reference, "{table}");
                 assert_eq!(family.properties["fireparq.swaps.release"], "2.1");
-                assert_eq!(family.partition_columns, ["date"]);
+                assert_eq!(family.partition_columns, combined.partition_columns);
                 let rows = family.rows().await;
-                let direct = matches!(name, "balancer" | "bancor" | "woofi" | "curvefi");
-                assert_eq!(rows.len(), usize::from(!direct || date == NEXT), "{table}");
-                if !rows.is_empty() {
-                    assert_eq!(rows.object(0)["protocol"], name);
-                    assert_ne!(rows.object(0)["pool"], address(0xaf));
+                assert_eq!(union.filter(|row| row["protocol"] == name), rows, "{table}");
+                if date == NEXT {
+                    assert_eq!(rows.len(), 1, "{table}");
                 }
-                observed += rows.len();
-                registries.insert(name, (rows, family.version));
+                registries.push((table, family.table_id, family.version));
             }
         }
-        assert_eq!(registries.len(), 11);
-        assert_eq!(observed, pool_count);
         let sources = run.of("coverage");
         assert_eq!(sources.len(), 14);
         assert_eq!(
@@ -974,51 +974,40 @@ async fn all_evm_adapters_share_a_single_day_and_resume_together() {
         assert_eq!(run.table("swaps")["rows"], expected);
         let output = DerivedTable::open(&protocols, "swaps").await;
         assert_eq!(output.properties["fireparq.swaps.release"], "2.1");
-        let trades = output.rows_of(date).await;
-        assert_eq!(trades.len(), expected as usize);
-        // Resolve every swap against its own family, across date partitions.
-        for trade in trades.objects() {
-            let protocol = trade["protocol"].as_str().unwrap();
-            let (rows, _) = &registries[protocol];
-            let scope = if protocol == "balancer" {
-                "contract_address"
-            } else {
-                "factory"
-            };
-            let key = ["chain", "protocol", scope, "pool"].map(|name| (name, trade[name].clone()));
-            let evidence = rows.one(&key);
-            assert!(evidence["evidence"].is_string());
+        assert_eq!(output.rows_of(date).await.len(), expected as usize);
+        // Exercise the documented reader query for ordinary pools and
+        // vault-scoped pools, including evidence from an earlier partition.
+        if let Some(db) = common::DuckDb::open(dir.path()) {
+            let sql = include_str!("../../docs/swaps.md")
+                .split_once("### Joining trades to pools")
+                .unwrap()
+                .1
+                .split_once("```sql\n")
+                .unwrap()
+                .1
+                .split_once("\n```")
+                .unwrap()
+                .0
+                .replace(TRADED, date);
+            let result = db.query(&format!("SELECT 'joined' AS q, * FROM ({sql})"));
+            let joined = &result["joined"];
+            assert_eq!(joined.len(), expected as usize);
+            assert!(joined.iter().all(|row| row["evidence"].is_string()));
         }
         let replay = derive(&dir, date).await;
         replay.assert_ok();
         assert_eq!(replay.table("swaps")["state"], "unchanged");
-        assert!(!protocols.dir().join("pools").exists());
-        for (name, (_, version)) in registries {
-            let table = format!("{name}_pools");
-            assert_eq!(
-                DerivedTable::open(&protocols, &table).await.version,
-                version,
-                "{table}"
-            );
+        assert_eq!(replay.table("pools")["state"], "unchanged");
+        assert_eq!(
+            DerivedTable::open(&protocols, "pools").await.version,
+            combined.version
+        );
+        assert_eq!(registries.len(), 11);
+        for (table, id, version) in registries {
+            let replayed = DerivedTable::open(&protocols, &table).await;
+            assert_eq!(replayed.table_id, id, "{table}");
+            assert_eq!(replayed.version, version, "{table}");
         }
-    }
-    // Exercise the documented vault-scoped Balancer join.
-    if let Some(db) = common::DuckDb::open(dir.path()) {
-        let sql = include_str!("../../docs/swaps.md")
-            .split_once("### Joining trades to pools")
-            .unwrap()
-            .1
-            .split_once("```sql\n")
-            .unwrap()
-            .1
-            .split_once("\n```")
-            .unwrap()
-            .0
-            .replace(TRADED, NEXT);
-        let result = db.query(&format!("SELECT 'joined' AS q, * FROM ({sql})"));
-        let joined = &result["joined"];
-        assert_eq!(joined.len(), 1);
-        assert_eq!(joined[0]["evidence"], "first_swap");
     }
     // Swaps and registries are additional outputs. Each original event
     // table must remain independently readable after both days and retries.

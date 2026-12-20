@@ -190,9 +190,12 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
         Dodo,
         Woofi,
     ];
-    // Reserve "pools" for a future aggregate. The writer only owns swaps
-    // and the per-family registries beside the decoded event tables.
-    let mut outputs = BTreeSet::from([crate::swaps::SWAPS.to_owned()]);
+    // Keep the shared tables and every per-family registry disjoint from
+    // each other and from the decoded catalog as new adapters arrive.
+    let mut outputs = BTreeSet::from([
+        crate::swaps::SWAPS.to_owned(),
+        crate::swaps::POOLS.to_owned(),
+    ]);
     let mut mapped = BTreeSet::new();
     for family in families {
         if family.execution_type() == "pool" {
@@ -211,8 +214,6 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
             }
         }
     }
-    assert_eq!(outputs.len(), 12);
-    assert!(outputs.insert("pools".to_owned()));
     for output in outputs {
         assert!(
             tables::find(&output).is_none(),
