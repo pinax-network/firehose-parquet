@@ -420,9 +420,11 @@ in [#762](https://github.com/pinax-network/firehose-parquet/issues/762).
   and emits a distinct swap signature. An event alone does not prove that a
   protocol deployed on a network.
 - The tables omit Tron-only events and the admin list in #762. They include
-  the Uniswap fee settings because no swap states the protocol's share.
-  V4's `Swap.fee` is the whole fee. Rows carry no pool state, token metadata
-  or prices. Curve array lengths are part of the ABI, so a `uint256[3]`
+  the Uniswap fee settings because Uniswap swaps omit the protocol's share.
+  V4's `Swap.fee` is the whole fee. PancakeSwap V3 reports both protocol
+  fee amounts in its own event. Rows preserve emitted reserves and price
+  fields without adding token metadata or external prices. Curve array
+  lengths are part of the ABI, so a `uint256[3]`
   signature only captures the three-coin variant.
 - The columns are the log's identity (`block_num`, `block_id`, `timestamp`,
   `tx_hash`, `tx_index`, `log_index`, `block_index`, `ordinal`),
@@ -485,11 +487,12 @@ the exit statuses are those of the rest of this page. What differs:
     the `seconds` of the tables of one step do not add up to the time the
     step took.
 - **Adding events to an existing root.** Keep the existing protocols
-  bucket and namespace. Expand the bucket and gateway policies first and
-  include the new tables in `DERIVE_TABLES` if set, in the maintenance
-  jobs' `LAKE_TABLES`, and in the catalog sync. The job creates all 84
-  logs even on networks where only a few tables have rows. Configure
-  the sync to register each table only after its first data file.
+  bucket and namespace. Expand the bucket policy first and include the
+  new tables in `DERIVE_TABLES` if set and in the maintenance jobs'
+  `LAKE_TABLES`. By default the job creates all 84 logs even on networks
+  where only a few tables have rows. For public serving, update the gateway
+  policy and catalog sync separately. Configure the sync to register each
+  table only after its first data file.
   New tables begin on the open day and backfill newest first. Existing
   tables keep their decoder versions and progress.
 - **Sizing.** A shared scan can hold one writer for each active table per
@@ -698,7 +701,7 @@ date stands.
 - Every `commitInfo` carries `fireparq.derive.commit` (an id per attempt,
   which tells derive whether a commit whose answer was lost landed),
   `fireparq.derive.run_id`, `fireparq.derive.version` (the release of the
-  binary, for example `2.4.0`; not the decoder version, which is
+  binary, for example `2.5.0`; not the decoder version, which is
   `fireparq.derive.decoder_version`), `fireparq.derive.step`
   (`start`, `append`, `whole`, `refill`, `seal`, `backfill` or `adopt`),
   `fireparq.derive.source_frontier` and `fireparq.derive.source_table_id`.
@@ -706,7 +709,7 @@ date stands.
 The seal of 2026-09-22 in a test lake, as its log entry records it (shortened):
 
 ```json
-{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"2.4.0", ...}}
+{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"2.5.0", ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-9468…-c000.zstd.parquet","dataChange":false, ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-c25d…-c000.zstd.parquet","dataChange":false, ...}}
 {"add":{"path":"date=2026-09-22/part-00000-5f74…-c000.zstd.parquet","dataChange":false,"stats":"{\"numRecords\":24, ...}","tags":{"fireparq.derive.decoderVersion":"1","fireparq.derive.kind":"whole"}, ...}}

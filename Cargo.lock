@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "blocks"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "arrow 60.2.0",
@@ -1637,7 +1637,7 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "firehose-parquet"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "arrow 60.2.0",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "firehose-protos"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "prost",
  "prost-types",
@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "fireparq-derive"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "aave-balance-state",
  "aave-governance-balances",
@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "fireparq-maintenance"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1738,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "fireparq-reference"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "bytes",
  "chrono",
