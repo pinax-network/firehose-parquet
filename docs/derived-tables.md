@@ -3,6 +3,9 @@
 The scheduled jobs read a finalized EVM lake and write Delta tables to two
 separate roots. The raw lake stays read-only. A separate [lending preview](lending.md)
 replays a pinned window into a new local directory. It has no scheduled writer.
+To build `pools` and `swaps` from decoded events, run
+[`fireparq derive swaps`](swaps.md) separately for one closed UTC day at a time.
+The two tables and the individual pool registries share the Protocols root.
 
 | Job | Output root | Tables |
 |---|---|---|
@@ -85,7 +88,7 @@ Ethereum's 2026-11-28, 621,377 of 4,198,408 ERC-20 candidates were rejected by
 Use an explicit table list to derive one or both balances from a finalized
 [raw v2 lake](chains/evm-v2.md). Leave `DERIVE_BALANCES_ENDPOINT` unset.
 No Firehose connection, private capture table or RPC is needed.
-The 2.3 balance and lending readers require
+Since 2.3, the balance and lending readers require
 [`calls.set_code_gas_ordinals`](chains/evm-v2.md#gas-and-balance-replay).
 Keep readers of 25-table lakes on their matching releases. Rebuild into a
 fresh raw root before changing sources, then qualify the new table identities.
@@ -370,6 +373,10 @@ to each table. Memory use depends on the number of distinct keys in a
 day's observations and the size of the boundary file being merged.
 
 ### The protocols tier's tables
+
+The [swap job](swaps.md#inputs-and-coverage) uses a subset of these event
+tables. It identifies projects by approved deployments because compatible
+forks share event signatures.
 
 `fireparq derive protocols` derives a second tier, `protocols` (#762), into a
 root of its own: never the lake's, and not the core tier's. The
@@ -685,7 +692,7 @@ date stands.
 - Every `commitInfo` carries `fireparq.derive.commit` (an id per attempt,
   which tells derive whether a commit whose answer was lost landed),
   `fireparq.derive.run_id`, `fireparq.derive.version` (the release of the
-  binary, for example `2.3.2`; not the decoder version, which is
+  binary, for example `2.4.0`; not the decoder version, which is
   `fireparq.derive.decoder_version`), `fireparq.derive.step`
   (`start`, `append`, `whole`, `refill`, `seal`, `backfill` or `adopt`),
   `fireparq.derive.source_frontier` and `fireparq.derive.source_table_id`.
@@ -693,7 +700,7 @@ date stands.
 The seal of 2026-09-22 in a test lake, as its log entry records it (shortened):
 
 ```json
-{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"2.3.2", ...}}
+{"commitInfo":{"operation":"WRITE","operationParameters":{"mode":"Overwrite","predicate":"date = '2026-09-22'"},"fireparq.derive.step":"seal","fireparq.derive.decoder_version":1,"fireparq.derive.source_frontier":165,"fireparq.derive.version":"2.4.0", ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-9468…-c000.zstd.parquet","dataChange":false, ...}}
 {"remove":{"path":"date=2026-09-22/part-00000-c25d…-c000.zstd.parquet","dataChange":false, ...}}
 {"add":{"path":"date=2026-09-22/part-00000-5f74…-c000.zstd.parquet","dataChange":false,"stats":"{\"numRecords\":24, ...}","tags":{"fireparq.derive.decoderVersion":"1","fireparq.derive.kind":"whole"}, ...}}

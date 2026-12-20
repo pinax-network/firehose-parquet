@@ -2601,7 +2601,7 @@ fn daily_and_protocols_share_the_options_of_derive_core() {
         .get_subcommands()
         .map(clap::Command::get_name)
         .collect();
-    assert_eq!(jobs, ["core", "daily", "protocols", "lending"]);
+    assert_eq!(jobs, ["core", "daily", "protocols", "lending", "swaps"]);
     let options = |job: &str| -> Vec<(String, Option<String>)> {
         derive
             .find_subcommand(job)
@@ -2983,5 +2983,32 @@ fn lending_requires_a_qualification_and_has_no_stream_or_table_menu() {
         .unwrap_err()
         .to_string();
     assert!(help.contains("--qualification"));
+    assert!(!help.contains("--balances-endpoint") && !help.contains("--tables"));
+}
+
+#[test]
+fn swaps_requires_a_day_and_a_manifest_and_hides_unrelated_options() {
+    for flag in [["--factories", "one.json"], ["--date", "2026-09-21"]] {
+        assert!(try_parse(&["test-cli", "derive", "swaps", flag[0], flag[1]]).is_err());
+    }
+    let cli = try_parse(&[
+        "test-cli",
+        "derive",
+        "swaps",
+        "--factories",
+        "one.json",
+        "--date",
+        "2026-09-21",
+    ])
+    .unwrap();
+    let Some(Commands::Derive(derive::DeriveArgs { job })) = cli.command else {
+        panic!()
+    };
+    assert_eq!(job.name(), "swaps");
+    let help = try_parse(&["test-cli", "derive", "swaps", "--help"])
+        .unwrap_err()
+        .to_string();
+    assert!(help.contains("--factories") && help.contains("--date"));
+    assert!(help.contains("pools") && help.contains("release"));
     assert!(!help.contains("--balances-endpoint") && !help.contains("--tables"));
 }

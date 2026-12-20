@@ -10,7 +10,9 @@
 //! balance observations projected from raw v2 Parquet or a final Extended
 //! stream checked against the lake (`fireparq derive core`). The EVM protocols tier, one
 //! table per event of a DEX protocol (#762), is a second job of the same
-//! kind, `fireparq derive protocols`. The bounded `fireparq derive lending`
+//! kind, `fireparq derive protocols`. The `swaps` job normalizes one closed
+//! day from approved emitters or the first approved creation of each pool.
+//! The bounded `fireparq derive lending`
 //! replay uses a separate root and exact block hashes instead of a tier cursor.
 //!
 //! - [`tables`]: the tables, their decoder versions and the rules that
@@ -53,6 +55,7 @@ pub mod plan;
 mod run;
 pub mod scan;
 pub mod source;
+mod swaps;
 pub mod table;
 pub mod tables;
 #[cfg(any(test, feature = "test-support"))]
@@ -97,6 +100,8 @@ pub struct Settings {
     pub daily: bool,
     /// A bounded, isolated lending replay. No default market or window.
     pub qualification: Option<std::path::PathBuf>,
+    /// Explicit factory policy and closed date for the Protocols rollup.
+    pub swaps: Option<(std::path::PathBuf, String)>,
     /// The job: the tier whose tables the run derives. Its label is the
     /// events' `mode` and the run id's prefix.
     pub tier: Tier,
@@ -132,6 +137,7 @@ impl Settings {
         Self {
             daily: false,
             qualification: None,
+            swaps: None,
             tier: Tier::Core,
             source: None,
             output: None,
@@ -203,6 +209,23 @@ impl Settings {
         let source = Root::parse(settings.source.as_deref().unwrap_or_default(), SOURCE)?;
         let output = Root::parse(settings.output.as_deref().unwrap_or_default(), OUTPUT)?;
         apart(&output, &source)?;
+        if settings.swaps.is_some()
+            && (settings.tier != Tier::Protocols
+                || settings.daily
+                || settings.qualification.is_some()
+                || settings.adopt_source
+                || settings.tables.is_some()
+                || settings.balances_endpoint.is_some()
+                || settings.max_dates.is_some()
+                || settings.max_seconds != MAX_SECONDS
+                || settings.concurrency != CONCURRENCY as usize
+                || settings.file_rows != FILE_ROWS)
+        {
+            return Err(ConfigError(
+                "swaps uses only --source, --output, --date, --factories and optional S3 settings"
+                    .into(),
+            ));
+        }
         if settings.qualification.is_some()
             && (settings.daily
                 || settings.tier != Tier::Core
@@ -319,13 +342,19 @@ impl From<&DeriveArgs> for Settings {
     fn from(args: &DeriveArgs) -> Self {
         let tier = match &args.job {
             DeriveJob::Core(_) | DeriveJob::Daily(_) | DeriveJob::Lending { .. } => Tier::Core,
-            DeriveJob::Protocols(_) => Tier::Protocols,
+            DeriveJob::Protocols(_) | DeriveJob::Swaps { .. } => Tier::Protocols,
         };
         let mut settings = Self::of(tier, args.job.args());
         if let DeriveJob::Lending { qualification, .. } = &args.job {
             settings.qualification = Some(qualification.clone());
         }
         settings.daily = matches!(args.job, DeriveJob::Daily(_));
+        if let DeriveJob::Swaps {
+            factories, date, ..
+        } = &args.job
+        {
+            settings.swaps = Some((factories.clone(), date.clone()));
+        }
         settings
     }
 }
@@ -336,6 +365,7 @@ impl Settings {
         Self {
             daily: false,
             qualification: None,
+            swaps: None,
             tier,
             source: args.source.clone(),
             output: args.output.clone(),
@@ -587,6 +617,16 @@ pub async fn run_with(settings: Settings, rt: Runtime<'_>, out: Box<dyn Write + 
             return 2;
         }
     };
+    if let Some((path, date)) = &settings.swaps {
+        return swaps::execute(
+            &config,
+            path,
+            date,
+            &log,
+            &run_id("swaps", rt.clock.now_micros()),
+        )
+        .await;
+    }
     if let Some(path) = &settings.qualification {
         return lending::execute(&config, path, &log).await;
     }

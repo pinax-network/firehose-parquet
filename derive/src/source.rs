@@ -879,6 +879,11 @@ impl Source {
         Self::with_inputs(store, families, needed)
     }
 
+    /// Downstream Protocols jobs only need the finalized raw block boundaries.
+    pub(crate) fn evm_blocks(store: DeltaStore) -> Self {
+        Self::with_inputs(store, vec![Family::Evm], Vec::new())
+    }
+
     pub(crate) fn qualified(store: DeltaStore) -> Self {
         Self::with_inputs(
             store,

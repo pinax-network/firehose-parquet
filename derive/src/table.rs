@@ -89,7 +89,7 @@ pub const STATS_COLUMNS: [&str; 2] = [BLOCK_NUM, "timestamp"];
 /// refuses a data-changing `remove` on an append-only table), not
 /// `delta.setTransactionRetentionDuration` (the progress records must never
 /// expire), not `delta.targetFileSize` (derive sizes its own files).
-const DELTA_PROPERTIES: [(TableProperty, &str); 4] = [
+pub(crate) const DELTA_PROPERTIES: [(TableProperty, &str); 4] = [
     (TableProperty::CheckpointInterval, "100"),
     (TableProperty::LogRetentionDuration, "interval 7 days"),
     (
