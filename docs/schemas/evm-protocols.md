@@ -4063,7 +4063,7 @@ Curve CryptoSwapNG `TokenExchange(address indexed buyer, uint256 sold_id, uint25
 
 ## `dodo_v2_dpp_factory_evt_new_dpp`
 
-DODO V2 DPPFactory `NewDPP(address baseToken, address quoteToken, address creator, address dpp)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. The factory created a DODO Private Pool.
+DODO V2 DPPFactory `NewDPP(address baseToken, address quoteToken, address creator, address dpp)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. The factory registered a DODO Private Pool.
 
 - Decoder version: 1.
 - Key: `(block_num, block_index)`.
@@ -4104,7 +4104,7 @@ DODO V2 DPPFactory `NewDPP(address baseToken, address quoteToken, address creato
 
 ## `dodo_v2_dsp_factory_evt_new_dsp`
 
-DODO V2 DSPFactory `NewDSP(address baseToken, address quoteToken, address creator, address DSP)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. The factory created a DODO Stable Pool.
+DODO V2 DSPFactory `NewDSP(address baseToken, address quoteToken, address creator, address DSP)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. The factory registered a DODO Stable Pool.
 
 - Decoder version: 1.
 - Key: `(block_num, block_index)`.
@@ -4145,7 +4145,7 @@ DODO V2 DSPFactory `NewDSP(address baseToken, address quoteToken, address creato
 
 ## `dodo_v2_dvm_factory_evt_new_dvm`
 
-DODO V2 DVMFactory `NewDVM(address baseToken, address quoteToken, address creator, address dvm)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. The factory created a DODO Vending Machine.
+DODO V2 DVMFactory `NewDVM(address baseToken, address quoteToken, address creator, address dvm)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. The factory registered a DODO Vending Machine.
 
 - Decoder version: 1.
 - Key: `(block_num, block_index)`.

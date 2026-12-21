@@ -83,7 +83,7 @@ pub const NEW_DPP: Event = Event {
     name: "NewDPP",
     topic0: "0x8494fe594cd5087021d4b11758a2bbc7be28a430e94f2b268d668e5991ed3b8a",
     decoder_version: 1,
-    description: "The factory created a DODO Private Pool.",
+    description: "The factory registered a DODO Private Pool.",
     params: &[
         data("baseToken", "base_token", Address, "The base token."),
         data("quoteToken", "quote_token", Address, "The quote token."),
@@ -105,7 +105,7 @@ pub const NEW_DSP: Event = Event {
     name: "NewDSP",
     topic0: "0xbc1083a2c1c5ef31e13fb436953d22b47880cf7db279c2c5666b16083afd6b9d",
     decoder_version: 1,
-    description: "The factory created a DODO Stable Pool.",
+    description: "The factory registered a DODO Stable Pool.",
     params: &[
         data("baseToken", "base_token", Address, "The base token."),
         data("quoteToken", "quote_token", Address, "The quote token."),
@@ -127,7 +127,7 @@ pub const NEW_DVM: Event = Event {
     name: "NewDVM",
     topic0: "0xaf5c5f12a80fc937520df6fcaed66262a4cc775e0f3fceaf7a7cfe476d9a751d",
     decoder_version: 1,
-    description: "The factory created a DODO Vending Machine.",
+    description: "The factory registered a DODO Vending Machine.",
     params: &[
         data("baseToken", "base_token", Address, "The base token."),
         data("quoteToken", "quote_token", Address, "The quote token."),

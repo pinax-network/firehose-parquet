@@ -195,3 +195,18 @@ fn maverick_rejects_noncanonical_nested_booleans_and_tick_extension() {
     assert_eq!(counts.rejected("encoding"), 3);
     assert_eq!(cells(&rows, "amount_out"), ["152595650788327734469"]);
 }
+
+#[test]
+fn enso_route_with_the_same_topic_is_not_a_balancer_vault_swap() {
+    // Ethereum 26,660,692, block log 1559. Only the route ID is indexed.
+    let mut route = Log::transfer(0,1,2,"0x0000000000000000000000001abaea1f7c830bd89acc67ec4af516284b1bc33c000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb480000000000000000000000000000000000000000000000000000000002cd8c3b0000000000000000000000000000000000000000000000000000000002fe04ac".to_owned());
+    route.address = "0xf76354d525cb238382168d64f6ee73c2b3afd6b5".into();
+    route.topics = [
+        Some(balancer::V2_SWAP.topic0.into()),
+        Some("0x656e736f2d666173742d76310000000000000000000000000000000000000000".into()),
+        None,
+        None,
+    ];
+    let (batch, _) = derived(&balancer::V2_SWAP, &[route]);
+    assert_eq!(batch.num_rows(), 0);
+}

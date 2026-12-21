@@ -15,17 +15,31 @@ use super::{Deployment, Family, Role};
 use crate::source::{date32, DateRange, Pinned};
 use crate::table::{FileIndex, FileKind, SourceIdentity, Table, TableFile, TIER_PROPERTY};
 use crate::tables::protocols::{
-    aerodrome, balancer, bancor, cow, curve, dodo, erc4626_hook, eulerswap, pancakeswap_v3,
-    traderjoe, uniswap_v1, uniswap_v2, uniswap_v3, uniswap_v4, velodrome_slipstream, woofi,
+    aerodrome, algebra, balancer, bancor, cow, curve, dodo, erc4626_hook, eulerswap, fluid,
+    maverick_v2, metric, pancakeswap_v3, traderjoe, uniswap_v1, uniswap_v2, uniswap_v3, uniswap_v4,
+    velodrome_slipstream, woofi,
 };
 use crate::{tables, Config};
 
 impl Deployment {
+    pub(super) fn sources(&self) -> impl Iterator<Item = &'static str> {
+        self.source().into_iter().chain(
+            (self.protocol == Family::BalancerV2).then_some(balancer::V2_TOKENS_REGISTERED.table),
+        )
+    }
+
     pub(super) fn source(&self) -> Option<&'static str> {
         match self.role {
             Some(Role::Vault) => Some(balancer::POOL_REGISTERED.table),
             Some(Role::Factory) => Some(bancor::NEW_CONVERTER.table),
             Some(Role::LegacyFactory) => Some(bancor::LEGACY_NEW_CONVERTER.table),
+            Some(Role::Dpp) => Some(dodo::NEW_DPP.table),
+            Some(Role::Dvm) => Some(dodo::NEW_DVM.table),
+            Some(Role::Dsp) => Some(dodo::NEW_DSP.table),
+            Some(Role::Tricrypto) => Some(curve::TRICRYPTO_POOL_DEPLOYED.table),
+            Some(Role::Twocrypto) => Some(curve::TWOCRYPTO_POOL_DEPLOYED.table),
+            None if self.protocol == Family::BalancerV1 => Some(balancer::V1_LOG_NEW_POOL.table),
+            None if self.protocol == Family::BalancerV2 => Some(balancer::V2_POOL_REGISTERED.table),
             None => self.protocol.creation(),
         }
     }
@@ -50,6 +64,14 @@ impl Family {
             Self::V4 | Self::Eulerswap | Self::Erc4626Hook => uniswap_v4::INITIALIZE.table,
             Self::Aerodrome => aerodrome::POOL_CREATED.table,
             Self::Traderjoe => traderjoe::LB_PAIR_CREATED.table,
+            Self::Algebra => algebra::POOL.table,
+            Self::SupernovaAlgebra => algebra::CUSTOM_POOL.table,
+            Self::Metric => metric::POOL_CREATED.table,
+            Self::Fluid => fluid::DEX_T1_DEPLOYED.table,
+            Self::MaverickV2 => maverick_v2::POOL_CREATED.table,
+            Self::DodoV2 | Self::BalancerV1 | Self::BalancerV2 | Self::CurveCryptoNg => {
+                return None
+            }
             Self::Balancer
             | Self::Bancor
             | Self::Cow
@@ -69,7 +91,16 @@ impl Family {
             | Self::KyberElastic
             | Self::VelodromeSlipstream
             | Self::AerodromeSlipstream
+            | Self::SupernovaAlgebra
             | Self::AeroSlipstream => &[uniswap_v3::SWAP.table],
+            Self::Algebra => &[algebra::SWAP.table],
+            Self::Metric => &[metric::SWAP.table],
+            Self::CurveCryptoNg => &[curve::CRYPTOSWAP_NG_TOKEN_EXCHANGE.table],
+            Self::BalancerV1 => &[balancer::V1_LOG_SWAP.table],
+            Self::BalancerV2 => &[balancer::V2_SWAP.table],
+            Self::DodoV2 => &[dodo::DODO_SWAP.table],
+            Self::Fluid => &[fluid::SWAP.table],
+            Self::MaverickV2 => &[maverick_v2::POOL_SWAP.table],
             Self::V4 | Self::Eulerswap | Self::Erc4626Hook => &[uniswap_v4::SWAP.table],
             Self::Aerodrome => &[aerodrome::SWAP.table],
             Self::Traderjoe => &[traderjoe::SWAP.table],

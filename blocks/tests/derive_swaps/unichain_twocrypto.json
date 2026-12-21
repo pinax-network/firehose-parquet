@@ -1,0 +1,210 @@
+{
+  "chain_id": 130,
+  "project": "curvefi",
+  "protocol": "curve_crypto_ng",
+  "role": "twocrypto",
+  "factory": "0xc9fe0c63af9a39402e8a5514f9c43af0322b665f",
+  "from_block": 31587515,
+  "factory_tx_hash": "0x1660425078a0659842061f8630262fd6f6052716c142834a01011bd6e859eb7b",
+  "pool": "0x3bfd9b2bc7f536cdc1179371af9d46abd1a457be",
+  "assets": [
+    "0x078d782b760474a361dda0af3839290b0ef57ad6",
+    "0x2615a94df961278dcbc41fb0a54fec5f10a693ae"
+  ],
+  "created_at_block": 41374986,
+  "logs": {
+    "twocrypto_created": {
+      "address": "0xc9fe0c63af9a39402e8a5514f9c43af0322b665f",
+      "blockHash": "0x8a0bcf14c320142b9f97ff038bb634d5197665ea67e5f8720ee02fba27f66143",
+      "blockNumber": "0x277550a",
+      "blockTimestamp": "0x69a074d1",
+      "data": "0x0000000000000000000000003bfd9b2bc7f536cdc1179371af9d46abd1a457be00000000000000000000000000000000000000000000000000000000000001c00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000078d782b760474a361dda0af3839290b0ef57ad60000000000000000000000002615a94df961278dcbc41fb0a54fec5f10a693ae00000000000000000000000064379c265fc6595065d7d835aaaa731c0584db80c25c8d8ec2c14c0629f4de2d8f79891756ab76e4e0b4515a1c722bbbab1e0ec4000000000000000000000000000000000000000000000000000000e8d4a51000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000061a800000000000000000000083e0717e1000000000000000000000000000018cba800000000002aea5400000d12f0c4c60000000000000000000000001d1a94a2000000084c946232000000000000000036200000000000000000000000000000000000000000000000013d8616c6ccf00000000000000000000000000001d556f23ff43683fe77ccf8727cf4c19a4c1b75b0000000000000000000000000000000000000000000000000000000000000008555344432f5852500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008555344432f585250000000000000000000000000000000000000000000000000",
+      "logIndex": "0x29",
+      "removed": false,
+      "topics": [
+        "0x8152a3037e3dc54154ad0d2cadb1cf7e1d1b9e2b625faa3dfb4fe03d609102ca"
+      ],
+      "transactionHash": "0xeb1690f29d21b189c53efe570a83c1946ee68e7c06352081267d1e0bc5f1a089",
+      "transactionIndex": "0xf"
+    },
+    "twocrypto_swap_1": {
+      "address": "0x3bfd9b2bc7f536cdc1179371af9d46abd1a457be",
+      "blockHash": "0xa930cc83d17565916adf4e4a0bba960573acbc5d7a77d956f5b8f5ddf7461bec",
+      "blockNumber": "0x3fd1fd1",
+      "blockTimestamp": "0x6b263f98",
+      "data": "0x000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000172d7000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000001529fd4b5c4c9d8000000000000000000000000000000000000000000000000000183cb2bbdf37d00000000000000000000000000000000000000000000000010e018551b275540",
+      "logIndex": "0x15",
+      "removed": false,
+      "topics": [
+        "0x143f1f8e861fbdeddd5b46e844b7d3ac7b86a122f36e8c463859ee6811b1f29c",
+        "0x00000000000000000000000027c52abeea146737c72e699d0dacdc1cb9e29cec"
+      ],
+      "transactionHash": "0x46cacc5ffab9f5fe217dc523e06568c5ea55eddc9f9f923eb618c49482afd288",
+      "transactionIndex": "0x11"
+    },
+    "twocrypto_swap_2": {
+      "address": "0x3bfd9b2bc7f536cdc1179371af9d46abd1a457be",
+      "blockHash": "0x7761883334a990045d872e9eee10678ac30bc57593225a78cb8ed974209c86d8",
+      "blockNumber": "0x3fdd29f",
+      "blockTimestamp": "0x6b26f266",
+      "data": "0x000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000069ae0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000005dab57ffce268600000000000000000000000000000000000000000000000000006b1c6214599300000000000000000000000000000000000000000000000010e018551b275540",
+      "logIndex": "0x9",
+      "removed": false,
+      "topics": [
+        "0x143f1f8e861fbdeddd5b46e844b7d3ac7b86a122f36e8c463859ee6811b1f29c",
+        "0x00000000000000000000000027c52abeea146737c72e699d0dacdc1cb9e29cec"
+      ],
+      "transactionHash": "0xc884891887919eed6e3c3764be241c92e43420693805dcb77e48575f49c9a544",
+      "transactionIndex": "0xa"
+    }
+  },
+  "origins": {
+    "0xeb1690f29d21b189c53efe570a83c1946ee68e7c06352081267d1e0bc5f1a089": "0x1d556f23ff43683fe77ccf8727cf4c19a4c1b75b",
+    "0x46cacc5ffab9f5fe217dc523e06568c5ea55eddc9f9f923eb618c49482afd288": "0xe2af88145e41a66e3ea0d926cd602cb16d36ab0e",
+    "0xc884891887919eed6e3c3764be241c92e43420693805dcb77e48575f49c9a544": "0xe2af88145e41a66e3ea0d926cd602cb16d36ab0e"
+  },
+  "executions": [
+    {
+      "log": "twocrypto_swap_1",
+      "block_num": 66920401,
+      "block_index": 21,
+      "timestamp": "2026-12-19T08:26:00+00:00",
+      "input_token": "0x078d782b760474a361dda0af3839290b0ef57ad6",
+      "input_amount": "94935",
+      "output_token": "0x2615a94df961278dcbc41fb0a54fec5f10a693ae",
+      "output_amount": "95314278059657688",
+      "fee": "426383612179325",
+      "verification": {
+        "factory": "0xc9fe0c63af9a39402e8a5514f9c43af0322b665f",
+        "coins": [
+          "0x078d782b760474a361dda0af3839290b0ef57ad6",
+          "0x2615a94df961278dcbc41fb0a54fec5f10a693ae"
+        ],
+        "factory_get_coins": [
+          "0x078d782b760474a361dda0af3839290b0ef57ad6",
+          "0x2615a94df961278dcbc41fb0a54fec5f10a693ae"
+        ],
+        "factory_find_pool_for_coins": "0x3bfd9b2bc7f536cdc1179371af9d46abd1a457be",
+        "transfers": [
+          {
+            "address": "0x078d782b760474a361dda0af3839290b0ef57ad6",
+            "blockHash": "0xa930cc83d17565916adf4e4a0bba960573acbc5d7a77d956f5b8f5ddf7461bec",
+            "blockNumber": "0x3fd1fd1",
+            "blockTimestamp": "0x6b263f98",
+            "data": "0x00000000000000000000000000000000000000000000000000000000000172d7",
+            "logIndex": "0x11",
+            "removed": false,
+            "topics": [
+              "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+              "0x0000000000000000000000008cbf356ecf5ae7035583543479996250178527f4",
+              "0x0000000000000000000000003bfd9b2bc7f536cdc1179371af9d46abd1a457be"
+            ],
+            "transactionHash": "0x46cacc5ffab9f5fe217dc523e06568c5ea55eddc9f9f923eb618c49482afd288",
+            "transactionIndex": "0x11"
+          },
+          {
+            "address": "0x2615a94df961278dcbc41fb0a54fec5f10a693ae",
+            "blockHash": "0xa930cc83d17565916adf4e4a0bba960573acbc5d7a77d956f5b8f5ddf7461bec",
+            "blockNumber": "0x3fd1fd1",
+            "blockTimestamp": "0x6b263f98",
+            "data": "0x00000000000000000000000000000000000000000000000001529fd4b5c4c9d8",
+            "logIndex": "0x14",
+            "removed": false,
+            "topics": [
+              "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+              "0x0000000000000000000000003bfd9b2bc7f536cdc1179371af9d46abd1a457be",
+              "0x0000000000000000000000001f98400000000000000000000000000000000004"
+            ],
+            "transactionHash": "0x46cacc5ffab9f5fe217dc523e06568c5ea55eddc9f9f923eb618c49482afd288",
+            "transactionIndex": "0x11"
+          }
+        ]
+      }
+    },
+    {
+      "log": "twocrypto_swap_2",
+      "block_num": 66966175,
+      "block_index": 9,
+      "timestamp": "2026-12-19T21:08:54+00:00",
+      "input_token": "0x078d782b760474a361dda0af3839290b0ef57ad6",
+      "input_amount": "27054",
+      "output_token": "0x2615a94df961278dcbc41fb0a54fec5f10a693ae",
+      "output_amount": "26365567276295814",
+      "fee": "117769648757139",
+      "verification": {
+        "factory": "0xc9fe0c63af9a39402e8a5514f9c43af0322b665f",
+        "coins": [
+          "0x078d782b760474a361dda0af3839290b0ef57ad6",
+          "0x2615a94df961278dcbc41fb0a54fec5f10a693ae"
+        ],
+        "factory_get_coins": [
+          "0x078d782b760474a361dda0af3839290b0ef57ad6",
+          "0x2615a94df961278dcbc41fb0a54fec5f10a693ae"
+        ],
+        "factory_find_pool_for_coins": "0x3bfd9b2bc7f536cdc1179371af9d46abd1a457be",
+        "transfers": [
+          {
+            "address": "0x078d782b760474a361dda0af3839290b0ef57ad6",
+            "blockHash": "0x7761883334a990045d872e9eee10678ac30bc57593225a78cb8ed974209c86d8",
+            "blockNumber": "0x3fdd29f",
+            "blockTimestamp": "0x6b26f266",
+            "data": "0x00000000000000000000000000000000000000000000000000000000000069ae",
+            "logIndex": "0x7",
+            "removed": false,
+            "topics": [
+              "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+              "0x0000000000000000000000001f98400000000000000000000000000000000004",
+              "0x0000000000000000000000003bfd9b2bc7f536cdc1179371af9d46abd1a457be"
+            ],
+            "transactionHash": "0xc884891887919eed6e3c3764be241c92e43420693805dcb77e48575f49c9a544",
+            "transactionIndex": "0xa"
+          },
+          {
+            "address": "0x2615a94df961278dcbc41fb0a54fec5f10a693ae",
+            "blockHash": "0x7761883334a990045d872e9eee10678ac30bc57593225a78cb8ed974209c86d8",
+            "blockNumber": "0x3fdd29f",
+            "blockTimestamp": "0x6b26f266",
+            "data": "0x000000000000000000000000000000000000000000000000005dab57ffce2686",
+            "logIndex": "0x8",
+            "removed": false,
+            "topics": [
+              "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+              "0x0000000000000000000000003bfd9b2bc7f536cdc1179371af9d46abd1a457be",
+              "0x0000000000000000000000001f98400000000000000000000000000000000004"
+            ],
+            "transactionHash": "0xc884891887919eed6e3c3764be241c92e43420693805dcb77e48575f49c9a544",
+            "transactionIndex": "0xa"
+          }
+        ]
+      }
+    }
+  ],
+  "sources": [
+    "https://docs.curve.finance/developer/deployments/amm",
+    "https://uniscan.xyz/address/0xc9fe0c63af9a39402e8a5514f9c43af0322b665f#code",
+    "https://uniscan.xyz/address/0x3bfd9b2bc7f536cdc1179371af9d46abd1a457be#code",
+    "https://uniscan.xyz/tx/0x1660425078a0659842061f8630262fd6f6052716c142834a01011bd6e859eb7b#eventlog",
+    "https://uniscan.xyz/tx/0xeb1690f29d21b189c53efe570a83c1946ee68e7c06352081267d1e0bc5f1a089#eventlog",
+    "https://uniscan.xyz/tx/0x46cacc5ffab9f5fe217dc523e06568c5ea55eddc9f9f923eb618c49482afd288#eventlog",
+    "https://uniscan.xyz/tx/0xc884891887919eed6e3c3764be241c92e43420693805dcb77e48575f49c9a544#eventlog"
+  ],
+  "factory_code_size": {
+    "block": 31587515,
+    "previous_bytes": 0,
+    "deployment_bytes": 5311
+  },
+  "pool_code_size": {
+    "block": 41374986,
+    "previous_bytes": 0,
+    "deployment_bytes": 18095
+  },
+  "factory_tx_from": "0x2d12d0907a388811e3aa855a550f959501d303ee",
+  "rpc": "https://mainnet.unichain.org",
+  "coverage": {
+    "first": 66890041,
+    "last": 66976440,
+    "date": "2026-12-19",
+    "pool_topic_matches": 2,
+    "topic": "0x143f1f8e861fbdeddd5b46e844b7d3ac7b86a122f36e8c463859ee6811b1f29c"
+  }
+}

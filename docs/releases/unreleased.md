@@ -14,6 +14,13 @@ empty when the release is cut.
 
 ## New features
 
+- [Swaps and pools](../swaps.md#additional-dex-families) support nine more
+  families. The Protocols catalog grows from 84 to 105 event tables.
+  Existing decoder versions and aggregate schemas are unchanged. Review
+  new prefix permissions before writing, backfill required event histories
+  and rebuild the registries and aggregates together for any new manifest.
+  A later DODO registration does not establish a pool creation date.
+
 ## Fixes
 
 ## Performance

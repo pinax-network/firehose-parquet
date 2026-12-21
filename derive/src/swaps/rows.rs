@@ -1,5 +1,6 @@
 //! Project event provenance once per batch. Only the registries that
 //! consume the current swap signature need to be in memory together.
+mod ethereum;
 mod hooks;
 mod pools;
 mod registrations;
@@ -157,6 +158,9 @@ impl<'a> Row<'a> {
     }
     fn creation(&self, family: Family, persisted: bool) -> Result<Creation> {
         let (pool, t0, t1) = match (persisted, family) {
+            (false, Family::Metric) => ("pool_address", "token0", "token1"),
+            (false, Family::Fluid) => ("dex", "supply_token", "borrow_token"),
+            (false, Family::MaverickV2) => ("pool_address", "token_a", "token_b"),
             (false, Family::V1) => ("exchange", "", "token"),
             (false, Family::Traderjoe) => ("lb_pair", "token_x", "token_y"),
             (false, f) if f.managed() => ("id", "currency0", "currency1"),
@@ -213,7 +217,21 @@ impl<'a> Row<'a> {
     }
     fn direct(&self, family: Family, assets: &'a [String]) -> Result<Option<Direct<'a>>> {
         let (sender, sold, input, bought, output) = match family {
-            Family::Balancer => (
+            Family::BalancerV1 => (
+                "caller",
+                "token_in",
+                "token_amount_in",
+                "token_out",
+                "token_amount_out",
+            ),
+            Family::DodoV2 => (
+                "trader",
+                "from_token",
+                "from_amount",
+                "to_token",
+                "to_amount",
+            ),
+            Family::Balancer | Family::BalancerV2 => (
                 "tx_from",
                 "token_in",
                 "amount_in",
@@ -242,7 +260,7 @@ impl<'a> Row<'a> {
                 "return_amount",
             ),
             Family::Woofi => ("from", "from_token", "from_amount", "to_token", "to_amount"),
-            Family::Curvefi => (
+            Family::Curvefi | Family::CurveCryptoNg => (
                 "buyer",
                 "sold_id",
                 "tokens_sold",
@@ -251,7 +269,8 @@ impl<'a> Row<'a> {
             ),
             _ => anyhow::bail!("expected a direct emitter"),
         };
-        let (input_token, output_token) = if family == Family::Curvefi {
+        let is_curve = matches!(family, Family::Curvefi | Family::CurveCryptoNg);
+        let (input_token, output_token) = if is_curve {
             let Some(tokens) = curve::tokens(assets, self.text(sold)?, self.text(bought)?) else {
                 return Ok(None);
             };
@@ -261,7 +280,13 @@ impl<'a> Row<'a> {
         };
         rules::validate_address(input_token)?;
         rules::validate_address(output_token)?;
-        if family != Family::Curvefi
+        if family == Family::BalancerV1
+            && (rules::bytes::<20>(input_token)? == [0; 20]
+                || rules::bytes::<20>(output_token)? == [0; 20])
+        {
+            return Ok(None);
+        }
+        if !is_curve
             && !assets.is_empty()
             && ![input_token, output_token]
                 .iter()
@@ -279,6 +304,8 @@ impl<'a> Row<'a> {
     }
     fn amounts(&self, family: Family, table: &str) -> Result<Amounts> {
         Ok(match family {
+            Family::Metric => rules::metric_deltas(self.text("amount_deltas")?)?,
+            Family::Fluid | Family::MaverickV2 => self.directional_amounts(family)?,
             Family::V1 if table == uniswap_v1::TOKEN_PURCHASE.table => Amounts::Unsigned {
                 in0: self.text("eth_sold")?.into(),
                 out1: self.text("tokens_bought")?.into(),
@@ -310,6 +337,8 @@ impl<'a> Row<'a> {
                 }
             }
             Family::V3
+            | Family::SupernovaAlgebra
+            | Family::Algebra
             | Family::PancakeswapV3
             | Family::V4
             | Family::VelodromeSlipstream
@@ -335,7 +364,7 @@ enum Key {
 
 impl Key {
     fn of(family: Family, emitter: &str, pool: &str) -> Result<Self> {
-        Ok(if family.managed() {
+        Ok(if family.managed() || family == Family::BalancerV2 {
             Self::Managed(rules::bytes(emitter)?, rules::bytes(pool)?)
         } else if family == Family::Balancer {
             Self::Vault(rules::bytes(emitter)?, rules::bytes(pool)?)
@@ -436,6 +465,16 @@ impl Registry {
                 continue;
             }
             let c = row.creation(family, true)?;
+            if family == Family::SupernovaAlgebra {
+                let creator = row.text("pool_creator")?;
+                ensure!(
+                    plan.factories[&c.factory]
+                        .custom_deployers
+                        .iter()
+                        .any(|a| a == creator),
+                    "unapproved Algebra deployer"
+                );
+            }
             ensure!(
                 row.text("factory")? == c.factory && row.text("asset_source")? == plan.evidence(),
                 "invalid persisted pool provenance"
@@ -473,6 +512,24 @@ impl Registry {
                 continue;
             }
             if f.hook_event().is_some() && !plan.handles(emitter, row.text("id")?) {
+                continue;
+            }
+            let creator = if f == Family::SupernovaAlgebra {
+                let deployer = row.text("deployer")?;
+                if !plan.factories[emitter]
+                    .custom_deployers
+                    .iter()
+                    .any(|a| a == deployer)
+                {
+                    stats.unapproved += 1;
+                    continue;
+                }
+                deployer
+            } else {
+                ""
+            };
+            if f == Family::Metric && row.text("factory")? != emitter {
+                stats.invalid_creation += 1;
                 continue;
             }
             let c = row.creation(f, false)?;
@@ -517,7 +574,7 @@ impl Registry {
                     &c.hooks,
                     plan.evidence(),
                     plan.evidence(),
-                    "",
+                    creator,
                     "",
                 ],
                 &[c.token0, c.token1],
@@ -547,10 +604,10 @@ impl Registry {
             let emitter = row.text("contract_address")?;
             let at = (row.long("block_num")?, row.long("block_index")?);
             if f.creation().is_none() {
-                let pool = if f == Family::Balancer {
-                    row.text("pool")?
-                } else {
-                    emitter
+                let pool = match f {
+                    Family::Balancer => row.text("pool")?,
+                    Family::BalancerV2 => row.text("pool_id")?,
+                    _ => emitter,
                 };
                 let (factory, role, assets) = if plan.creations.is_empty() {
                     let Some(d) = plan.factories.get(emitter).filter(|d| d.from_block <= at.0)
@@ -564,7 +621,12 @@ impl Registry {
                     let Some(entry) = self.other.registered(&key, at, &row, stats)? else {
                         continue;
                     };
-                    (entry.factory.as_str(), "factory", entry.assets.as_slice())
+                    let role = if f == Family::BalancerV2 {
+                        "emitter"
+                    } else {
+                        "factory"
+                    };
+                    (entry.factory.as_str(), role, entry.assets.as_slice())
                 };
                 let Some(leg) = row.direct(f, assets)? else {
                     stats.missing_tokens += 1;
@@ -572,7 +634,7 @@ impl Registry {
                 };
                 if !rules::directional(leg.input, leg.output)?
                     || leg.input_token == leg.output_token
-                    || rules::bytes::<20>(pool)? == [0; 20]
+                    || (f != Family::BalancerV2 && rules::bytes::<20>(pool)? == [0; 20])
                 {
                     stats.ambiguous += 1;
                     continue;
@@ -634,7 +696,11 @@ impl Registry {
                 continue;
             };
             ensure!(seen.insert(at), "duplicate swap log at {at:?}");
-            let sender = row.text(if f == Family::V1 { "buyer" } else { "sender" })?;
+            let sender = row.text(match f {
+                Family::V1 => "buyer",
+                Family::Fluid => "tx_from",
+                _ => "sender",
+            })?;
             let user = rules::user(f, row.text("tx_from")?, sender);
             let token = usize::from(!zero_in);
             out.push(

@@ -41,6 +41,7 @@ enum Family {
     VelodromeSlipstream,
     AeroSlipstream,
     AerodromeSlipstream,
+    SupernovaAlgebra,
     #[serde(rename = "pancakeswap_v3")]
     PancakeswapV3,
     #[serde(rename = "uniswap_v4")]
@@ -57,6 +58,14 @@ enum Family {
     Curvefi,
     Dodo,
     Woofi,
+    Algebra,
+    Metric,
+    CurveCryptoNg,
+    BalancerV1,
+    BalancerV2,
+    Fluid,
+    DodoV2,
+    MaverickV2,
 }
 
 impl Family {
@@ -92,6 +101,15 @@ impl Family {
             Self::Curvefi => "curvefi",
             Self::Dodo => "dodo",
             Self::Woofi => "woofi",
+            Self::SupernovaAlgebra => "supernova_algebra",
+            Self::Algebra => "algebra",
+            Self::Metric => "metric",
+            Self::CurveCryptoNg => "curve_crypto_ng",
+            Self::BalancerV1 => "balancer_v1",
+            Self::BalancerV2 => "balancer_v2",
+            Self::Fluid => "fluid",
+            Self::DodoV2 => "dodo_v2",
+            Self::MaverickV2 => "maverick_v2",
         }
     }
     fn project(self) -> &'static str {
@@ -104,13 +122,22 @@ impl Family {
             Self::AeroSlipstream => "aero",
             Self::AerodromeSlipstream => "aerodrome",
             Self::Erc4626Hook => "erc4626",
+            Self::SupernovaAlgebra => "supernova",
+            Self::CurveCryptoNg => "curvefi",
+            Self::BalancerV1 | Self::BalancerV2 => "balancer",
+            Self::DodoV2 => "dodo",
+            Self::MaverickV2 => "maverick",
             _ => self.protocol(),
         }
     }
     fn version(self) -> &'static str {
         match self {
             Self::V1 | Self::Eulerswap => "1",
-            Self::DyorV2 => "2",
+            Self::DyorV2 | Self::BalancerV2 | Self::DodoV2 | Self::MaverickV2 => "2",
+            Self::BalancerV1 | Self::Fluid | Self::Metric => "1",
+            Self::SupernovaAlgebra => "algebra",
+            Self::Algebra => "integral",
+            Self::CurveCryptoNg => "cryptoswap_ng",
             Self::VelodromeSlipstream | Self::AeroSlipstream | Self::AerodromeSlipstream => {
                 "slipstream"
             }
@@ -181,6 +208,11 @@ enum Role {
     Vault,
     Factory,
     LegacyFactory,
+    Dpp,
+    Dvm,
+    Dsp,
+    Tricrypto,
+    Twocrypto,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -204,6 +236,8 @@ struct Deployment {
     assets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hooks: Vec<Hook>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    custom_deployers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +283,20 @@ impl Manifest {
                     && (factory.hooks.is_empty() || factory.protocol == Family::V4),
                 "hook pools must be declared on their V4 manager"
             );
+            factory.custom_deployers.sort_unstable();
+            ensure!(
+                (factory.protocol == Family::SupernovaAlgebra)
+                    != factory.custom_deployers.is_empty(),
+                "only Supernova requires a custom deployer allowlist"
+            );
+            let mut previous = None;
+            for address in &factory.custom_deployers {
+                ensure!(
+                    rules::bytes::<20>(address)? != [0; 20] && previous != Some(address),
+                    "zero or duplicate custom deployer"
+                );
+                previous = Some(address);
+            }
             let mut ids = HashSet::new();
             for hook in &factory.hooks {
                 ensure!(
@@ -269,12 +317,18 @@ impl Manifest {
             }
             // Direct emitters do not need any creation log before the swap window.
             ensure!(
-                matches!(
-                    (factory.protocol, factory.role),
-                    (_, None)
-                        | (Family::Balancer, Some(Role::Vault))
-                        | (Family::Bancor, Some(Role::Factory | Role::LegacyFactory))
-                ),
+                match factory.protocol {
+                    Family::DodoV2 =>
+                        matches!(factory.role, Some(Role::Dpp | Role::Dvm | Role::Dsp)),
+                    Family::CurveCryptoNg =>
+                        matches!(factory.role, Some(Role::Tricrypto | Role::Twocrypto)),
+                    Family::Balancer => matches!(factory.role, None | Some(Role::Vault)),
+                    Family::Bancor => matches!(
+                        factory.role,
+                        None | Some(Role::Factory | Role::LegacyFactory)
+                    ),
+                    _ => factory.role.is_none(),
+                },
                 "invalid deployment role for {}",
                 factory.protocol.protocol()
             );
@@ -542,7 +596,7 @@ impl Run<'_> {
         let mut starts = BTreeMap::<&str, i64>::new();
         for (family, factories) in &deployments {
             for factory in factories.values() {
-                if let Some(name) = factory.source() {
+                for name in factory.sources() {
                     starts
                         .entry(name)
                         .and_modify(|n| *n = (*n).min(factory.from_block))
@@ -562,11 +616,17 @@ impl Run<'_> {
         }
         let mut plans = Vec::new();
         for (family, factories) in deployments {
-            let sources: BTreeSet<_> = factories.values().filter_map(Deployment::source).collect();
-            let creations: Vec<_> = sources
+            let sources: BTreeSet<_> = factories.values().flat_map(Deployment::sources).collect();
+            let mut creations: Vec<_> = sources
                 .into_iter()
                 .map(|name| pinned[name].clone())
                 .collect();
+            if family == Family::BalancerV2 {
+                // Join Vault events in dependency order independent of table spelling.
+                creations.sort_by_key(|input| {
+                    input.name() == crate::tables::protocols::balancer::V2_TOKENS_REGISTERED.table
+                });
+            }
             let mut start = self.last;
             let mut coverage = Vec::new();
             for deployment in factories.values() {

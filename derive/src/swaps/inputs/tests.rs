@@ -196,6 +196,15 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
         Curvefi,
         Dodo,
         Woofi,
+        SupernovaAlgebra,
+        Algebra,
+        Metric,
+        Fluid,
+        DodoV2,
+        BalancerV1,
+        BalancerV2,
+        CurveCryptoNg,
+        MaverickV2,
     ];
     // Keep the shared tables and every per-family registry disjoint from
     // each other and from the decoded catalog as new adapters arrive.
@@ -222,7 +231,7 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
                     match family {
                         DyorV2 => uniswap_v2::SWAP.table,
                         KyberElastic | VelodromeSlipstream | AeroSlipstream
-                        | AerodromeSlipstream => uniswap_v3::SWAP.table,
+                        | AerodromeSlipstream | SupernovaAlgebra => uniswap_v3::SWAP.table,
                         Eulerswap | Erc4626Hook => uniswap_v4::SWAP.table,
                         _ => panic!("unexpected shared input"),
                     }
@@ -250,11 +259,14 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
                     | "OrderHistory"
                     | "HookSwap"
                     | "WooSwap"
+                    | "DODOSwap"
+                    | "LOG_SWAP"
+                    | "PoolSwap"
             )
         })
         .map(|e| e.table)
         .collect();
-    assert_eq!(events.len(), 17);
+    assert_eq!(events.len(), 25);
     assert_eq!(mapped, events);
 }
 
@@ -364,4 +376,45 @@ fn hook_pools_are_unique_and_belong_to_a_reviewed_manager() {
         invalid[key] = value;
         assert!(approved("uniswap_v4", json!([invalid])).is_err(), "{key}");
     }
+}
+
+#[test]
+fn approved_factory_roles_and_custom_deployers_are_required() {
+    use crate::swaps::Manifest;
+    use crate::tables::testing::address;
+    use serde_json::json;
+    let pin = pinned(350);
+    let valid = |protocol, role: Option<&str>, deployers: Vec<String>| {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "chain":pin.chain,
+            "factories":[{"protocol":protocol,"address":address(1),"from_block":100,
+                          "role":role,"custom_deployers":deployers}]
+        }))
+        .unwrap();
+        manifest.approved(&pin, 350).is_ok()
+    };
+    for (protocol, role) in [
+        ("curve_crypto_ng", "tricrypto"),
+        ("curve_crypto_ng", "twocrypto"),
+        ("dodo_v2", "dpp"),
+        ("dodo_v2", "dvm"),
+        ("dodo_v2", "dsp"),
+    ] {
+        assert!(valid(protocol, Some(role), vec![]));
+        assert!(!valid(protocol, None, vec![]));
+        assert!(!valid("balancer_v2", Some(role), vec![]));
+    }
+    assert!(valid(
+        "supernova_algebra",
+        None,
+        vec![address(3), address(2)]
+    ));
+    assert!(!valid("supernova_algebra", None, vec![]));
+    assert!(!valid("supernova_algebra", None, vec![address(0)]));
+    assert!(!valid(
+        "supernova_algebra",
+        None,
+        vec![address(3), address(3)]
+    ));
+    assert!(!valid("algebra", None, vec![address(3)]));
 }
