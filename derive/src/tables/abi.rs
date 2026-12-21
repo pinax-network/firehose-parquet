@@ -1,12 +1,13 @@
 //! The ABI types the protocol events use. Scalar types occupy one word in
 //! the event data or an indexed topic. The event decoder handles the layout
-//! of arrays, tuples and dynamic bytes, using the same scalar checks inside.
+//! of arrays, tuples, dynamic bytes and strings.
 //!
 //! | Solidity type | Column | Value |
 //! |---|---|---|
 //! | `address` | `string` | the last 20 bytes, as `0x` and lowercase hex |
 //! | `bytes32` | `string` | the word, as `0x` and lowercase hex |
 //! | `bytes4`, `bytes` | `string` | the bytes without padding, as `0x` and lowercase hex |
+//! | `string` | `string` | UTF-8 text without padding |
 //! | `bool` | `boolean` | false for 0 and true for 1 |
 //! | arrays, tuples | `array`, `struct` | typed elements and named fields in ABI order |
 //! | `uint8` to `uint56` | `long` | the number |
@@ -57,6 +58,8 @@ pub enum AbiType {
     Bool,
     /// A length followed by right-padded bytes in the tail.
     Bytes,
+    /// A length in bytes followed by right-padded UTF-8 text.
+    Utf8,
     /// Arrays and tuples have static members. Only top-level event
     /// parameters may need an offset in the events we support.
     Array(&'static AbiType),
@@ -89,6 +92,7 @@ impl AbiType {
             AbiType::Bytes4 => "bytes4".to_owned(),
             AbiType::Bool => "bool".to_owned(),
             AbiType::Bytes => "bytes".to_owned(),
+            AbiType::Utf8 => "string".to_owned(),
             AbiType::Array(item) => format!("{}[]", item.name()),
             AbiType::FixedArray(item, n) => format!("{}[{n}]", item.name()),
             AbiType::Tuple(fields) => format!(
@@ -112,7 +116,8 @@ impl AbiType {
             | AbiType::Bytes32
             | AbiType::Bytes4
             | AbiType::Bool
-            | AbiType::Bytes => true,
+            | AbiType::Bytes
+            | AbiType::Utf8 => true,
             AbiType::Array(item) => item.exists() && !item.dynamic(),
             AbiType::FixedArray(item, n) => n > 0 && item.exists() && !item.dynamic(),
             AbiType::Tuple(fields) => {
@@ -126,7 +131,7 @@ impl AbiType {
 
     /// Whether the head holds an offset to a length and payload.
     pub fn dynamic(self) -> bool {
-        matches!(self, Self::Bytes | Self::Array(_))
+        matches!(self, Self::Bytes | Self::Utf8 | Self::Array(_))
     }
 
     /// Solidity hashes indexed arrays, tuples and dynamic bytes. Only a
@@ -134,7 +139,7 @@ impl AbiType {
     pub fn scalar(self) -> bool {
         !matches!(
             self,
-            Self::Bytes | Self::Array(_) | Self::FixedArray(..) | Self::Tuple(_)
+            Self::Bytes | Self::Utf8 | Self::Array(_) | Self::FixedArray(..) | Self::Tuple(_)
         )
     }
 
@@ -167,7 +172,7 @@ impl AbiType {
             AbiType::Address | AbiType::Bytes32 | AbiType::Bytes4 | AbiType::Bytes => {
                 "hex".to_owned()
             }
-            AbiType::Bool | AbiType::Tuple(_) => String::new(),
+            AbiType::Bool | AbiType::Utf8 | AbiType::Tuple(_) => String::new(),
             AbiType::Array(item) | AbiType::FixedArray(item, _) => item.form(),
             AbiType::Uint(_) | AbiType::Int(_) => self.name(),
         }
@@ -180,7 +185,11 @@ impl AbiType {
             AbiType::Address => WORD_BYTES - ADDRESS_BYTES,
             AbiType::Bytes32 | AbiType::Bytes4 => 0,
             AbiType::Bool => WORD_BYTES - 1,
-            AbiType::Bytes | AbiType::Array(_) | AbiType::FixedArray(..) | AbiType::Tuple(_) => {
+            AbiType::Bytes
+            | AbiType::Utf8
+            | AbiType::Array(_)
+            | AbiType::FixedArray(..)
+            | AbiType::Tuple(_) => {
                 unreachable!("only a scalar has word padding")
             }
             AbiType::Uint(bits) | AbiType::Int(bits) => WORD_BYTES - (bits / 8) as usize,
@@ -222,9 +231,10 @@ impl AbiType {
         Some(match (self, self.column()) {
             (Self::Bytes4, _) => Value::Text(hex(&word[..4], buf)),
             (Self::Bool, _) => Value::Boolean(word[WORD_BYTES - 1] == 1),
-            (Self::Bytes | Self::Array(_) | Self::FixedArray(..) | Self::Tuple(_), _) => {
-                return None
-            }
+            (
+                Self::Bytes | Self::Utf8 | Self::Array(_) | Self::FixedArray(..) | Self::Tuple(_),
+                _,
+            ) => return None,
             // The bytes above the last eight are zeros or the sign.
             (AbiType::Uint(_), ColumnType::Long) => {
                 Value::Long(i64::try_from(u64::from_be_bytes(low)).ok()?)

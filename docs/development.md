@@ -199,7 +199,7 @@ its own.
    `<protocol>_<contract>_evt_<event>` and a parameter's column is its name,
    both in snake_case.
 2. Indexed parameters must be scalars (`address`, `bytes4`, `bytes32`,
-   `bool`, `uint<N>`, `int<N>`). The data can also hold `bytes`, fixed or
+   `bool`, `uint<N>`, `int<N>`). The data can also hold `bytes`, UTF-8 `string`, fixed or
    dynamic arrays of static elements and tuples of static fields. A new
    layout needs support in `tables/abi.rs` and `tables/event/parameters.rs`
    before an event can use it.

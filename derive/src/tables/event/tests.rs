@@ -1010,3 +1010,5 @@ fn a_bad_nested_field_never_leaks_into_the_next_pool_registration() {
         "{tokens}"
     );
 }
+
+mod ethereum;

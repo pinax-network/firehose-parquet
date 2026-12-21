@@ -2,7 +2,7 @@
 //! array's length is part of the event signature. The liquidity events
 //! with three amounts match only that shape of pool.
 
-use crate::tables::abi::AbiType::{Address, Array, FixedArray, Int, Uint};
+use crate::tables::abi::AbiType::{Address, Array, Bytes32, FixedArray, Int, Uint, Utf8};
 use crate::tables::event::{data, indexed, Event};
 
 /// `TokenExchange` of `Pool`.
@@ -513,5 +513,171 @@ pub const CRYPTOSWAP_FACTORY_LIQUIDITY_GAUGE_DEPLOYED: Event = Event {
         ),
         data("token", "token", Address, "The pool token."),
         data("gauge", "gauge", Address, "The deployed gauge."),
+    ],
+};
+
+/// [Tricrypto NG](https://github.com/curvefi/tricrypto-ng/blob/main/contracts/main/CurveTricryptoOptimizedWETH.vy).
+pub const CRYPTOSWAP_NG_TOKEN_EXCHANGE: Event = Event {
+    table: "curve_cryptoswap_ng_evt_token_exchange",
+    protocol: "Curve",
+    contract: "CryptoSwapNG",
+    name: "TokenExchange",
+    topic0: "0x143f1f8e861fbdeddd5b46e844b7d3ac7b86a122f36e8c463859ee6811b1f29c",
+    decoder_version: 1,
+    description: "A CryptoSwap exchange with unsigned indices, a fee and an extra price field.",
+    params: &[
+        indexed("buyer", "buyer", Address, "The account exchanging coins."),
+        data(
+            "sold_id",
+            "sold_id",
+            Uint(256),
+            "The index of the coin sold.",
+        ),
+        data(
+            "tokens_sold",
+            "tokens_sold",
+            Uint(256),
+            "Coins sold, in raw units.",
+        ),
+        data(
+            "bought_id",
+            "bought_id",
+            Uint(256),
+            "The index of the coin bought.",
+        ),
+        data(
+            "tokens_bought",
+            "tokens_bought",
+            Uint(256),
+            "Coins bought, in raw units.",
+        ),
+        data("fee", "fee", Uint(256), "The fee reported by the pool."),
+        data(
+            "packed_price_scale",
+            "packed_price_scale",
+            Uint(256),
+            "The final price word. Some deployments call this field `price_oracle`.",
+        ),
+    ],
+};
+
+/// [`TricryptoPoolDeployed` of `TricryptoFactory`](https://etherscan.io/address/0x0c0e5f2ff0ff18a3be9b835635039256dc4b4963#code).
+pub const TRICRYPTO_POOL_DEPLOYED: Event = Event {
+    table: "curve_tricrypto_factory_evt_tricrypto_pool_deployed",
+    protocol: "Curve",
+    contract: "TricryptoFactory",
+    name: "TricryptoPoolDeployed",
+    topic0: "0xa307f5d0802489baddec443058a63ce115756de9020e2b07d3e2cd2f21269e2a",
+    decoder_version: 1,
+    description: "A Tricrypto pool deployed by the factory, with three coins in index order.",
+    params: &[
+        data("pool", "pool", Address, "The deployed pool."),
+        data("name", "name", Utf8, "The pool name."),
+        data("symbol", "symbol", Utf8, "The pool symbol."),
+        data("weth", "weth", Address, "The wrapped native coin."),
+        data(
+            "coins",
+            "coins",
+            FixedArray(&Address, 3),
+            "The coins in pool index order.",
+        ),
+        data("math", "math", Address, "The math implementation."),
+        data("salt", "salt", Bytes32, "The deployment salt."),
+        data(
+            "packed_precisions",
+            "packed_precisions",
+            Uint(256),
+            "Packed precision factors for the coins.",
+        ),
+        data(
+            "packed_A_gamma",
+            "packed_a_gamma",
+            Uint(256),
+            "The packed amplification and curvature parameters.",
+        ),
+        data(
+            "packed_fee_params",
+            "packed_fee_params",
+            Uint(256),
+            "Packed fee parameters.",
+        ),
+        data(
+            "packed_rebalancing_params",
+            "packed_rebalancing_params",
+            Uint(256),
+            "Packed rebalancing parameters.",
+        ),
+        data(
+            "packed_prices",
+            "packed_prices",
+            Uint(256),
+            "Packed initial prices.",
+        ),
+        data(
+            "deployer",
+            "deployer",
+            Address,
+            "The deployer reported by the factory.",
+        ),
+    ],
+};
+
+/// [`TwocryptoPoolDeployed` of `TwocryptoFactory`](https://etherscan.io/address/0x98ee851a00abee0d95d08cf4ca2bdce32aeaaf7f#code).
+pub const TWOCRYPTO_POOL_DEPLOYED: Event = Event {
+    table: "curve_twocrypto_factory_evt_twocrypto_pool_deployed",
+    protocol: "Curve",
+    contract: "TwocryptoFactory",
+    name: "TwocryptoPoolDeployed",
+    topic0: "0x8152a3037e3dc54154ad0d2cadb1cf7e1d1b9e2b625faa3dfb4fe03d609102ca",
+    decoder_version: 1,
+    description: "A Twocrypto pool deployed by the factory, with two coins in index order.",
+    params: &[
+        data("pool", "pool", Address, "The deployed pool."),
+        data("name", "name", Utf8, "The pool name."),
+        data("symbol", "symbol", Utf8, "The pool symbol."),
+        data(
+            "coins",
+            "coins",
+            FixedArray(&Address, 2),
+            "The coins in pool index order.",
+        ),
+        data("math", "math", Address, "The math implementation."),
+        data("salt", "salt", Bytes32, "The deployment salt."),
+        data(
+            "precisions",
+            "precisions",
+            FixedArray(&Uint(256), 2),
+            "Precision factors in coin order.",
+        ),
+        data(
+            "packed_A_gamma",
+            "packed_a_gamma",
+            Uint(256),
+            "The packed amplification and curvature parameters.",
+        ),
+        data(
+            "packed_fee_params",
+            "packed_fee_params",
+            Uint(256),
+            "Packed fee parameters.",
+        ),
+        data(
+            "packed_rebalancing_params",
+            "packed_rebalancing_params",
+            Uint(256),
+            "Packed rebalancing parameters.",
+        ),
+        data(
+            "packed_prices",
+            "packed_prices",
+            Uint(256),
+            "Packed initial prices.",
+        ),
+        data(
+            "deployer",
+            "deployer",
+            Address,
+            "The deployer reported by the factory.",
+        ),
     ],
 };

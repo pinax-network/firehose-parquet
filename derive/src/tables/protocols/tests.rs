@@ -15,11 +15,12 @@ use crate::tables::{find, protocols, ColumnType, Derivation, Family, Tier};
 /// Every table of the tier with its event as the contract declares it,
 /// spelled a second time and compared with the ABI files used by
 /// `substreams-evm-dex` (`abi/dex/` of `substreams-abis` v2.0.0), or
-/// the linked Solidity interfaces for Slipstream, EulerSwap, HookSwap and PancakeSwap.
+/// the linked Solidity interfaces for later additions. The Ethereum
+/// expansion also has matching receipt logs in `derive/tests/fixtures`.
 /// They agree in every type, order, `indexed` and name except for the
 /// unnamed factory counts in Uniswap V2 and Aerodrome.
 /// Tuple types use canonical signature syntax, without field names.
-const DECLARED: [(&str, &str); 84] = [
+const DECLARED: [(&str, &str); 105] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         "TokenPurchase(address indexed buyer, uint256 indexed eth_sold, uint256 indexed \
@@ -416,6 +417,116 @@ const DECLARED: [(&str, &str); 84] = [
         "Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, \
          uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint128 protocolFeesToken0, uint128 protocolFeesToken1)",
     ),
+    (
+        "algebra_factory_evt_pool",
+        "Pool(address indexed token0, address indexed token1, address pool)",
+    ),
+    (
+        "algebra_factory_evt_custom_pool",
+        "CustomPool(address indexed deployer, address indexed token0, address indexed token1, \
+         address pool)",
+    ),
+    (
+        "algebra_pool_evt_swap",
+        "Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, \
+         uint160 price, uint128 liquidity, int24 tick, uint24 overrideFee, uint24 pluginFee)",
+    ),
+    (
+        "balancer_v1_b_factory_evt_log_new_pool",
+        "LOG_NEW_POOL(address indexed caller, address indexed pool)",
+    ),
+    (
+        "balancer_v1_b_pool_evt_log_swap",
+        "LOG_SWAP(address indexed caller, address indexed tokenIn, address indexed tokenOut, \
+         uint256 tokenAmountIn, uint256 tokenAmountOut)",
+    ),
+    (
+        "balancer_v2_vault_evt_pool_registered",
+        "PoolRegistered(bytes32 indexed poolId, address indexed poolAddress, \
+         uint8 specialization)",
+    ),
+    (
+        "balancer_v2_vault_evt_tokens_registered",
+        "TokensRegistered(bytes32 indexed poolId, address[] tokens, address[] assetManagers)",
+    ),
+    (
+        "balancer_v2_vault_evt_swap",
+        "Swap(bytes32 indexed poolId, address indexed tokenIn, address indexed tokenOut, \
+         uint256 amountIn, uint256 amountOut)",
+    ),
+    (
+        "curve_tricrypto_factory_evt_tricrypto_pool_deployed",
+        "TricryptoPoolDeployed(address pool, string name, string symbol, address weth, \
+         address[3] coins, address math, bytes32 salt, uint256 packed_precisions, \
+         uint256 packed_A_gamma, uint256 packed_fee_params, uint256 packed_rebalancing_params, \
+         uint256 packed_prices, address deployer)",
+    ),
+    (
+        "curve_twocrypto_factory_evt_twocrypto_pool_deployed",
+        "TwocryptoPoolDeployed(address pool, string name, string symbol, address[2] coins, \
+         address math, bytes32 salt, uint256[2] precisions, uint256 packed_A_gamma, \
+         uint256 packed_fee_params, uint256 packed_rebalancing_params, uint256 packed_prices, \
+         address deployer)",
+    ),
+    (
+        "curve_cryptoswap_ng_evt_token_exchange",
+        "TokenExchange(address indexed buyer, uint256 sold_id, uint256 tokens_sold, \
+         uint256 bought_id, uint256 tokens_bought, uint256 fee, uint256 packed_price_scale)",
+    ),
+    (
+        "dodo_v2_dpp_factory_evt_new_dpp",
+        "NewDPP(address baseToken, address quoteToken, address creator, address dpp)",
+    ),
+    (
+        "dodo_v2_dsp_factory_evt_new_dsp",
+        "NewDSP(address baseToken, address quoteToken, address creator, address DSP)",
+    ),
+    (
+        "dodo_v2_dvm_factory_evt_new_dvm",
+        "NewDVM(address baseToken, address quoteToken, address creator, address dvm)",
+    ),
+    (
+        "dodo_v2_pool_evt_dodo_swap",
+        "DODOSwap(address fromToken, address toToken, uint256 fromAmount, uint256 toAmount, \
+         address trader, address receiver)",
+    ),
+    (
+        "fluid_factory_evt_dex_t1_deployed",
+        "DexT1Deployed(address indexed dex, uint256 dexId, address indexed supplyToken, \
+         address indexed borrowToken)",
+    ),
+    (
+        "fluid_dex_evt_swap",
+        "Swap(bool swap0to1, uint256 amountIn, uint256 amountOut, address to)",
+    ),
+    (
+        "maverick_v2_factory_evt_pool_created",
+        "PoolCreated(address poolAddress, uint8 protocolFeeRatio, uint256 feeAIn, uint256 feeBIn, \
+         uint256 tickSpacing, uint256 lookback, int32 activeTick, address tokenA, address tokenB, \
+         uint8 kinds, address accessor)",
+    ),
+    (
+        "maverick_v2_pool_evt_pool_swap",
+        "PoolSwap(address sender, address recipient, (uint256,bool,bool,int32) params, \
+         uint256 amountIn, uint256 amountOut)",
+    ),
+    (
+        "metric_factory_evt_pool_created",
+        "PoolCreated(address indexed poolAddress, address indexed token0, address indexed token1, \
+         uint256 poolIdx, address factory, address admin, address priceProvider, \
+         address[] extensions, (uint256,uint256,uint256,uint256,uint256,uint256) extensionOrders, \
+         uint256 priceProviderTimelock, uint256 initialScaledAmount0PerE18Shares, \
+         uint256 initialScaledAmount1PerE18Shares, uint256 minimalOperationalLiquidity, \
+         uint24 spreadProtocolFeeE6, uint24 protocolNotionalFeeE8, uint24 adminSpreadFeeE6, \
+         uint24 adminNotionalFeeE8, address adminFeeDestination, \
+         int24 curBinDistFromProvidedPriceE6, uint256[] nonNegativeBinDataArray, \
+         uint256[] negativeBinDataArray)",
+    ),
+    (
+        "metric_pool_evt_swap",
+        "Swap(address indexed sender, address indexed recipient, uint256 details, \
+         uint256 amountDeltas, uint256 platformFees)",
+    ),
 ];
 
 /// `0x` and the lowercase hex of `keccak256(text)`.
@@ -437,6 +548,15 @@ fn snake_case(name: &str) -> String {
         "CoW" => return "cow".into(),
         "CryptoSwap" => return "cryptoswap".into(),
         "CryptoSwapFactory" => return "cryptoswap_factory".into(),
+        "CryptoSwapNG" => return "cryptoswap_ng".into(),
+        "BFactory" => return "b_factory".into(),
+        "BPool" => return "b_pool".into(),
+        "DODOSwap" => return "dodo_swap".into(),
+        "DPPFactory" => return "dpp_factory".into(),
+        "DSPFactory" => return "dsp_factory".into(),
+        "DVMFactory" => return "dvm_factory".into(),
+        "feeAIn" => return "fee_a_in".into(),
+        "feeBIn" => return "fee_b_in".into(),
         "PancakeSwap V3" => return "pancakeswap_v3".into(),
         "EulerSwap" => return "eulerswap".into(),
         "hookLPfeeAmount0" => return "hook_lp_fee_amount0".into(),
@@ -618,7 +738,10 @@ fn every_event_is_one_the_rules_can_read() {
         );
         assert!(
             event.name.starts_with(|c: char| c.is_ascii_uppercase())
-                && event.name.chars().all(|c| c.is_ascii_alphanumeric()),
+                && event
+                    .name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_'),
             "{table}"
         );
         assert_eq!(event.topic0.len(), 66, "{table}");
@@ -652,7 +775,7 @@ fn every_event_is_one_the_rules_can_read() {
                     "hex".to_owned()
                 }
                 AbiType::Array(item) | AbiType::FixedArray(item, _) => item.form(),
-                AbiType::Tuple(_) | AbiType::Bool => String::new(),
+                AbiType::Tuple(_) | AbiType::Bool | AbiType::Utf8 => String::new(),
                 other => other.name(),
             };
             assert_eq!(column.form, form, "{table}.{}", param.column);
@@ -717,7 +840,7 @@ fn the_fixed_input_of_every_table_has_a_candidate_for_each_rule() {
 /// A table's decoder version, with the digests of its shape and of the rows
 /// its rules derive from its fixed input (`testing::mixed_event_logs`,
 /// `mixed_transactions`) when the version was set.
-const PINS: [(&str, i64, &str, &str); 84] = [
+const PINS: [(&str, i64, &str, &str); 105] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         1,
@@ -1221,6 +1344,132 @@ const PINS: [(&str, i64, &str, &str); 84] = [
         1,
         "2a3d59725ab896d7c2b504a77c15bc19f28b98414e8f7b6801e9893131574aa3",
         "a9ba6869b2d7de2ab0650cb3a55ce9f54130f0595409c602bc30e21ba9c02716",
+    ),
+    (
+        "algebra_factory_evt_pool",
+        1,
+        "7e180ee432bafd5d4eb4ca442095f607901e71246bc646feaa0236dabecff79f",
+        "3707f6a0cdf131bbe66d35f7fceae037f197121094f1113925842bb8fc237a51",
+    ),
+    (
+        "algebra_factory_evt_custom_pool",
+        1,
+        "50b529039c1143445ae605d7096d0cb1df74271b47a879d6ed7063654f765d6c",
+        "453cfbd4d02b61bfa88af07a0860d26160ca0e02d54e727f3cf2b4f28ded0084",
+    ),
+    (
+        "algebra_pool_evt_swap",
+        1,
+        "f5fc8eb05b534d13ab8567c6391db1f907f4d3e1b88d9fdd4c9e7984272ac906",
+        "77485c5c973019501ab3377028624ad3d19bd119b39e511533b64be61e3f024a",
+    ),
+    (
+        "balancer_v1_b_factory_evt_log_new_pool",
+        1,
+        "4d86054765f117624625f276a6eca92989655799eb916061585c39f83703a644",
+        "d21b7f181daba7297c0256e26259d23429ccaca9e7e99e036466ae695f65a26c",
+    ),
+    (
+        "balancer_v1_b_pool_evt_log_swap",
+        1,
+        "34bf97f272b1b94753cc2669dae5a31a1a92f1fcde9f93b8c2abc7aad5251d0f",
+        "1579304ed0bd5c8a68b5832cba3a5411475638c2c48cd5494b3752d9bd7d90dc",
+    ),
+    (
+        "balancer_v2_vault_evt_pool_registered",
+        1,
+        "929d2b1117f51eb0cc3af412be9d7ea1b1e6c67a877963a8a0a2efbe1638a545",
+        "f493912239460f5f1231b4e273e13ed7908aa8c35f96b18345aa010158c0f9b3",
+    ),
+    (
+        "balancer_v2_vault_evt_tokens_registered",
+        1,
+        "26b03c550b309a316d79c7ec9f34ecc5267bc5150fb8e29bf3d335994c75a3b8",
+        "a23575ec994362971b8d67deddbe89b289c1d8ecb9d7ca2695bdeb6ea123068c",
+    ),
+    (
+        "balancer_v2_vault_evt_swap",
+        1,
+        "84dbbf431ce4a79b91c2b0b19708eff58f8ab41bbf26c082e5bea263c008ec3c",
+        "7cfd2b29dfdbe51f71ab7bb679d1f072f5d7c261271a6326b79c34cb012a0710",
+    ),
+    (
+        "curve_tricrypto_factory_evt_tricrypto_pool_deployed",
+        1,
+        "d5ccee09ea7888de47e719b619b44e72ca7fc92075589246085e055c5f65f2f7",
+        "482f1e40d440fe385bdc6a62da74cce8c6a90841b4074a9f8de31efdede1a81d",
+    ),
+    (
+        "curve_twocrypto_factory_evt_twocrypto_pool_deployed",
+        1,
+        "d5c01c74ee9fa8c0e08bc0d0a6de431da0bea98cd9737a61924acc0474282906",
+        "d8a27086f2999f4c774e4eef9c2d0d57ccfd7e1a9e06859fe4213380e9d63249",
+    ),
+    (
+        "curve_cryptoswap_ng_evt_token_exchange",
+        1,
+        "896fdec92ba56762a6adb9d077dbb005858f075cd875c11aea410fc62b4960c2",
+        "718d82905938168e9e733d7e6319442f1524e9e5e607504c7aa01ab43c938520",
+    ),
+    (
+        "dodo_v2_dpp_factory_evt_new_dpp",
+        1,
+        "9834af2503d2e5cf688c8a5b9dbeded7244ffb2f5ba702160f11263cb4b8427c",
+        "030901c6f7e05fb0648c56b9365fe4551b0c1332a76b16f3dc3e1b12959512b3",
+    ),
+    (
+        "dodo_v2_dsp_factory_evt_new_dsp",
+        1,
+        "18c209b3e8afc9bb5ebae167e0bfb5b58e19fe98c7a055a639672bace6fc2668",
+        "b842535341dee24a35786ea3558e2dd457fef93b6abc9ba2c0f02a93590d60bb",
+    ),
+    (
+        "dodo_v2_dvm_factory_evt_new_dvm",
+        1,
+        "00b903995467207c12e782a0e79ae64dcd07adfd0ebb69e9b30a2c157d6a12bf",
+        "26f91ce71152ecd8e84e083ea5b1e45e0c7a8258b41aca2724c5ae3a6a298cb0",
+    ),
+    (
+        "dodo_v2_pool_evt_dodo_swap",
+        1,
+        "8b86f0ef2078ffb928620a8d322e60ecef9c1c3a846ebcd411236e430a10e2d5",
+        "3f7acd3da3dc83cbb3af0e1417e4feb227ee7951f43f9086cc65bda0c60e358b",
+    ),
+    (
+        "fluid_factory_evt_dex_t1_deployed",
+        1,
+        "79b91974485ba4ac67815f1c19b8115b9d1b62037243dcdc9110ed0eba63c5e6",
+        "1996435ec26d2b645576fd6a1478241aaade30ff1b4bc4213827f9ab9dbfb0e9",
+    ),
+    (
+        "fluid_dex_evt_swap",
+        1,
+        "e50466d3452052ac0e6b7a6c2a51c1d1f59acce1640190b14adf2744b2869418",
+        "be575bacb9197c7485be60fc2f21d95298066206420791ee04f58856d09bdf5e",
+    ),
+    (
+        "maverick_v2_factory_evt_pool_created",
+        1,
+        "1671f02b4fcee0252820d97232266b71ce5c7e5983a4b8961958343550ed7036",
+        "6a9f1b38b2c1bdca37deed4af0957b0d17a1590b3a3e98f8637f7f2b8f3ee438",
+    ),
+    (
+        "maverick_v2_pool_evt_pool_swap",
+        1,
+        "4682620fc193a844e2b49c94ce5bc10299913b46f9452611be22c12d479b0eb6",
+        "8ebc7ed051f13beb614eee9db2bd1ddc6c6f7d8f3e0e5fc90433102cdac258d7",
+    ),
+    (
+        "metric_factory_evt_pool_created",
+        1,
+        "78935cf90c8c08c00e4af38757a6afd089edae33b9065c7772ea2602ea06d976",
+        "5eef4129b0480a9eead1b0c744f898a70c151294d5de8650e7ff46ed126a3d1b",
+    ),
+    (
+        "metric_pool_evt_swap",
+        1,
+        "665eb1d92926fb99dcf17282ce6863f7bf4ebba86cbc70b7b93912f71c01255a",
+        "ee2bfd431d29db5f4357b78ee9a7828764b378aa3986276bd397ef497e44ae42",
     ),
 ];
 

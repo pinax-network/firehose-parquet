@@ -790,7 +790,7 @@ async fn assert_protocols(roots: &SmallLake, head: i64) -> Vec<&'static str> {
     filled
 }
 
-/// Grow the v1.10 inventory to 80 tables, then 84, in the same root.
+/// Grow the v1.10 inventory through v2.5 and the new events in the same root.
 /// Every event occurs once on both the open day and the backfill day.
 #[tokio::test]
 async fn adding_protocols_backfills_only_new_tables_and_preserves_typed_values() {
@@ -842,10 +842,15 @@ async fn adding_protocols_backfills_only_new_tables_and_preserves_typed_values()
             .map(|name| common::delta_log(&root.join(name)))
             .collect::<Vec<_>>()
     };
-    assert_eq!(tables.len(), 84);
-    let previous = tables[..80].join(",");
-    let selected: &[&str] = &["--tables", &previous];
-    for (present, requested, args) in [(25, 80, selected), (80, tables.len(), &[])] {
+    assert_eq!(tables.len(), 105);
+    let eighty = tables[..80].join(",");
+    let v2_5 = tables[..84].join(",");
+    let selected: &[&str] = &["--tables", &eighty];
+    for (present, requested, args) in [
+        (25, 80, selected),
+        (80, 84, &["--tables", &v2_5]),
+        (84, tables.len(), &[]),
+    ] {
         let before = logs(present);
         let upgraded = derive_job(
             "protocols",
