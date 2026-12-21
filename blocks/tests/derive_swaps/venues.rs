@@ -51,6 +51,121 @@ async fn prepare(dir: &Scratch, blocks: &[eth::Block], policy: &Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn historical_days_pin_later_factories_and_hooks_before_activation() {
+    let raw: Value = serde_json::from_str(include_str!("venues.json")).unwrap();
+    let mut policy = raw["policy"].clone();
+    let factories = &mut policy["factories"];
+    // One later factory shares the V2 input. Slipstream has its own creation
+    // table. Both hooks activate after the manager.
+    factories[3]["from_block"] = json!(101);
+    factories[4]["from_block"] = json!(101);
+    for hook in factories[2]["hooks"].as_array_mut().unwrap() {
+        hook["from_block"] = json!(101);
+    }
+    let mut blocks = ProtoChain::new(CREATED, 100, 1)
+        .empty(103..=103)
+        .blocks(100..=103);
+    let creates = raw["create"].as_array().unwrap();
+    let trades = raw["trades"].as_array().unwrap();
+    // Identical pre-activation logs must neither trade nor reserve a key.
+    inject(
+        &mut blocks[0],
+        &[
+            creates[0].clone(),
+            creates[4].clone(),
+            trades[0].clone(),
+            trades[1].clone(),
+        ],
+    );
+    inject(&mut blocks[1], creates);
+    inject(&mut blocks[2], trades);
+    let dir = Scratch::new();
+    prepare(&dir, &blocks, &policy).await;
+    let root = dir.root("protocols");
+    let path = dir.path().join("factories.json");
+    let mut changed = policy.clone();
+    changed["factories"][4]["from_block"] = json!(104);
+    std::fs::write(&path, changed.to_string()).unwrap();
+    assert_refused(&dir, CREATED).await;
+    assert!(!DerivedTable::exists(&root, "swaps").await);
+
+    std::fs::write(&path, policy.to_string()).unwrap();
+    // An inactive factory still requires its decoded creation history.
+    let events = root.dir().join(velodrome_slipstream::POOL_CREATED.table);
+    let missing = dir.path().join("missing");
+    std::fs::rename(&events, &missing).unwrap();
+    assert_refused(&dir, CREATED).await;
+    assert!(!DerivedTable::exists(&root, "swaps").await);
+    std::fs::rename(&missing, &events).unwrap();
+
+    let first = derive(&dir, CREATED).await;
+    first.assert_ok();
+    let inputs = first.of("inputs");
+    let slipstream = inputs
+        .iter()
+        .find(|e| e["protocol"] == "velodrome_slipstream")
+        .unwrap();
+    assert_eq!(slipstream["deployments"][0]["first_swap_block"], 101);
+    assert_eq!(slipstream["deployments"][0]["first_swap_date"], TRADED);
+    for name in [
+        "swaps",
+        "pools",
+        "dyorswap_v2_pools",
+        "velodrome_slipstream_pools",
+        "eulerswap_pools",
+        "erc4626_hook_pools",
+    ] {
+        let table = DerivedTable::open(&root, name).await;
+        assert_eq!(table.progress.head, Some(100));
+        assert_eq!(table.progress.expect_first(), 100);
+        assert_eq!(table.rows().await.len(), 0);
+    }
+
+    // The policy is immutable even before the first eligible pool.
+    changed["factories"][4]["from_block"] = json!(102);
+    std::fs::write(&path, changed.to_string()).unwrap();
+    assert_refused(&dir, CREATED).await;
+    assert_refused(&dir, TRADED).await;
+    std::fs::write(&path, policy.to_string()).unwrap();
+    for day in [CREATED, TRADED, NEXT] {
+        derive(&dir, day).await.assert_ok();
+        let replay = derive(&dir, day).await;
+        replay.assert_ok();
+        for name in ["swaps", "pools"] {
+            assert_eq!(replay.table(name)["state"], "unchanged");
+        }
+    }
+    let pools = DerivedTable::open(&root, "pools").await;
+    assert_eq!(pools.dates(), [TRADED]);
+    assert_eq!(pools.records_of(TRADED), 5);
+    let swaps = DerivedTable::open(&root, "swaps").await;
+    assert_eq!(swaps.dates(), [NEXT]);
+    assert_eq!(swaps.records_of(NEXT), 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_day_activation_keeps_the_original_midday_registry_start() {
+    let raw: Value = serde_json::from_str(include_str!("venues.json")).unwrap();
+    let mut policy = raw["policy"].clone();
+    policy["factories"][4]["from_block"] = json!(101);
+    let mut blocks = ProtoChain::new(CREATED, 100, 2)
+        .empty(104..=104)
+        .blocks(100..=104);
+    inject(&mut blocks[0], &[]);
+    inject(&mut blocks[1], raw["create"].as_array().unwrap());
+    inject(&mut blocks[2], raw["trades"].as_array().unwrap());
+    let dir = Scratch::new();
+    prepare(&dir, &blocks, &policy).await;
+    for day in [CREATED, TRADED] {
+        derive(&dir, day).await.assert_ok();
+        let registry =
+            DerivedTable::open(&dir.root("protocols"), "velodrome_slipstream_pools").await;
+        assert_eq!(registry.progress.expect_first(), 101);
+        assert_eq!(registry.records_of(CREATED), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reviewed_venues_keep_one_execution_per_log_and_one_registry_per_pool() {
     let raw: Value = serde_json::from_str(include_str!("venues.json")).unwrap();
     let mut blocks = ProtoChain::new(CREATED, 100, 1)
