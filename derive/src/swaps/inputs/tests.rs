@@ -286,7 +286,7 @@ fn manifest_binds_registry_roles_and_reviewed_assets_to_the_right_deployments() 
     let valid = |factories: serde_json::Value| {
         let manifest: Manifest =
             serde_json::from_value(json!({"chain": pin.chain, "factories": factories})).unwrap();
-        manifest.approved(&pin, 299).is_ok()
+        manifest.approved(&pin).is_ok()
     };
     for (release, ok) in [
         ("2.1", true),
@@ -300,7 +300,7 @@ fn manifest_binds_registry_roles_and_reviewed_assets_to_the_right_deployments() 
             "factories": [{"protocol": "uniswap_v2", "address": address(1), "from_block": 100}]
         }))
         .unwrap();
-        assert_eq!(manifest.approved(&pin, 299).is_ok(), ok, "{release}");
+        assert_eq!(manifest.approved(&pin).is_ok(), ok, "{release}");
     }
     let assets = [address(3), address(2), address(1)];
     for protocol in ["woofi", "bancor", "curvefi"] {
@@ -357,7 +357,7 @@ fn hook_pools_are_unique_and_belong_to_a_reviewed_manager() {
             "chain":pin.chain, "factories":[{"protocol":protocol, "address":address(1),"from_block":100,"hooks":hooks}]
         })).unwrap();
         manifest
-            .approved(&pin, 299)
+            .approved(&pin)
             .map(|v| serde_json::to_string(&v).unwrap())
     };
     let euler = json!({"protocol":"eulerswap","address":address(2),"pool_id":format!("0x{:064x}",5),"from_block":101});
@@ -389,7 +389,7 @@ fn hook_pools_are_unique_and_belong_to_a_reviewed_manager() {
         ("pool_id", json!(address(1))),
         ("pool_id", json!(format!("0x{:064x}", 0))),
         ("from_block", json!(99)),
-        ("from_block", json!(300)),
+        ("from_block", json!(351)),
     ] {
         let mut invalid = euler.clone();
         invalid[key] = value;
@@ -410,7 +410,7 @@ fn approved_factory_roles_and_custom_deployers_are_required() {
                           "role":role,"custom_deployers":deployers}]
         }))
         .unwrap();
-        manifest.approved(&pin, 350).is_ok()
+        manifest.approved(&pin).is_ok()
     };
     for (protocol, role) in [
         ("curve_crypto_ng", "tricrypto"),

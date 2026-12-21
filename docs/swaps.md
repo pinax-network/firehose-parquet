@@ -353,11 +353,17 @@ This synthetic example approves two pools with different asset lists.
 - Review each deployment independently. Compatible forks share event
   signatures. The manifest assigns each listed address to its project and
   version. Listing a fork as Uniswap would mislabel its trades.
-- `from_block` is inclusive. For creation, initialization and registration
-  logs it must fall within the lake through the requested day. Choose a
-  start that covers earlier pools still trading today. The first run
-  reads each required history back to the earliest configured start even
-  for a single day of swaps. Later runs extend that history.
+- `from_block` is inclusive. The raw lake must already cover each factory,
+  manager and hook activation when the job first runs. The first swap
+  day can precede any of those activations. Include the full deployment
+  list from day one and keep the actual activation heights. The job
+  rejects activations beyond the pinned raw frontier.
+- For each creation, initialization or registration input, the first run
+  reads back to the earliest configured start on that input. If that
+  start is after the first swap day, coverage begins at the start of
+  the first swap day instead. The job requires sealed history even for
+  inactive families. Their registries advance without rows until eligible
+  evidence appears. Logs before activation cannot establish a pool.
 - A direct emitter's start can predate the lake. Its trades count from
   the later of activation and the first output block. A direct pool with
   no accepted trade in that window stays absent from the registry.
@@ -601,8 +607,11 @@ one family. Use `snapshots` to check every input when a family reads
 multiple tables. Direct emitters have no separate creation range.
 Record `release` and each entry in `deployments` for coverage reviews.
 `first_swap_block` is the later of the first swap window and `from_block`.
-`first_swap_date` is its UTC date. These are eligibility bounds, even
-when no trade occurred. Check exclusions before comparing market share.
+`first_swap_date` is its UTC date. These are eligibility bounds and can
+fall after the requested day. For example, a first run on Monday with
+a factory that activates on Wednesday records Wednesday as its first
+eligible day. Replay Tuesday and Wednesday in order with the same manifest.
+Check exclusions before comparing market share.
 
 For each trade table, `coverage` reports `candidates`, `accepted` and
 `excluded` for the requested day. Shared signatures count once there.

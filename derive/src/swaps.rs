@@ -264,7 +264,10 @@ struct Manifest {
 
 type Factories = BTreeMap<String, Deployment>;
 impl Manifest {
-    fn approved(&self, pin: &Pinned, last: i64) -> Result<BTreeMap<Family, Factories>> {
+    fn approved(&self, pin: &Pinned) -> Result<BTreeMap<Family, Factories>> {
+        // Pin the entire policy on the first day. A later activation must
+        // already be in the raw lake, even if it is outside today's window.
+        let last = pin.frontier();
         ensure!(
             self.chain == pin.chain && !self.factories.is_empty(),
             "expected factories for {}",
@@ -615,10 +618,16 @@ impl Run<'_> {
         let progress = existing.as_ref().and_then(|out| out.progress);
         let first = progress.map_or(range.first, |p| p.first);
         let low = progress.map_or(self.date, |p| p.low);
-        ensure!(
-            self.pin.dates.get(low).is_some_and(|r| r.first == first),
-            "swap window changed"
-        );
+        let first_day = self
+            .pin
+            .dates
+            .get(low)
+            .filter(|r| r.first == first)
+            .context("swap window changed")?;
+        // Pin inputs and advance empty registries for later deployments from
+        // the original first day, even on retries. Preserve existing starts,
+        // including mid-day activations. Admission still uses from_block.
+        let history_start = |from| if from > first_day.last { first } else { from };
         // Pin each shared event snapshot once (including V2, V3 and V4)
         // and cover the earliest requested factory on that shared input.
         let mut starts = BTreeMap::<&str, i64>::new();
@@ -637,6 +646,7 @@ impl Run<'_> {
         }
         let mut pinned = BTreeMap::new();
         for (name, from) in starts {
+            let from = history_start(from);
             pinned.insert(
                 name,
                 Arc::new(inputs::open(self.config, self.pin, name, from, self.date).await?),
@@ -655,7 +665,7 @@ impl Run<'_> {
                     input.name() == crate::tables::protocols::balancer::V2_TOKENS_REGISTERED.table
                 });
             }
-            let mut start = self.last;
+            let mut start = self.pin.frontier();
             let mut coverage = Vec::new();
             for deployment in factories.values() {
                 let mut add = |from: i64, mut entry: serde_json::Value| -> Result<()> {
@@ -688,9 +698,11 @@ impl Run<'_> {
                 }
             }
             ensure!(!coverage.is_empty(), "no deployments");
-            if creations.is_empty() {
-                start = first;
-            }
+            start = if creations.is_empty() {
+                first
+            } else {
+                history_start(start)
+            };
             let swaps: Vec<_> = family
                 .trades()
                 .iter()
@@ -972,7 +984,7 @@ pub(super) async fn execute(
             "expected a closed UTC date in the raw lake"
         );
         let last = pin.dates.get(date).context("missing day")?.last;
-        let approved = manifest.approved(&pin, last)?;
+        let approved = manifest.approved(&pin)?;
         let policy = hex::encode(Sha256::digest(serde_json::to_vec(&approved)?));
         Run {
             config,
