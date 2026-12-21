@@ -283,3 +283,15 @@ fn metric_preserves_factory_order_and_requires_opposite_nonzero_deltas() {
     c.token0.clone_from(&c.token1);
     assert!(validate_creation(&c).is_err());
 }
+
+#[test]
+fn dyorpump_must_register_the_token_itself_as_the_pool() {
+    let mut c = creation(Family::Dyorpump);
+    c.token0 = "0x4200000000000000000000000000000000000006".into();
+    c.pool = "0x0000000000000000000000000000000000000001".into();
+    assert!(validate_creation(&c).is_err());
+    for token in [c.token0.clone(), c.token1.clone()] {
+        c.pool = token;
+        validate_creation(&c).unwrap();
+    }
+}

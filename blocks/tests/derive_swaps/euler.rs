@@ -18,7 +18,20 @@ async fn direct_euler_requires_initialization_and_never_reuses_a_manager_leg() {
     assert_eq!(manager["address"], fixture["manager"]);
     manager["from_block"] = json!(100);
     let hooks = manager["hooks"].as_array_mut().unwrap();
-    hooks.retain(|h| h["protocol"] == "eulerswap");
+    assert_eq!(
+        hooks
+            .iter()
+            .filter(|h| h["protocol"] == "eulerswap")
+            .count(),
+        17
+    );
+    hooks.retain(|h| {
+        fixture["pools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["pool_id"] == h["pool_id"])
+    });
     assert_eq!(hooks.len(), 7);
     let chain = ProtoChain::new(CREATED, 100, 14);
     let mut blocks = chain.empty(128..=128).blocks(100..=128);

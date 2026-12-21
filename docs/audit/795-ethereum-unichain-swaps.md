@@ -8,6 +8,11 @@ The reference consumer is
 These are single-day, offline checks for December 19, 2026. They do not
 change a catalog, a bucket policy, a scheduled worker or a release.
 
+The [expanded multi-day audit](795-multi-day.md) supersedes the scope
+below. The initial local comparison used [the earlier manifest](https://github.com/pinax-network/firehose-parquet/blob/758f71051b96b6cea5e8d3629b41827bd0a0153a/docs/examples/swaps/unichain-2.2.json).
+Two further Velodrome classic executions bring the expected count for
+December 19 to 55,548.
+
 ## Unichain
 
 Read the day from the Raw v2 logs Delta snapshot at version 1,876.
@@ -55,7 +60,7 @@ creation receipt. It did not regenerate the entire registry from genesis.
   the token order. The executions at 66,920,401 / 21 and 66,966,175 / 9
   are distinct legs in transactions that contain other swaps.
 
-The [2.2 example](../examples/swaps/unichain-2.2.json) adds these reviewed
+The initial 2.2 example adds these reviewed
 deployments to the pilot. Treat it as a new coverage policy. Never append
 it to an existing 2.1 output. A full run must recompute the registry from
 decoded events and repeat the join and replay checks. The sample does not

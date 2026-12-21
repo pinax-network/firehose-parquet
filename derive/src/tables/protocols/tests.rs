@@ -20,7 +20,7 @@ use crate::tables::{find, protocols, ColumnType, Derivation, Family, Tier};
 /// They agree in every type, order, `indexed` and name except for the
 /// unnamed factory counts in Uniswap V2 and Aerodrome.
 /// Tuple types use canonical signature syntax, without field names.
-const DECLARED: [(&str, &str); 105] = [
+const DECLARED: [(&str, &str); 106] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         "TokenPurchase(address indexed buyer, uint256 indexed eth_sold, uint256 indexed \
@@ -527,6 +527,10 @@ const DECLARED: [(&str, &str); 105] = [
         "Swap(address indexed sender, address indexed recipient, uint256 details, \
          uint256 amountDeltas, uint256 platformFees)",
     ),
+    (
+        "propamm_i_prop_amm_evt_swapped",
+        "Swapped(address indexed sender, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut, address recipient)",
+    ),
 ];
 
 /// `0x` and the lowercase hex of `keccak256(text)`.
@@ -545,6 +549,8 @@ fn keccak256(text: &str) -> String {
 fn snake_case(name: &str) -> String {
     // Protocol brands, ABI acronyms and the spelling from #762.
     match name {
+        "PropAMM" => return "propamm".into(),
+        "IPropAMM" => return "i_prop_amm".into(),
         "CoW" => return "cow".into(),
         "CryptoSwap" => return "cryptoswap".into(),
         "CryptoSwapFactory" => return "cryptoswap_factory".into(),
@@ -840,7 +846,7 @@ fn the_fixed_input_of_every_table_has_a_candidate_for_each_rule() {
 /// A table's decoder version, with the digests of its shape and of the rows
 /// its rules derive from its fixed input (`testing::mixed_event_logs`,
 /// `mixed_transactions`) when the version was set.
-const PINS: [(&str, i64, &str, &str); 105] = [
+const PINS: [(&str, i64, &str, &str); 106] = [
     (
         "uniswap_v1_exchange_evt_token_purchase",
         1,
@@ -1470,6 +1476,12 @@ const PINS: [(&str, i64, &str, &str); 105] = [
         1,
         "665eb1d92926fb99dcf17282ce6863f7bf4ebba86cbc70b7b93912f71c01255a",
         "ee2bfd431d29db5f4357b78ee9a7828764b378aa3986276bd397ef497e44ae42",
+    ),
+    (
+        "propamm_i_prop_amm_evt_swapped",
+        1,
+        "1e197aa1428a67ac24811158129ae56f084ba5bd1756933ee9de1f92ad6fe0a5",
+        "74f33aba040b2c241f027a4e181a2cd7dcaf89f9bb8ffc3f88566682633aca2d",
     ),
 ];
 

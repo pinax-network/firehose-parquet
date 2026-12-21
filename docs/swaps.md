@@ -2,15 +2,15 @@
 
 `fireparq derive swaps` writes **one row per accepted execution log** to
 `swaps` for one closed UTC day. Each row identifies both tokens and
-both raw amounts. The 29 EVM families use 23 primary trade tables and
+both raw amounts. The 33 EVM families use 24 primary trade tables and
 two additional hook event tables. The manifest selects trusted
 deployments for a chain. SunPump is Tron-only and outside this EVM job.
 
 The same command writes **one row per accepted pool key** to `pools`.
 It combines the `<protocol>_pools` registries of all selected pool families
-(up to 27). Read `pools` on its own. Adding the family tables would count
+(up to 30). Read `pools` on its own. Adding the family tables would count
 their rows twice. Every row identifies the first qualifying evidence and
-the source of its ordered assets. CoW orders and DODO routes have no
+the source of its ordered assets. CoW orders, Goliath and DODO routes have no
 pool registry. A run with only those families advances an empty `pools`.
 
 For pool volume, filter on **`execution_type = 'pool'`**. A two-hop
@@ -137,6 +137,9 @@ apply to both roots.
 | `uniswap_v2` | `uniswap_v2_factory_evt_pair_created` | `uniswap_v2_pair_evt_swap` | `uniswap_v2_pools` |
 | `uniswap_v3` | `uniswap_v3_factory_evt_pool_created` | `uniswap_v3_pool_evt_swap` | `uniswap_v3_pools` |
 | `uniswap_v4` | `uniswap_v4_pool_manager_evt_initialize` | `uniswap_v4_pool_manager_evt_swap` | `uniswap_v4_pools` |
+| `velodrome` | `aerodrome_pool_factory_evt_pool_created` | `aerodrome_pool_evt_swap` | `velodrome_pools` |
+| `dyorpump` | `uniswap_v2_factory_evt_pair_created` | `uniswap_v2_pair_evt_swap` | `dyorpump_pools` |
+| `ring_v2` | `uniswap_v2_factory_evt_pair_created` | `uniswap_v2_pair_evt_swap` | `ring_v2_pools` |
 | `aerodrome` | `aerodrome_pool_factory_evt_pool_created` | `aerodrome_pool_evt_swap` | `aerodrome_pools` |
 | `kyber_elastic` | `uniswap_v3_factory_evt_pool_created` | `uniswap_v3_pool_evt_swap` | `kyber_elastic_pools` |
 | `traderjoe` | `traderjoe_lb_factory_evt_lb_pair_created` | `traderjoe_lb_pair_evt_swap` | `traderjoe_pools` |
@@ -152,7 +155,12 @@ Slipstream factories share one creation signature. Use the reviewed factory
 for each chain to distinguish Velodrome, Aero and Aerodrome. For example,
 Base has both [Aero](https://github.com/dromos-labs/metadex-slipstream-public/blob/f99f2095918cab69eafeffa2c3d0a8762de737b7/deployment-addresses/cl-base.json#L2)
 and [Aerodrome](https://github.com/aerodrome-finance/slipstream/blob/f8717faaae6e6717db3c8e3850149c01a79c0603/script/constants/output/DeployCL-Base.json#L7)
-deployments. Aerodrome classic uses a separate creation table.
+deployments. Aerodrome and Velodrome classic share an event layout with an indexed
+stable flag. Use distinct approved factories. Ring V2 uses both wrapped
+tokens as registered, without substituting the underlying assets.
+DyorPump requires a launch factory whose registered pair is one of the two
+ordered tokens. Keep the separate DYORSwap pair distinct.
+See the [multi-day receipt checks](audit/795-multi-day.md).
 
 ### Additional DEX families
 
@@ -296,8 +304,16 @@ An approved address alone creates no pool row.
 | `bancor` | Standard pool converter | `bancor_standard_pool_converter_evt_conversion` | `bancor_pools` |
 | `woofi` | WooPP V2 pool | `woofi_woo_pp_v2_evt_woo_swap` | `woofi_pools` |
 | `curvefi` | Pool with ordered coins | `curve_pool_evt_token_exchange`, `curve_cryptoswap_evt_token_exchange` | `curvefi_pools` |
+| `goliath` | IPropAMM venue | `propamm_i_prop_amm_evt_swapped` | None (route) |
 | `cow` | GPv2 settlement | `cow_gpv2_settlement_evt_trade` | None (order fill) |
 | `dodo` | V2 route proxy | `dodo_v2_route_proxy_evt_order_history` | None (route) |
+
+The [Goliath example](examples/swaps/ethereum-goliath.json) pins the
+Ethereum emitter from block 26,122,996. The event identifies both tokens,
+the actual amounts and the caller, who supplies `user`. The contract can
+change the backing vault for a pair. Both address fields identify the
+emitter for this `route`. Never count the venue as an independent pool or
+assign it to a second emitter with the same event signature.
 
 Curve emits coin indices. Supply a reviewed `coins` array **in pool order**
 for each Curve emitter. `assets` is an alternative spelling for this list.
@@ -413,7 +429,7 @@ Do not assume a NULL `created_at` means the join failed.
 
 ### Pool evidence and assets
 
-`pools` and all 27 registries share a schema. `evidence` describes the source
+`pools` and all 30 registries share a schema. `evidence` describes the source
 of the row. `timestamp`, `tx_hash` and `tx_from` always describe that
 event, including when the first accepted trade supplied the evidence.
 
@@ -490,7 +506,9 @@ the full integer width.
 | Slipstream (Velodrome, Aero or Aerodrome) | Same direction rule as V3 | `tx_from` |
 | EulerSwap v1 | One net input after fees and the opposite output, excluding reserves | `tx_from` |
 | ERC-4626 hook | Positive hook delta is input, negative is output | `tx_from` |
-| Aerodrome classic | Same direction rule as V2 | Event `sender` |
+| DyorPump | Same direction rule as V2 for the launch token | `tx_from` |
+| Ring V2 | Same direction rule as V2, keeping the registered wrapped assets | `tx_from` |
+| Aerodrome and Velodrome classic | Same direction rule as V2 | Event `sender` |
 | Kyber Elastic | [Positive pool delta](https://github.com/KyberNetwork/ks-elastic-sc/blob/main/contracts/Pool.sol#L455-L482) | Event `sender` |
 | Trader Joe LB | [X is the low 128 bits, Y the high 128](https://github.com/traderjoe-xyz/joe-v2/blob/main/src/libraries/math/PackedUint128Math.sol#L92-L107) of each packed amount | Event `sender` |
 | Supernova and Algebra | Positive pool delta is input, negative is output | `tx_from` |

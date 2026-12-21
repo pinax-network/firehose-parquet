@@ -34,6 +34,9 @@ enum Family {
     V2,
     #[serde(rename = "dyorswap_v2")]
     DyorV2,
+    #[serde(rename = "ring_v2")]
+    RingV2,
+    Dyorpump,
     #[serde(rename = "uniswap_v3")]
     V3,
     // Adjacent families with identical inputs share a single swap scan.
@@ -51,6 +54,8 @@ enum Family {
     #[serde(rename = "erc4626_hook")]
     Erc4626Hook,
     Aerodrome,
+    Velodrome,
+    Goliath,
     Traderjoe,
     Balancer,
     Bancor,
@@ -84,6 +89,10 @@ impl Family {
             Self::V1 => "uniswap_v1",
             Self::V2 => "uniswap_v2",
             Self::DyorV2 => "dyorswap_v2",
+            Self::RingV2 => "ring_v2",
+            Self::Dyorpump => "dyorpump",
+            Self::Velodrome => "velodrome",
+            Self::Goliath => "goliath",
             Self::VelodromeSlipstream => "velodrome_slipstream",
             Self::AeroSlipstream => "aero_slipstream",
             Self::AerodromeSlipstream => "aerodrome_slipstream",
@@ -117,6 +126,7 @@ impl Family {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 => "uniswap",
             Self::KyberElastic => "kyber",
             Self::DyorV2 => "dyorswap",
+            Self::RingV2 => "ring",
             Self::PancakeswapV3 => "pancakeswap",
             Self::VelodromeSlipstream => "velodrome",
             Self::AeroSlipstream => "aero",
@@ -132,8 +142,8 @@ impl Family {
     }
     fn version(self) -> &'static str {
         match self {
-            Self::V1 | Self::Eulerswap => "1",
-            Self::DyorV2 | Self::BalancerV2 | Self::DodoV2 | Self::MaverickV2 => "2",
+            Self::V1 | Self::Eulerswap | Self::Dyorpump => "1",
+            Self::DyorV2 | Self::RingV2 | Self::BalancerV2 | Self::DodoV2 | Self::MaverickV2 => "2",
             Self::BalancerV1 | Self::Fluid | Self::Metric => "1",
             Self::SupernovaAlgebra => "algebra",
             Self::Algebra => "integral",
@@ -145,18 +155,19 @@ impl Family {
             Self::V2 | Self::Dodo | Self::Woofi => "2",
             Self::V3 | Self::PancakeswapV3 | Self::Balancer => "3",
             Self::V4 => "4",
-            Self::Aerodrome => "classic",
+            Self::Aerodrome | Self::Velodrome => "classic",
             Self::KyberElastic => "elastic",
             Self::Traderjoe => "lb",
             Self::Bancor => "standard_pool_converter",
             Self::Cow => "gpv2",
+            Self::Goliath => "propamm",
             Self::Curvefi => "pool",
         }
     }
     fn execution_type(self) -> &'static str {
         match self {
             Self::Cow => "order",
-            Self::Dodo => "route",
+            Self::Dodo | Self::Goliath => "route",
             _ => "pool",
         }
     }

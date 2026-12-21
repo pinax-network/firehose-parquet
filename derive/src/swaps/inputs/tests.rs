@@ -179,6 +179,10 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
         V1,
         V2,
         DyorV2,
+        RingV2,
+        Dyorpump,
+        Goliath,
+        Velodrome,
         V3,
         KyberElastic,
         VelodromeSlipstream,
@@ -229,7 +233,8 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
                 assert_eq!(
                     name,
                     match family {
-                        DyorV2 => uniswap_v2::SWAP.table,
+                        DyorV2 | RingV2 | Dyorpump => uniswap_v2::SWAP.table,
+                        Aerodrome => aerodrome::SWAP.table,
                         KyberElastic | VelodromeSlipstream | AeroSlipstream
                         | AerodromeSlipstream | SupernovaAlgebra => uniswap_v3::SWAP.table,
                         Eulerswap | Erc4626Hook => uniswap_v4::SWAP.table,
@@ -261,12 +266,13 @@ fn all_decoded_trade_events_have_an_adapter_and_all_manifest_names_round_trip() 
                     | "WooSwap"
                     | "DODOSwap"
                     | "LOG_SWAP"
+                    | "Swapped"
                     | "PoolSwap"
             )
         })
         .map(|e| e.table)
         .collect();
-    assert_eq!(events.len(), 25);
+    assert_eq!(events.len(), 26);
     assert_eq!(mapped, events);
 }
 

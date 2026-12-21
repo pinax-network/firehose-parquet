@@ -51,6 +51,12 @@ pub(super) fn validate_creation(c: &Creation) -> Result<()> {
             "expected distinct tokens in ascending order"
         );
     }
+    if c.family == Family::Dyorpump {
+        ensure!(
+            c.pool == c.token0 || c.pool == c.token1,
+            "expected a DyorPump launch token as the pool"
+        );
+    }
     if c.family == Family::PancakeswapV3 {
         ensure!(
             (0..1_000_000).contains(&c.fee) && (1..16_384).contains(&c.tick_spacing),
@@ -171,8 +177,11 @@ pub(super) fn normalize(family: Family, a: &Amounts) -> Result<Option<(bool, Str
             Family::V1
             | Family::V2
             | Family::DyorV2
+            | Family::RingV2
+            | Family::Dyorpump
             | Family::Eulerswap
             | Family::Aerodrome
+            | Family::Velodrome
             | Family::Traderjoe
             | Family::Fluid
             | Family::MaverickV2,
@@ -237,6 +246,8 @@ pub(super) fn user<'a>(family: Family, tx_from: &'a str, sender: &'a str) -> &'a
         | Family::V4
         | Family::Balancer
         | Family::DyorV2
+        | Family::RingV2
+        | Family::Dyorpump
         | Family::VelodromeSlipstream
         | Family::AeroSlipstream
         | Family::AerodromeSlipstream

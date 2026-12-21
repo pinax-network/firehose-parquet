@@ -183,7 +183,7 @@ stay separate from Core daily intervals.
 ## Other table schemas
 
 - [Raw chain schemas](docs/schemas/README.md) cover all nine supported chain families.
-- [EVM protocols](docs/schemas/evm-protocols.md#tables) lists all 105 DEX event schemas with their typed ABI parameters and [shared signatures](docs/derived-tables.md#the-protocols-tiers-tables).
+- [EVM protocols](docs/schemas/evm-protocols.md#tables) lists all 106 DEX event schemas with their typed ABI parameters and [shared signatures](docs/derived-tables.md#the-protocols-tiers-tables).
 - [HyperLiquid reference tables](docs/hypercore-reference.md#tables) cover the `hl_*` tables written by `fireparq hypercore-reference` in their own root.
 
 ## Features
@@ -194,7 +194,7 @@ stay separate from Core daily intervals.
 - **Finalized output by default**; non-final streams write an append-only event history with a documented live view ([non-final streams](docs/non-final-streams.md)).
 - **Failed transactions modeled explicitly** on every chain that has them ([failed transaction filtering](docs/chains/failed-transactions.md)).
 - **Adaptive flushing**: an interval at the chain head, full-size files while catching up ([flush interval and catch-up](docs/cli.md#flush-interval-and-catch-up)).
-- **Derived tables** include ERC-20 and native transfers, block and daily balances, and 105 DEX event tables for EVM protocols. Each table tracks its progress in its own Delta log ([derived tables](docs/derived-tables.md)).
+- **Derived tables** include ERC-20 and native transfers, block and daily balances, and 106 DEX event tables for EVM protocols. Each table tracks its progress in its own Delta log ([derived tables](docs/derived-tables.md)).
 - **Operations**: Prometheus metrics with `/health` and `/ready` ([metrics](docs/metrics.md)), and the maintenance job with example CronJobs ([Delta maintenance](docs/delta-maintenance.md)).
 
 The [full feature list](docs/features.md) links each feature to its page.
@@ -205,15 +205,15 @@ Each GitHub release attaches the `fireparq` binary for Linux and macOS
 (`x86_64` and `aarch64`), with build provenance attestations:
 
 ```bash
-curl -LO https://github.com/pinax-network/firehose-parquet/releases/download/v2.5.0/fireparq-linux-x86_64.tar.gz
+curl -LO https://github.com/pinax-network/firehose-parquet/releases/download/v2.6.0/fireparq-linux-x86_64.tar.gz
 tar xzf fireparq-linux-x86_64.tar.gz
 ./fireparq-linux-x86_64/fireparq --version
 ```
 
 Each release also publishes the image `ghcr.io/pinax-network/firehose-parquet`
 to GitHub Container Registry, with `fireparq` as its entrypoint
-([Docker](docs/getting-started.md#docker)); this release is tagged `2.5.0`,
-`2.5`, `2` and `latest`. The writer runs it as `fireparq build`, the
+([Docker](docs/getting-started.md#docker)); this release is tagged `2.6.0`,
+`2.6`, `2` and `latest`. The writer runs it as `fireparq build`, the
 [Delta maintenance](docs/delta-maintenance.md) job as `fireparq maintenance`
 and the [derived tables](docs/derived-tables.md) job as `fireparq derive`.
 
@@ -323,7 +323,7 @@ the derived tables' CronJobs.
 | | [Audit records](docs/audit/README.md) | Implementation and validation records of the September 2026 audit (#463) |
 | Development | [Development](docs/development.md) | Build and test, repository structure, CLI architecture |
 | | [Repository navigation](docs/repo-navigation.md) | Module map, data flow and where to edit |
-| Releases | [v2.5.0](docs/releases/v2.5.0.md), [v2.4.0](docs/releases/v2.4.0.md), [v2.3.2](docs/releases/v2.3.2.md), [v2.3.1](docs/releases/v2.3.1.md), [v2.3.0](docs/releases/v2.3.0.md), [v2.2.0](docs/releases/v2.2.0.md), [v2.1.0](docs/releases/v2.1.0.md), [v2.0.0](docs/releases/v2.0.0.md), [v1.11.1](docs/releases/v1.11.1.md), [v1.11.0](docs/releases/v1.11.0.md), [v1.10.0](docs/releases/v1.10.0.md), [v1.9.0](docs/releases/v1.9.0.md), [v1.8.0](docs/releases/v1.8.0.md), [v1.7.0](docs/releases/v1.7.0.md), [v1.6.0](docs/releases/v1.6.0.md), [v1.5.1](docs/releases/v1.5.1.md), [v1.5.0](docs/releases/v1.5.0.md), [v1.4.0](docs/releases/v1.4.0.md), [v1.3.1](docs/releases/v1.3.1.md), [v1.3.0](docs/releases/v1.3.0.md), [v1.2.0](docs/releases/v1.2.0.md), [v1.1.2](docs/releases/v1.1.2.md), [v1.1.1](docs/releases/v1.1.1.md), [v1.1.0](docs/releases/v1.1.0.md), [v1.0.7](docs/releases/v1.0.7.md), [v1.0.6](docs/releases/v1.0.6.md), [v1.0.5](docs/releases/v1.0.5.md), [v1.0.4](docs/releases/v1.0.4.md), [v1.0.3](docs/releases/v1.0.3.md), [v1.0.2](docs/releases/v1.0.2.md), [v1.0.1](docs/releases/v1.0.1.md), [v1.0.0](docs/releases/v1.0.0.md) | Release notes; v1.0.0 has the [upgrade guide](docs/releases/v1.0.0.md#upgrade-guide-read-first) from v0.7 |
+| Releases | [v2.6.0](docs/releases/v2.6.0.md), [v2.5.0](docs/releases/v2.5.0.md), [v2.4.0](docs/releases/v2.4.0.md), [v2.3.2](docs/releases/v2.3.2.md), [v2.3.1](docs/releases/v2.3.1.md), [v2.3.0](docs/releases/v2.3.0.md), [v2.2.0](docs/releases/v2.2.0.md), [v2.1.0](docs/releases/v2.1.0.md), [v2.0.0](docs/releases/v2.0.0.md), [v1.11.1](docs/releases/v1.11.1.md), [v1.11.0](docs/releases/v1.11.0.md), [v1.10.0](docs/releases/v1.10.0.md), [v1.9.0](docs/releases/v1.9.0.md), [v1.8.0](docs/releases/v1.8.0.md), [v1.7.0](docs/releases/v1.7.0.md), [v1.6.0](docs/releases/v1.6.0.md), [v1.5.1](docs/releases/v1.5.1.md), [v1.5.0](docs/releases/v1.5.0.md), [v1.4.0](docs/releases/v1.4.0.md), [v1.3.1](docs/releases/v1.3.1.md), [v1.3.0](docs/releases/v1.3.0.md), [v1.2.0](docs/releases/v1.2.0.md), [v1.1.2](docs/releases/v1.1.2.md), [v1.1.1](docs/releases/v1.1.1.md), [v1.1.0](docs/releases/v1.1.0.md), [v1.0.7](docs/releases/v1.0.7.md), [v1.0.6](docs/releases/v1.0.6.md), [v1.0.5](docs/releases/v1.0.5.md), [v1.0.4](docs/releases/v1.0.4.md), [v1.0.3](docs/releases/v1.0.3.md), [v1.0.2](docs/releases/v1.0.2.md), [v1.0.1](docs/releases/v1.0.1.md), [v1.0.0](docs/releases/v1.0.0.md) | Release notes; v1.0.0 has the [upgrade guide](docs/releases/v1.0.0.md#upgrade-guide-read-first) from v0.7 |
 | | [Unreleased](docs/releases/unreleased.md), [all releases](docs/releases/) | Changes since the last release, and older notes |
 
 ## License

@@ -16,8 +16,8 @@ use crate::source::{date32, DateRange, Pinned};
 use crate::table::{FileIndex, FileKind, SourceIdentity, Table, TableFile, TIER_PROPERTY};
 use crate::tables::protocols::{
     aerodrome, algebra, balancer, bancor, cow, curve, dodo, erc4626_hook, eulerswap, fluid,
-    maverick_v2, metric, pancakeswap_v3, traderjoe, uniswap_v1, uniswap_v2, uniswap_v3, uniswap_v4,
-    velodrome_slipstream, woofi,
+    maverick_v2, metric, pancakeswap_v3, propamm, traderjoe, uniswap_v1, uniswap_v2, uniswap_v3,
+    uniswap_v4, velodrome_slipstream, woofi,
 };
 use crate::{tables, Config};
 
@@ -56,13 +56,15 @@ impl Family {
     pub(super) fn creation(self) -> Option<&'static str> {
         Some(match self {
             Self::V1 => uniswap_v1::NEW_EXCHANGE.table,
-            Self::V2 | Self::DyorV2 => uniswap_v2::PAIR_CREATED.table,
+            Self::V2 | Self::DyorV2 | Self::RingV2 | Self::Dyorpump => {
+                uniswap_v2::PAIR_CREATED.table
+            }
             Self::V3 | Self::KyberElastic | Self::PancakeswapV3 => uniswap_v3::POOL_CREATED.table,
             Self::VelodromeSlipstream | Self::AerodromeSlipstream | Self::AeroSlipstream => {
                 velodrome_slipstream::POOL_CREATED.table
             }
             Self::V4 | Self::Eulerswap | Self::Erc4626Hook => uniswap_v4::INITIALIZE.table,
-            Self::Aerodrome => aerodrome::POOL_CREATED.table,
+            Self::Aerodrome | Self::Velodrome => aerodrome::POOL_CREATED.table,
             Self::Traderjoe => traderjoe::LB_PAIR_CREATED.table,
             Self::Algebra => algebra::POOL.table,
             Self::SupernovaAlgebra => algebra::CUSTOM_POOL.table,
@@ -75,6 +77,7 @@ impl Family {
             Self::Balancer
             | Self::Bancor
             | Self::Cow
+            | Self::Goliath
             | Self::Dodo
             | Self::Woofi
             | Self::Curvefi => return None,
@@ -86,7 +89,7 @@ impl Family {
                 uniswap_v1::TOKEN_PURCHASE.table,
                 uniswap_v1::ETH_PURCHASE.table,
             ],
-            Self::V2 | Self::DyorV2 => &[uniswap_v2::SWAP.table],
+            Self::V2 | Self::DyorV2 | Self::RingV2 | Self::Dyorpump => &[uniswap_v2::SWAP.table],
             Self::V3
             | Self::KyberElastic
             | Self::VelodromeSlipstream
@@ -102,11 +105,12 @@ impl Family {
             Self::Fluid => &[fluid::SWAP.table],
             Self::MaverickV2 => &[maverick_v2::POOL_SWAP.table],
             Self::V4 | Self::Eulerswap | Self::Erc4626Hook => &[uniswap_v4::SWAP.table],
-            Self::Aerodrome => &[aerodrome::SWAP.table],
+            Self::Aerodrome | Self::Velodrome => &[aerodrome::SWAP.table],
             Self::Traderjoe => &[traderjoe::SWAP.table],
             Self::Balancer => &[balancer::SWAP.table],
             Self::Bancor => &[bancor::CONVERSION.table],
             Self::Cow => &[cow::TRADE.table],
+            Self::Goliath => &[propamm::SWAPPED.table],
             Self::Curvefi => &[
                 curve::POOL_TOKEN_EXCHANGE.table,
                 curve::CRYPTOSWAP_TOKEN_EXCHANGE.table,

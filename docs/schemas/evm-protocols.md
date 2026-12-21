@@ -125,6 +125,7 @@ Generated from the table specifications of `fireparq derive` (`fireparq_derive::
 | [`maverick_v2_pool_evt_pool_swap`](#maverick_v2_pool_evt_pool_swap) | 1 | `(block_num, block_index)` | 17 | `logs` and `transactions` |
 | [`metric_factory_evt_pool_created`](#metric_factory_evt_pool_created) | 1 | `(block_num, block_index)` | 33 | `logs` and `transactions` |
 | [`metric_pool_evt_swap`](#metric_pool_evt_swap) | 1 | `(block_num, block_index)` | 17 | `logs` and `transactions` |
+| [`propamm_i_prop_amm_evt_swapped`](#propamm_i_prop_amm_evt_swapped) | 1 | `(block_num, block_index)` | 18 | `logs` and `transactions` |
 
 ## `uniswap_v1_exchange_evt_token_purchase`
 
@@ -4495,6 +4496,49 @@ Metric Pool `Swap(address indexed sender, address indexed recipient, uint256 det
 - `topics`: `topic1` and `topic2` are set and `topic3` is NULL: the log has exactly three topics, the signature and the event's two indexed parameters. A log with the same signature and another number of topics is another event.
 - `address_length`: `address` is 20 bytes.
 - `topic_length`: `topic1` and `topic2` are 32 bytes each.
+- `data_length`: `data` is exactly 96 bytes, one ABI word for each of the event's 3 parameters that are not indexed. NULL `data` is empty data.
+- `encoding`: each parameter's word is the ABI encoding of its type: an `address` starts with 12 zero bytes, a `uint<N>` has no bit set above its N, and an `int<N>` is sign-extended from its N bits. A word that is not is not cut to a value.
+- A candidate whose transaction is not in `transactions` fails the date. So does an `address`, a topic or `data` that is not `0x` hex, or a NULL in a column the raw lake declares NOT NULL, once the rules reach it, that is, in a candidate no earlier rule rejected. A candidate an earlier rule rejected is counted under that rule, whatever the values it was not read for hold. No row is derived with a NULL in place of a value the rules could not read.
+
+## `propamm_i_prop_amm_evt_swapped`
+
+PropAMM IPropAMM `Swapped(address indexed sender, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut, address recipient)` events of successful transactions: one row per receipt log of that exact shape, from whatever contract emitted it, in the order of the source's `logs`. An execution through a PropAMM venue. The emitter can route a pair to a different vault over time.
+
+- Decoder version: 1.
+- Key: `(block_num, block_index)`.
+- Derived from `logs`, at most one row from each of its rows, joined to `transactions` on `block_num` and `logs.tx_index` = `transactions.index`.
+- Columns read of `logs`: `block_num`, `block_id`, `timestamp`, `tx_hash`, `tx_index`, `log_index`, `block_index`, `address`, `topic0`, `topic1`, `topic2`, `topic3`, `data` and `ordinal`.
+- Columns read of `transactions`: `block_num`, `index`, `from`, `to`, `status` and `begin_ordinal`.
+- Pushed into the read of `logs`: `topic0 = '0x1eeaa4acf3c225a4033105c2647625dbb298dec93b14e16253c4231e26c02b1d'`.
+
+| Column | Type | Nullable | From | Description |
+|---|---|---|---|---|
+| `block_num` | `long` | no | `logs.block_num` | Block number. |
+| `block_id` | `string` (hex) | no | `logs.block_id` | Hash of the block, copied from the source. |
+| `timestamp` | `timestamp` | no | `logs.timestamp` | Block time, UTC, copied from the source (whole milliseconds, stored in microseconds). Rows are in block order, never ordered by this. |
+| `tx_hash` | `string` (hex) | no | `logs.tx_hash` | Hash of the transaction that emitted the log. |
+| `tx_index` | `long` | no | `logs.tx_index` | Position of the transaction in its block. |
+| `log_index` | `long` | no | `logs.log_index` | Index of the log within its transaction (Firehose `Log.index`). It counts the logs of reverted calls too, so it has gaps and is not unique within a block. |
+| `block_index` | `long` | no | `logs.block_index` | Index of the log within its block: the JSON-RPC `logIndex`. With `block_num` it is the key of the source's `logs` row. |
+| `ordinal` | `long` | no | `logs.ordinal` | Firehose execution ordinal of the log within its block: it orders the row against the calls and the other logs of its block. |
+| `contract_address` | `string` (hex) | no | `logs.address` | The contract that emitted the event. It is not checked against any list: a row is a log with the event's signature and shape, whatever contract emitted it. |
+| `sender` | `string` (hex) | no | `logs.topic1` | Caller of the venue. The event's `address indexed sender`: `topic1`, its last 20 bytes, as `0x` and lowercase hex. |
+| `token_in` | `string` (hex) | no | `logs.topic2` | Token supplied. The event's `address indexed tokenIn`: `topic2`, its last 20 bytes, as `0x` and lowercase hex. |
+| `token_out` | `string` (hex) | no | `logs.topic3` | Token received. The event's `address indexed tokenOut`: `topic3`, its last 20 bytes, as `0x` and lowercase hex. |
+| `amount_in` | `string` (uint256) | no | `logs.data` | Input in raw token units. The event's `uint256 amountIn`: bytes 0 to 31 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `amount_out` | `string` (uint256) | no | `logs.data` | Output in raw token units. The event's `uint256 amountOut`: bytes 32 to 63 of `data`, the number as an exact decimal without leading zeros (`0` for zero). |
+| `recipient` | `string` (hex) | no | `logs.data` | Recipient of the output. The event's `address recipient`: bytes 64 to 95 of `data`, its last 20 bytes, as `0x` and lowercase hex. |
+| `tx_from` | `string` (hex) | no | `transactions.from` | Sender of the transaction. |
+| `tx_to` | `string` (hex) | no | `transactions.to` | Recipient of the transaction; for a contract-creation transaction, the contract it created. |
+| `date` | `date` (partition) | no | the source row's `date` partition | Partition column: the UTC date of the block time, the `date` partition of the source row. Stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
+
+### Rules of `propamm_i_prop_amm_evt_swapped`
+
+- A candidate is a `logs` row whose `topic0` is `0x1eeaa4acf3c225a4033105c2647625dbb298dec93b14e16253c4231e26c02b1d`, the signature of `Swapped(address,address,address,uint256,uint256,address)`, compared as text. It is the one condition pushed into the read of `logs`. The contract that emitted the log is no condition.
+- `tx_status`: the row's transaction, the `transactions` row with the same `block_num` and `index = tx_index`, has `status = 'SUCCEEDED'`. The raw `logs` table is not filtered by transaction status.
+- `topics`: `topic1`, `topic2` and `topic3` are set: the log has four topics, the signature and the event's three indexed parameters. A log with the same signature and fewer topics is another event.
+- `address_length`: `address` is 20 bytes.
+- `topic_length`: `topic1`, `topic2` and `topic3` are 32 bytes each.
 - `data_length`: `data` is exactly 96 bytes, one ABI word for each of the event's 3 parameters that are not indexed. NULL `data` is empty data.
 - `encoding`: each parameter's word is the ABI encoding of its type: an `address` starts with 12 zero bytes, a `uint<N>` has no bit set above its N, and an `int<N>` is sign-extended from its N bits. A word that is not is not cut to a value.
 - A candidate whose transaction is not in `transactions` fails the date. So does an `address`, a topic or `data` that is not `0x` hex, or a NULL in a column the raw lake declares NOT NULL, once the rules reach it, that is, in a candidate no earlier rule rejected. A candidate an earlier rule rejected is counted under that rule, whatever the values it was not read for hold. No row is derived with a NULL in place of a value the rules could not read.

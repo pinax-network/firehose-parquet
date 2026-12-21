@@ -24,7 +24,7 @@ The reference for each chain family lists every table `fireparq build` writes an
 |---|---|---|---|---|
 | EVM core | `fireparq derive core` | a lake of `--block-type evm` ([evm.md](evm.md)) including raw v2 traces for balances | 4 | [evm-core.md](evm-core.md) |
 | EVM core | `fireparq derive daily` | Core balance observations and finalized lake coverage | 2 | [evm-core.md](evm-core.md) |
-| EVM protocols | `fireparq derive protocols` | a lake of `--block-type evm` ([evm.md](evm.md)) | 105 | [evm-protocols.md](evm-protocols.md) |
+| EVM protocols | `fireparq derive protocols` | a lake of `--block-type evm` ([evm.md](evm.md)) | 106 | [evm-protocols.md](evm-protocols.md) |
 
 A derived table is a Delta table like the others, one directory directly below its root (`<output>/<table>/`), read through its log. The daily balance tables are unpartitioned and ordered by account. The others are partitioned by `date`. Its types are Delta types, and its byte values are text in the source lake's byte encoding. It does not start with the canonical block identity columns, has no `fork_step` or `stream_ordinal` (it is derived from final blocks only), and is not append-only. See [Derived tables](../derived-tables.md).
 

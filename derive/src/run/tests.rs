@@ -3193,7 +3193,7 @@ async fn the_protocols_job_derives_each_event_into_its_table_and_leaves_the_othe
     ran.assert_ok();
 
     let registered: Vec<&str> = tables::protocols().iter().map(|spec| spec.name).collect();
-    assert_eq!(registered.len(), 105);
+    assert_eq!(registered.len(), 106);
     let start = &ran.events[0];
     assert_eq!(start["event"], "start", "{start}");
     assert_eq!(start["mode"], "protocols", "{start}");

@@ -842,7 +842,7 @@ async fn adding_protocols_backfills_only_new_tables_and_preserves_typed_values()
             .map(|name| common::delta_log(&root.join(name)))
             .collect::<Vec<_>>()
     };
-    assert_eq!(tables.len(), 105);
+    assert_eq!(tables.len(), 106);
     let eighty = tables[..80].join(",");
     let v2_5 = tables[..84].join(",");
     let selected: &[&str] = &["--tables", &eighty];

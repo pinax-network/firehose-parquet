@@ -2,8 +2,8 @@
 //!
 //! The first 80 EVM events follow `pinax-network/substreams-evm-dex` at
 //! `d8c3634` and its pinned `substreams-abis` v2.0.0 at `6d4dd57`. Later
-//! additions cite the contract interfaces in their modules. The 21 layouts
-//! after v2.5 match the [shared Ethereum bindings](https://github.com/pinax-network/substreams-abis/tree/d102840109a3caeb5658248c9e6f04bc0f99b024/abi/dex).
+//! additions cite the contract interfaces in their modules. The 22 layouts
+//! after v2.5 match the [shared Ethereum bindings](https://github.com/pinax-network/substreams-abis/tree/b2eba7ef2f4f18a22f7b1aa39269f0ba1a66db50/abi/dex).
 //! This module lists each [`Event`]. [`super::event`] builds its table
 //! specification and derives the rows.
 //!
@@ -40,6 +40,7 @@ pub mod kyber_elastic;
 pub mod maverick_v2;
 pub mod metric;
 pub mod pancakeswap_v3;
+pub mod propamm;
 pub mod traderjoe;
 pub mod uniswap_v1;
 pub mod uniswap_v2;
@@ -57,7 +58,7 @@ use super::event::{self, Event};
 use super::TableSpec;
 
 /// Every event of the tier in run order, grouped by protocol and contract.
-static EVENTS: [&Event; 105] = [
+static EVENTS: [&Event; 106] = [
     &uniswap_v1::TOKEN_PURCHASE,
     &uniswap_v1::ETH_PURCHASE,
     &uniswap_v1::ADD_LIQUIDITY,
@@ -166,6 +167,7 @@ static EVENTS: [&Event; 105] = [
     &maverick_v2::POOL_SWAP,
     &metric::POOL_CREATED,
     &metric::SWAP,
+    &propamm::SWAPPED,
 ];
 
 /// One specification per event, made once.

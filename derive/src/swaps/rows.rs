@@ -164,7 +164,9 @@ impl<'a> Row<'a> {
             (false, Family::V1) => ("exchange", "", "token"),
             (false, Family::Traderjoe) => ("lb_pair", "token_x", "token_y"),
             (false, f) if f.managed() => ("id", "currency0", "currency1"),
-            (false, Family::V2 | Family::DyorV2) => ("pair", "token0", "token1"),
+            (false, Family::V2 | Family::DyorV2 | Family::RingV2 | Family::Dyorpump) => {
+                ("pair", "token0", "token1")
+            }
             _ => ("pool", "token0", "token1"),
         };
         let param = |name: &str| -> Result<i64> {
@@ -259,6 +261,7 @@ impl<'a> Row<'a> {
                 "to_token",
                 "return_amount",
             ),
+            Family::Goliath => ("sender", "token_in", "amount_in", "token_out", "amount_out"),
             Family::Woofi => ("from", "from_token", "from_amount", "to_token", "to_amount"),
             Family::Curvefi | Family::CurveCryptoNg => (
                 "buyer",
@@ -280,7 +283,7 @@ impl<'a> Row<'a> {
         };
         rules::validate_address(input_token)?;
         rules::validate_address(output_token)?;
-        if family == Family::BalancerV1
+        if matches!(family, Family::BalancerV1 | Family::Goliath)
             && (rules::bytes::<20>(input_token)? == [0; 20]
                 || rules::bytes::<20>(output_token)? == [0; 20])
         {
@@ -328,14 +331,18 @@ impl<'a> Row<'a> {
                     out1,
                 }
             }
-            Family::V2 | Family::DyorV2 | Family::Eulerswap | Family::Aerodrome => {
-                Amounts::Unsigned {
-                    in0: self.text("amount0_in")?.into(),
-                    in1: self.text("amount1_in")?.into(),
-                    out0: self.text("amount0_out")?.into(),
-                    out1: self.text("amount1_out")?.into(),
-                }
-            }
+            Family::V2
+            | Family::DyorV2
+            | Family::RingV2
+            | Family::Dyorpump
+            | Family::Eulerswap
+            | Family::Aerodrome
+            | Family::Velodrome => Amounts::Unsigned {
+                in0: self.text("amount0_in")?.into(),
+                in1: self.text("amount1_in")?.into(),
+                out0: self.text("amount0_out")?.into(),
+                out1: self.text("amount1_out")?.into(),
+            },
             Family::V3
             | Family::SupernovaAlgebra
             | Family::Algebra
