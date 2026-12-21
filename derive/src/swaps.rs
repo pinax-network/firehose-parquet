@@ -34,6 +34,9 @@ enum Family {
     V2,
     #[serde(rename = "dyorswap_v2")]
     DyorV2,
+    #[serde(rename = "ring_v2")]
+    RingV2,
+    Dyorpump,
     #[serde(rename = "uniswap_v3")]
     V3,
     // Adjacent families with identical inputs share a single swap scan.
@@ -41,6 +44,7 @@ enum Family {
     VelodromeSlipstream,
     AeroSlipstream,
     AerodromeSlipstream,
+    SupernovaAlgebra,
     #[serde(rename = "pancakeswap_v3")]
     PancakeswapV3,
     #[serde(rename = "uniswap_v4")]
@@ -50,6 +54,8 @@ enum Family {
     #[serde(rename = "erc4626_hook")]
     Erc4626Hook,
     Aerodrome,
+    Velodrome,
+    Goliath,
     Traderjoe,
     Balancer,
     Bancor,
@@ -57,6 +63,14 @@ enum Family {
     Curvefi,
     Dodo,
     Woofi,
+    Algebra,
+    Metric,
+    CurveCryptoNg,
+    BalancerV1,
+    BalancerV2,
+    Fluid,
+    DodoV2,
+    MaverickV2,
 }
 
 impl Family {
@@ -75,6 +89,10 @@ impl Family {
             Self::V1 => "uniswap_v1",
             Self::V2 => "uniswap_v2",
             Self::DyorV2 => "dyorswap_v2",
+            Self::RingV2 => "ring_v2",
+            Self::Dyorpump => "dyorpump",
+            Self::Velodrome => "velodrome",
+            Self::Goliath => "goliath",
             Self::VelodromeSlipstream => "velodrome_slipstream",
             Self::AeroSlipstream => "aero_slipstream",
             Self::AerodromeSlipstream => "aerodrome_slipstream",
@@ -92,6 +110,15 @@ impl Family {
             Self::Curvefi => "curvefi",
             Self::Dodo => "dodo",
             Self::Woofi => "woofi",
+            Self::SupernovaAlgebra => "supernova_algebra",
+            Self::Algebra => "algebra",
+            Self::Metric => "metric",
+            Self::CurveCryptoNg => "curve_crypto_ng",
+            Self::BalancerV1 => "balancer_v1",
+            Self::BalancerV2 => "balancer_v2",
+            Self::Fluid => "fluid",
+            Self::DodoV2 => "dodo_v2",
+            Self::MaverickV2 => "maverick_v2",
         }
     }
     fn project(self) -> &'static str {
@@ -99,18 +126,28 @@ impl Family {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 => "uniswap",
             Self::KyberElastic => "kyber",
             Self::DyorV2 => "dyorswap",
+            Self::RingV2 => "ring",
             Self::PancakeswapV3 => "pancakeswap",
             Self::VelodromeSlipstream => "velodrome",
             Self::AeroSlipstream => "aero",
             Self::AerodromeSlipstream => "aerodrome",
             Self::Erc4626Hook => "erc4626",
+            Self::SupernovaAlgebra => "supernova",
+            Self::CurveCryptoNg => "curvefi",
+            Self::BalancerV1 | Self::BalancerV2 => "balancer",
+            Self::DodoV2 => "dodo",
+            Self::MaverickV2 => "maverick",
             _ => self.protocol(),
         }
     }
     fn version(self) -> &'static str {
         match self {
-            Self::V1 | Self::Eulerswap => "1",
-            Self::DyorV2 => "2",
+            Self::V1 | Self::Eulerswap | Self::Dyorpump => "1",
+            Self::DyorV2 | Self::RingV2 | Self::BalancerV2 | Self::DodoV2 | Self::MaverickV2 => "2",
+            Self::BalancerV1 | Self::Fluid | Self::Metric => "1",
+            Self::SupernovaAlgebra => "algebra",
+            Self::Algebra => "integral",
+            Self::CurveCryptoNg => "cryptoswap_ng",
             Self::VelodromeSlipstream | Self::AeroSlipstream | Self::AerodromeSlipstream => {
                 "slipstream"
             }
@@ -118,18 +155,19 @@ impl Family {
             Self::V2 | Self::Dodo | Self::Woofi => "2",
             Self::V3 | Self::PancakeswapV3 | Self::Balancer => "3",
             Self::V4 => "4",
-            Self::Aerodrome => "classic",
+            Self::Aerodrome | Self::Velodrome => "classic",
             Self::KyberElastic => "elastic",
             Self::Traderjoe => "lb",
             Self::Bancor => "standard_pool_converter",
             Self::Cow => "gpv2",
+            Self::Goliath => "propamm",
             Self::Curvefi => "pool",
         }
     }
     fn execution_type(self) -> &'static str {
         match self {
             Self::Cow => "order",
-            Self::Dodo => "route",
+            Self::Dodo | Self::Goliath => "route",
             _ => "pool",
         }
     }
@@ -181,6 +219,11 @@ enum Role {
     Vault,
     Factory,
     LegacyFactory,
+    Dpp,
+    Dvm,
+    Dsp,
+    Tricrypto,
+    Twocrypto,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -190,6 +233,9 @@ struct Hook {
     address: String,
     pool_id: String,
     from_block: i64,
+    // Omit false so all existing policy fingerprints remain unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    direct: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -204,6 +250,8 @@ struct Deployment {
     assets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hooks: Vec<Hook>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    custom_deployers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -249,8 +297,36 @@ impl Manifest {
                     && (factory.hooks.is_empty() || factory.protocol == Family::V4),
                 "hook pools must be declared on their V4 manager"
             );
+            factory.custom_deployers.sort_unstable();
+            ensure!(
+                (factory.protocol == Family::SupernovaAlgebra)
+                    != factory.custom_deployers.is_empty(),
+                "only Supernova requires a custom deployer allowlist"
+            );
+            let mut previous = None;
+            for address in &factory.custom_deployers {
+                ensure!(
+                    rules::bytes::<20>(address)? != [0; 20] && previous != Some(address),
+                    "zero or duplicate custom deployer"
+                );
+                previous = Some(address);
+            }
             let mut ids = HashSet::new();
             for hook in &factory.hooks {
+                if hook.direct {
+                    ensure!(
+                        hook.protocol == Family::Eulerswap
+                            && self
+                                .factories
+                                .iter()
+                                .flat_map(|d| &d.hooks)
+                                .filter(|h| h.address == hook.address)
+                                .count()
+                                == 1
+                            && self.factories.iter().all(|d| d.address != hook.address),
+                        "direct execution requires a unique Euler hook and pool"
+                    );
+                }
                 ensure!(
                     hook.protocol.hook_event().is_some()
                         && rules::bytes::<20>(&hook.address)? != [0; 20]
@@ -269,12 +345,18 @@ impl Manifest {
             }
             // Direct emitters do not need any creation log before the swap window.
             ensure!(
-                matches!(
-                    (factory.protocol, factory.role),
-                    (_, None)
-                        | (Family::Balancer, Some(Role::Vault))
-                        | (Family::Bancor, Some(Role::Factory | Role::LegacyFactory))
-                ),
+                match factory.protocol {
+                    Family::DodoV2 =>
+                        matches!(factory.role, Some(Role::Dpp | Role::Dvm | Role::Dsp)),
+                    Family::CurveCryptoNg =>
+                        matches!(factory.role, Some(Role::Tricrypto | Role::Twocrypto)),
+                    Family::Balancer => matches!(factory.role, None | Some(Role::Vault)),
+                    Family::Bancor => matches!(
+                        factory.role,
+                        None | Some(Role::Factory | Role::LegacyFactory)
+                    ),
+                    _ => factory.role.is_none(),
+                },
                 "invalid deployment role for {}",
                 factory.protocol.protocol()
             );
@@ -542,7 +624,7 @@ impl Run<'_> {
         let mut starts = BTreeMap::<&str, i64>::new();
         for (family, factories) in &deployments {
             for factory in factories.values() {
-                if let Some(name) = factory.source() {
+                for name in factory.sources() {
                     starts
                         .entry(name)
                         .and_modify(|n| *n = (*n).min(factory.from_block))
@@ -562,11 +644,17 @@ impl Run<'_> {
         }
         let mut plans = Vec::new();
         for (family, factories) in deployments {
-            let sources: BTreeSet<_> = factories.values().filter_map(Deployment::source).collect();
-            let creations: Vec<_> = sources
+            let sources: BTreeSet<_> = factories.values().flat_map(Deployment::sources).collect();
+            let mut creations: Vec<_> = sources
                 .into_iter()
                 .map(|name| pinned[name].clone())
                 .collect();
+            if family == Family::BalancerV2 {
+                // Join Vault events in dependency order independent of table spelling.
+                creations.sort_by_key(|input| {
+                    input.name() == crate::tables::protocols::balancer::V2_TOKENS_REGISTERED.table
+                });
+            }
             let mut start = self.last;
             let mut coverage = Vec::new();
             for deployment in factories.values() {
@@ -591,6 +679,7 @@ impl Run<'_> {
                             hook.from_block,
                             json!({
                                 "manager":deployment.address,"address":hook.address,"pool_id":hook.pool_id,
+                                "direct":hook.direct,
                             }),
                         )?;
                     }
@@ -777,6 +866,33 @@ impl Run<'_> {
                 );
             }
             for (plan, mut registry, mut counts, pending) in active {
+                // Resolve potential direct executions only after seeing every
+                // V4 anchor. Reuse the decoded rows captured in the hook scan.
+                let direct = registry.take_direct();
+                if !direct.is_empty() {
+                    let table = plan.family.hook_event().context("missing Euler input")?;
+                    let before = seen.len();
+                    let candidates: usize = direct.iter().map(|batch| batch.num_rows()).sum();
+                    for batch in direct {
+                        let rows = registry.trades(
+                            &batch,
+                            plan,
+                            table,
+                            &mut counts,
+                            &mut seen,
+                            output.schema.clone(),
+                        )?;
+                        output.write(self.date, rows).await?;
+                    }
+                    let accepted = seen.len() - before;
+                    self.log.emit(
+                        "coverage",
+                        json!({
+                            "table": table, "mode":"direct", "candidates":candidates,
+                            "accepted":accepted, "excluded":candidates-accepted
+                        }),
+                    );
+                }
                 if let Some(table) = pending {
                     if plan.creations.is_empty() {
                         registry

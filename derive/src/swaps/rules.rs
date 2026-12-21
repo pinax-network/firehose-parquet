@@ -39,13 +39,22 @@ pub(super) fn validate_creation(c: &Creation) -> Result<()> {
     );
     let token0 = bytes::<20>(&c.token0)?;
     let token1 = bytes::<20>(&c.token1)?;
-    if c.family == Family::Traderjoe {
-        // The pair defines X/Y order, independent of the numeric addresses.
-        ensure!(token0 != token1 && token1 != [0; 20], "invalid LB tokens");
+    if matches!(
+        c.family,
+        Family::Traderjoe | Family::Fluid | Family::MaverickV2 | Family::Metric
+    ) {
+        // The deployment defines token order, independent of the numeric addresses.
+        ensure!(token0 != token1 && token1 != [0; 20], "invalid pair tokens");
     } else {
         ensure!(
             token0 < token1,
             "expected distinct tokens in ascending order"
+        );
+    }
+    if c.family == Family::Dyorpump {
+        ensure!(
+            c.pool == c.token0 || c.pool == c.token1,
+            "expected a DyorPump launch token as the pool"
         );
     }
     if c.family == Family::PancakeswapV3 {
@@ -125,6 +134,19 @@ pub(super) fn directional(input: &str, output: &str) -> Result<bool> {
     Ok(input != "0" && output != "0")
 }
 
+/// Metric reports the signed pool balance deltas in the second word.
+/// The high half is token0. Only this terminal event represents a trade.
+pub(super) fn metric_deltas(packed: &str) -> Result<Amounts> {
+    check_digits(packed, U256_MAX)?;
+    let raw = packed.parse::<num_bigint::BigUint>()?.to_bytes_be();
+    let mut word = [0; 32];
+    word[32 - raw.len()..].copy_from_slice(&raw);
+    Ok(Amounts::Signed {
+        amount0: i128::from_be_bytes(word[..16].try_into()?).to_string(),
+        amount1: i128::from_be_bytes(word[16..].try_into()?).to_string(),
+    })
+}
+
 /// Liquidity Book packs X in the low half and Y in the high half.
 /// The decoded bytes32 hex string is big endian.
 pub(super) fn unpack(packed: &str) -> Result<(String, String)> {
@@ -155,9 +177,14 @@ pub(super) fn normalize(family: Family, a: &Amounts) -> Result<Option<(bool, Str
             Family::V1
             | Family::V2
             | Family::DyorV2
+            | Family::RingV2
+            | Family::Dyorpump
             | Family::Eulerswap
             | Family::Aerodrome
-            | Family::Traderjoe,
+            | Family::Velodrome
+            | Family::Traderjoe
+            | Family::Fluid
+            | Family::MaverickV2,
             Amounts::Unsigned {
                 in0,
                 in1,
@@ -176,6 +203,9 @@ pub(super) fn normalize(family: Family, a: &Amounts) -> Result<Option<(bool, Str
         }
         (
             Family::V3
+            | Family::Metric
+            | Family::SupernovaAlgebra
+            | Family::Algebra
             | Family::PancakeswapV3
             | Family::VelodromeSlipstream
             | Family::AeroSlipstream
@@ -216,10 +246,21 @@ pub(super) fn user<'a>(family: Family, tx_from: &'a str, sender: &'a str) -> &'a
         | Family::V4
         | Family::Balancer
         | Family::DyorV2
+        | Family::RingV2
+        | Family::Dyorpump
         | Family::VelodromeSlipstream
         | Family::AeroSlipstream
         | Family::AerodromeSlipstream
         | Family::Eulerswap
+        | Family::Metric
+        | Family::SupernovaAlgebra
+        | Family::Algebra
+        | Family::CurveCryptoNg
+        | Family::BalancerV1
+        | Family::BalancerV2
+        | Family::DodoV2
+        | Family::Fluid
+        | Family::MaverickV2
         | Family::Erc4626Hook => tx_from,
         _ => sender,
     }

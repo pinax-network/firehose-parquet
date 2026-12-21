@@ -4,7 +4,7 @@ use super::*;
 use fireparq_derive::tables::protocols::{erc4626_hook, eulerswap, velodrome_slipstream};
 use serde_json::Value;
 
-fn inject(block: &mut eth::Block, events: &[Value]) {
+pub(super) fn inject(block: &mut eth::Block, events: &[Value]) {
     block.transaction_traces.truncate(1);
     let tx = &mut block.transaction_traces[0];
     let logs = &mut tx.receipt.as_mut().unwrap().logs;

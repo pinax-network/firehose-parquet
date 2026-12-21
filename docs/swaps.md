@@ -2,18 +2,15 @@
 
 `fireparq derive swaps` writes **one row per accepted execution log** to
 `swaps` for one closed UTC day. Each row identifies both tokens and
-both raw amounts. The 20 EVM families cover the original 13 in
-[Substreams DEX](https://github.com/pinax-network/substreams-evm-dex/tree/d8c3634/dex/swaps)
-and seven additional adapters for Slipstream, DYORSwap, PancakeSwap V3 and V4 hooks.
-They share 15 primary trade tables and use two additional hook event tables.
-The manifest selects trusted
+both raw amounts. The 33 EVM families use 24 primary trade tables and
+two additional hook event tables. The manifest selects trusted
 deployments for a chain. SunPump is Tron-only and outside this EVM job.
 
 The same command writes **one row per accepted pool key** to `pools`.
 It combines the `<protocol>_pools` registries of all selected pool families
-(up to 18). Read `pools` on its own. Adding the family tables would count
+(up to 30). Read `pools` on its own. Adding the family tables would count
 their rows twice. Every row identifies the first qualifying evidence and
-the source of its ordered assets. CoW orders and DODO routes have no
+the source of its ordered assets. CoW orders, Goliath and DODO routes have no
 pool registry. A run with only those families advances an empty `pools`.
 
 For pool volume, filter on **`execution_type = 'pool'`**. A two-hop
@@ -140,6 +137,9 @@ apply to both roots.
 | `uniswap_v2` | `uniswap_v2_factory_evt_pair_created` | `uniswap_v2_pair_evt_swap` | `uniswap_v2_pools` |
 | `uniswap_v3` | `uniswap_v3_factory_evt_pool_created` | `uniswap_v3_pool_evt_swap` | `uniswap_v3_pools` |
 | `uniswap_v4` | `uniswap_v4_pool_manager_evt_initialize` | `uniswap_v4_pool_manager_evt_swap` | `uniswap_v4_pools` |
+| `velodrome` | `aerodrome_pool_factory_evt_pool_created` | `aerodrome_pool_evt_swap` | `velodrome_pools` |
+| `dyorpump` | `uniswap_v2_factory_evt_pair_created` | `uniswap_v2_pair_evt_swap` | `dyorpump_pools` |
+| `ring_v2` | `uniswap_v2_factory_evt_pair_created` | `uniswap_v2_pair_evt_swap` | `ring_v2_pools` |
 | `aerodrome` | `aerodrome_pool_factory_evt_pool_created` | `aerodrome_pool_evt_swap` | `aerodrome_pools` |
 | `kyber_elastic` | `uniswap_v3_factory_evt_pool_created` | `uniswap_v3_pool_evt_swap` | `kyber_elastic_pools` |
 | `traderjoe` | `traderjoe_lb_factory_evt_lb_pair_created` | `traderjoe_lb_pair_evt_swap` | `traderjoe_pools` |
@@ -155,7 +155,59 @@ Slipstream factories share one creation signature. Use the reviewed factory
 for each chain to distinguish Velodrome, Aero and Aerodrome. For example,
 Base has both [Aero](https://github.com/dromos-labs/metadex-slipstream-public/blob/f99f2095918cab69eafeffa2c3d0a8762de737b7/deployment-addresses/cl-base.json#L2)
 and [Aerodrome](https://github.com/aerodrome-finance/slipstream/blob/f8717faaae6e6717db3c8e3850149c01a79c0603/script/constants/output/DeployCL-Base.json#L7)
-deployments. Aerodrome classic uses a separate creation table.
+deployments. Aerodrome and Velodrome classic share an event layout with an indexed
+stable flag. Use distinct approved factories. Ring V2 uses both wrapped
+tokens as registered, without substituting the underlying assets.
+DyorPump requires a launch factory whose registered pair is one of the two
+ordered tokens. Keep the separate DYORSwap pair distinct.
+See the [multi-day receipt checks](audit/795-multi-day.md).
+
+### Additional DEX families
+
+The [Ethereum example](examples/swaps/ethereum-expansion.json) selects only
+these nine families. It is a fixture for checking new coverage in isolation.
+For a complete network build, review the combined deployment list before the
+first write. A later manifest change requires rebuilding the registries and
+both aggregates together. Keep the raw Protocols tables.
+
+| Manifest protocol | Pool evidence | Execution | Registry |
+|---|---|---|---|
+| `supernova_algebra` | Algebra `CustomPool` and reviewed `custom_deployers` | Existing V3 `Swap` | `supernova_algebra_pools` |
+| `algebra` | Algebra `Pool` | Nine-field `Swap` | `algebra_pools` |
+| `metric` | `PoolCreated` with matching factory | Terminal `Swap` | `metric_pools` |
+| `curve_crypto_ng` | `TricryptoPoolDeployed` or `TwocryptoPoolDeployed` | Seven-field `TokenExchange` | `curve_crypto_ng_pools` |
+| `balancer_v1` | `LOG_NEW_POOL` | `LOG_SWAP` | `balancer_v1_pools` |
+| `balancer_v2` | Vault `PoolRegistered` then `TokensRegistered` in one transaction | Vault `Swap` | `balancer_v2_pools` |
+| `fluid` | `DexT1Deployed` | `Swap` | `fluid_pools` |
+| `dodo_v2` | `NewDPP`, `NewDSP` or `NewDVM` | Pool `DODOSwap` | `dodo_v2_pools` |
+| `maverick_v2` | `PoolCreated` | `PoolSwap` | `maverick_v2_pools` |
+
+Supernova requires a nonempty list of unique custom deployer addresses.
+The separate Algebra adapter covers the standard factory and the two
+extra fee fields. Neither fee is an additional trade. Metric uses the
+second data word of the terminal event. It preserves the factory's token
+order even when the first address is numerically larger. Bin fills do
+not add volume.
+
+For Curve use role `tricrypto` or `twocrypto`, preserving all coins in
+deployment order. The [Unichain example receipts](../blocks/tests/derive_swaps/unichain_twocrypto.json)
+use the [TwoCrypto factory](https://knowledge.curve.finance/developer/deployments/crvusd)
+at `0xc9fe0c63af9a39402e8a5514f9c43af0322b665f` from block 31,587,515.
+Each transaction also trades through other pools. Use the execution log
+index when comparing the two new legs with existing coverage.
+
+For DODO use role `dpp`, `dsp` or `dvm` on the corresponding factory.
+Keep `dodo` route rows separate from `dodo_v2` pool legs. Administrators
+can register an existing pool, so use the registration's provenance
+without inferring the pool's creation date.
+
+Balancer V1 binds tokens after creation and can change them. Its registry
+records factory membership and leaves `assets` empty. Balancer V2 uses the
+Vault address and the complete 32-byte pool ID. Check the packed address
+and specialization against the registration, and pin the initial token set.
+Membership changes after registration are outside this adapter. An asset
+absent from that first list cannot qualify. A route with the same topic
+but different indexed fields does not qualify as a Vault swap.
 
 ### Reviewed V4 hooks
 
@@ -186,13 +238,22 @@ address from the validated PoolKey. The associated registry owns this
 initialization exclusively. Other keys remain in `uniswap_v4_pools`.
 A conflicting hook address or a start after initialization fails the run.
 
-For a reviewed key, accept only a zero/zero manager swap with a hook event
+For a manager execution, require a zero/zero swap with a hook event
 at the immediately preceding `block_index` in the same block and transaction.
 Check the emitter, sender and either the Euler recipient (the manager) or
 the ERC-4626 event's pool ID. The manager supplies the execution key.
-An unmatched hook log never produces a second execution. Direct Euler trades,
-wraps and unsupported hook patterns remain outside these adapters. Check
-unexpected nonzero deltas on a reviewed key during qualification.
+Wraps and unsupported hooks remain outside these adapters.
+
+A reviewed Euler hook can also set `"direct": true`, as in the
+[Unichain 2.2 example](examples/swaps/unichain-2.2.json). This changes
+the policy fingerprint. Omitting the field preserves the original policy.
+Require a unique hook address, verified factory deployment, and an earlier
+matching manager initialization. A direct swap uses the Euler log as
+its execution key and keeps the manager and full pool ID for the join.
+Exclude zero and manager recipients. A same-pool zero-delta V4 anchor
+immediately after an apparent direct execution makes the pair ambiguous.
+Neither leg counts. Other pools in the same transaction remain independent.
+See the [receipt and day checks](audit/795-ethereum-unichain-swaps.md).
 The raw Protocols tables preserve all decoded events.
 
 ### Balancer and Bancor roles
@@ -243,8 +304,16 @@ An approved address alone creates no pool row.
 | `bancor` | Standard pool converter | `bancor_standard_pool_converter_evt_conversion` | `bancor_pools` |
 | `woofi` | WooPP V2 pool | `woofi_woo_pp_v2_evt_woo_swap` | `woofi_pools` |
 | `curvefi` | Pool with ordered coins | `curve_pool_evt_token_exchange`, `curve_cryptoswap_evt_token_exchange` | `curvefi_pools` |
+| `goliath` | IPropAMM venue | `propamm_i_prop_amm_evt_swapped` | None (route) |
 | `cow` | GPv2 settlement | `cow_gpv2_settlement_evt_trade` | None (order fill) |
 | `dodo` | V2 route proxy | `dodo_v2_route_proxy_evt_order_history` | None (route) |
+
+The [Goliath example](examples/swaps/ethereum-goliath.json) pins the
+Ethereum emitter from block 26,122,996. The event identifies both tokens,
+the actual amounts and the caller, who supplies `user`. The contract can
+change the backing vault for a pair. Both address fields identify the
+emitter for this `route`. Never count the venue as an independent pool or
+assign it to a second emitter with the same event signature.
 
 Curve emits coin indices. Supply a reviewed `coins` array **in pool order**
 for each Curve emitter. `assets` is an alternative spelling for this list.
@@ -324,17 +393,17 @@ and retain `block_id` when comparing snapshots.
 
 Both outputs include `chain`, `protocol`, `project`, `version`, `factory`
 and `pool`. A contract pool has a 20-byte address. V4 uses a 32-byte pool
-ID within its manager. In `swaps`, `factory_role` describes the value
+ID within its manager. Balancer V2 uses a 32-byte pool ID within its Vault. In `swaps`, `factory_role` describes the value
 of `factory`.
 
 | `factory_role` | Value in `factory` |
 |---|---|
 | `factory` | The approved pool factory, or the factory named by a Balancer registration |
 | `manager` | The V4 PoolManager |
-| `emitter` | The approved direct source, including the vault for direct Balancer |
+| `emitter` | The approved direct source, including the Balancer V2 Vault and direct V3 Vault |
 
 Filter on `execution_type = 'pool'` and join `swaps` to `pools` on
-`(chain, protocol, factory, pool)`. **For Balancer**, join on
+`(chain, protocol, factory, pool)`. **For Balancer V3**, join on
 `(chain, protocol, contract_address, pool)` in both modes. The vault
 emits both the registration and the swap, and a registration in a
 different vault cannot qualify the trade. Leave `date` out of the join.
@@ -360,7 +429,7 @@ Do not assume a NULL `created_at` means the join failed.
 
 ### Pool evidence and assets
 
-`pools` and all 18 registries share a schema. `evidence` describes the source
+`pools` and all 30 registries share a schema. `evidence` describes the source
 of the row. `timestamp`, `tx_hash` and `tx_from` always describe that
 event, including when the first accepted trade supplied the evidence.
 
@@ -368,11 +437,13 @@ event, including when the first accepted trade supplied the evidence.
 |---|---|---|
 | `creation` | Approved factory creation, including Bancor `NewConverter` | Event timestamp, transaction hash and transaction sender |
 | `initialization` | V4 `Initialize` | Event timestamp, transaction hash and transaction sender |
-| `registration` | Balancer `PoolRegistered` | All three NULL |
+| `registration` | Balancer V3 registration, Balancer V2 initial token registration or DODO V2 registration | All three NULL |
 | `first_swap` | First accepted pool execution in the selected output window | All three NULL |
 
 `initiator` identifies the transaction sender. The event can identify
-other actors separately. Balancer registration records
+other actors separately. Supernova and Curve NG record their deployer in
+`pool_creator`. Balancer V1 records its caller there and DODO V2 records
+the creator reported by its factory. Balancer V3 registration records
 `role_accounts.pool_creator` as `pool_creator`, and Bancor creation records
 `owner` from `NewConverter`. Both fields use an empty string when the
 event omits the role.
@@ -383,11 +454,11 @@ never infers a pool's inventory from traded pairs.
 
 | `asset_source` | Contents of `assets` |
 |---|---|
-| `creation` | The ordered pair from the creation log, with native ETH first for V1 |
+| `creation` | Ordered tokens from creation, including all Curve NG coins and native ETH first for Uniswap V1 |
 | `initialization` | V4 currencies in PoolKey order |
-| `registration` | Every Balancer `token_config[].token` in vault order |
+| `registration` | Balancer V2 initial tokens, V3 `token_config[].token` in Vault order or DODO V2 base and quote |
 | `manifest` | Reviewed Curve coins or the optional direct WOOFi or Bancor list |
-| `unknown` | `[]` for direct Balancer, Bancor creation, or direct WOOFi or Bancor without a reviewed list |
+| `unknown` | `[]` for Balancer V1, direct Balancer V3, Bancor creation, or direct WOOFi or Bancor without a reviewed list |
 
 Preserve the order even when the addresses are unsorted, as for Trader
 Joe X/Y. V1 uses the zero address for ETH. V4 and Curve can also use zero
@@ -402,7 +473,7 @@ indices start at one, so `assets[3]` corresponds to Curve coin index 2.
 ```sql
 SELECT chain, pool, assets, assets[3] AS third_token, evidence, asset_source
 FROM delta_scan('./protocols/pools')
-WHERE protocol = 'curvefi' AND len(assets) >= 3
+WHERE protocol IN ('curvefi', 'curve_crypto_ng') AND len(assets) >= 3
 ```
 
 V3, PancakeSwap V3, Kyber and V4 store `fee` and `tick_spacing` as decimal strings.
@@ -435,18 +506,26 @@ the full integer width.
 | Slipstream (Velodrome, Aero or Aerodrome) | Same direction rule as V3 | `tx_from` |
 | EulerSwap v1 | One net input after fees and the opposite output, excluding reserves | `tx_from` |
 | ERC-4626 hook | Positive hook delta is input, negative is output | `tx_from` |
-| Aerodrome classic | Same direction rule as V2 | Event `sender` |
+| DyorPump | Same direction rule as V2 for the launch token | `tx_from` |
+| Ring V2 | Same direction rule as V2, keeping the registered wrapped assets | `tx_from` |
+| Aerodrome and Velodrome classic | Same direction rule as V2 | Event `sender` |
 | Kyber Elastic | [Positive pool delta](https://github.com/KyberNetwork/ks-elastic-sc/blob/main/contracts/Pool.sol#L455-L482) | Event `sender` |
 | Trader Joe LB | [X is the low 128 bits, Y the high 128](https://github.com/traderjoe-xyz/joe-v2/blob/main/src/libraries/math/PackedUint128Math.sol#L92-L107) of each packed amount | Event `sender` |
-| Balancer V3 | Vault token in and amount in | `tx_from` |
+| Supernova and Algebra | Positive pool delta is input, negative is output | `tx_from` |
+| Metric | Signed 128-bit pool deltas, token 0 high and token 1 low. Positive is input | `tx_from` |
+| Curve CryptoSwap NG | Factory coin at the sold index and tokens sold | `tx_from` |
+| Fluid T1 | `swap0to1` selects token 0 as input when true. Preserve the emitted native sentinel | `tx_from` |
+| Maverick V2 | `params.token_a_in` selects the input. Use executed amounts for either request mode | `tx_from` |
+| DODO V2 pools | Pool-reported token and amount on both sides | `tx_from` |
+| Balancer V1, V2 and V3 | Explicit token in and amount in | `tx_from` |
 | Bancor | Source token and source amount | Trader |
 | Curve pool and CryptoSwap | Coin at the sold index and tokens sold | Buyer |
 | CoW GPv2 | Sell token and sell amount | Order owner |
-| DODO V2 | From token and amount to return amount | Event `sender` |
+| DODO route | From token and amount to return amount | Event `sender` |
 | WOOFi V2 | From token and amount to destination amount | Event `from` |
 
 `sender` uses the event actor above, the buyer on V1, the event caller on
-V2–V4 and the transaction sender on Balancer, whose swap omits a caller.
+V2–V4 and the transaction sender on Fluid and Balancer V2/V3, which omit a caller.
 Either actor may be a router. V4 emits its
 pool swap before `afterSwap` hooks, which can affect final settlement.
 An ambiguous direction or missing pool produces no swap row. A malformed
@@ -527,9 +606,10 @@ when no trade occurred. Check exclusions before comparing market share.
 
 For each trade table, `coverage` reports `candidates`, `accepted` and
 `excluded` for the requested day. Shared signatures count once there.
-Hook inputs supply evidence for the V4 count. They contribute no separate
-candidates. The hook family's `inputs` entry lists its manager, hook address,
-pool ID and first eligible block.
+Manager-mediated hook legs supply evidence for the V4 count. An opted-in
+Euler pool also reports `mode=direct` for candidate logs sent to nonzero
+recipients outside the configured managers. The hook family's `inputs` entry lists its manager, hook address,
+pool ID, direct execution setting and first eligible block.
 The same candidate can appear in two families' counters, for example a
 V3 pool with no match in the Kyber registry. Read the `counts` on each
 `family` entry separately. Newly scanned creation, initialization and

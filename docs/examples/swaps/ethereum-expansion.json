@@ -1,0 +1,76 @@
+{
+  "chain": "mainnet",
+  "factories": [
+    {
+      "protocol": "supernova_algebra",
+      "address": "0x44b7fbd4d87149efa5347c451e74b9fd18e89c55",
+      "from_block": 24390427,
+      "custom_deployers": [
+        "0x1c798614ef4c6a8f8a1aab25785714933e59e963",
+        "0x42f5ecd6497d42e093de05bec73e33ceb82493da",
+        "0x44acd9579650d300ebbeac2e483b97fdcacdddc0",
+        "0xc815b4e0abae3155f8f4f9e404f17c9fa6928eb8"
+      ]
+    },
+    {
+      "protocol": "algebra",
+      "address": "0xfb8ed3485efa29a0e4bed93351dd51b59fc4b0f0",
+      "from_block": 23739977
+    },
+    {
+      "protocol": "metric",
+      "address": "0x2a53833cc95548cf52c7b159110e22d3a9018f32",
+      "from_block": 25984373
+    },
+    {
+      "protocol": "curve_crypto_ng",
+      "address": "0x0c0e5f2ff0ff18a3be9b835635039256dc4b4963",
+      "from_block": 17371439,
+      "role": "tricrypto"
+    },
+    {
+      "protocol": "curve_crypto_ng",
+      "address": "0x98ee851a00abee0d95d08cf4ca2bdce32aeaaf7f",
+      "from_block": 18867338,
+      "role": "twocrypto"
+    },
+    {
+      "protocol": "balancer_v1",
+      "address": "0x9424b1412450d0f8fc2255faf6046b98213b76bd",
+      "from_block": 9562480
+    },
+    {
+      "protocol": "balancer_v2",
+      "address": "0xba12222222228d8ba445958a75a0704d566bf2c8",
+      "from_block": 12272146
+    },
+    {
+      "protocol": "fluid",
+      "address": "0x91716c4eda1fb55e84bf8b4c7085f84285c19085",
+      "from_block": 21015648
+    },
+    {
+      "protocol": "maverick_v2",
+      "address": "0x0a7e848aca42d879ef06507fca0e7b33a0a63c1e",
+      "from_block": 20027237
+    },
+    {
+      "protocol": "dodo_v2",
+      "address": "0x5336ede8f971339f6c0e304c66ba16f1296a2fbe",
+      "from_block": 13397058,
+      "role": "dpp"
+    },
+    {
+      "protocol": "dodo_v2",
+      "address": "0x6fddb76c93299d985f4d3fc7ac468f9a168577a4",
+      "from_block": 12269078,
+      "role": "dsp"
+    },
+    {
+      "protocol": "dodo_v2",
+      "address": "0x72d220ce168c4f361dd4dee5d826a01ad8598f6c",
+      "from_block": 11704651,
+      "role": "dvm"
+    }
+  ]
+}

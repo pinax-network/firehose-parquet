@@ -2,7 +2,8 @@
 //!
 //! The first 80 EVM events follow `pinax-network/substreams-evm-dex` at
 //! `d8c3634` and its pinned `substreams-abis` v2.0.0 at `6d4dd57`. Later
-//! additions cite the Solidity interfaces in their modules.
+//! additions cite the contract interfaces in their modules. The 22 layouts
+//! after v2.5 match the [shared Ethereum bindings](https://github.com/pinax-network/substreams-abis/tree/b2eba7ef2f4f18a22f7b1aa39269f0ba1a66db50/abi/dex).
 //! This module lists each [`Event`]. [`super::event`] builds its table
 //! specification and derives the rows.
 //!
@@ -26,6 +27,7 @@
 //! that preserves the columns raises the table's decoder version.
 
 pub mod aerodrome;
+pub mod algebra;
 pub mod balancer;
 pub mod bancor;
 pub mod cow;
@@ -33,8 +35,12 @@ pub mod curve;
 pub mod dodo;
 pub mod erc4626_hook;
 pub mod eulerswap;
+pub mod fluid;
 pub mod kyber_elastic;
+pub mod maverick_v2;
+pub mod metric;
 pub mod pancakeswap_v3;
+pub mod propamm;
 pub mod traderjoe;
 pub mod uniswap_v1;
 pub mod uniswap_v2;
@@ -52,7 +58,7 @@ use super::event::{self, Event};
 use super::TableSpec;
 
 /// Every event of the tier in run order, grouped by protocol and contract.
-static EVENTS: [&Event; 84] = [
+static EVENTS: [&Event; 106] = [
     &uniswap_v1::TOKEN_PURCHASE,
     &uniswap_v1::ETH_PURCHASE,
     &uniswap_v1::ADD_LIQUIDITY,
@@ -138,6 +144,30 @@ static EVENTS: [&Event; 84] = [
     &eulerswap::SWAP,
     &erc4626_hook::HOOK_SWAP,
     &pancakeswap_v3::SWAP,
+    // Keep the v2.5 inventory above in order. Algebra pools that use the
+    // seven-field Swap still go to the original V3 table.
+    &algebra::POOL,
+    &algebra::CUSTOM_POOL,
+    &algebra::SWAP,
+    &balancer::V1_LOG_NEW_POOL,
+    &balancer::V1_LOG_SWAP,
+    &balancer::V2_POOL_REGISTERED,
+    &balancer::V2_TOKENS_REGISTERED,
+    &balancer::V2_SWAP,
+    &curve::TRICRYPTO_POOL_DEPLOYED,
+    &curve::TWOCRYPTO_POOL_DEPLOYED,
+    &curve::CRYPTOSWAP_NG_TOKEN_EXCHANGE,
+    &dodo::NEW_DPP,
+    &dodo::NEW_DSP,
+    &dodo::NEW_DVM,
+    &dodo::DODO_SWAP,
+    &fluid::DEX_T1_DEPLOYED,
+    &fluid::SWAP,
+    &maverick_v2::POOL_CREATED,
+    &maverick_v2::POOL_SWAP,
+    &metric::POOL_CREATED,
+    &metric::SWAP,
+    &propamm::SWAPPED,
 ];
 
 /// One specification per event, made once.

@@ -366,6 +366,7 @@ fn written(ty: AbiType) -> &'static str {
         (AbiType::Bytes, _) => {
             "the length-prefixed bytes as `0x` and lowercase hex without padding"
         }
+        (AbiType::Utf8, _) => "the length-prefixed UTF-8 text without padding",
         (AbiType::Array(_) | AbiType::FixedArray(..), _) => {
             "an array in ABI order with no null elements"
         }

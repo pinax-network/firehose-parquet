@@ -1,0 +1,173 @@
+[
+  {
+    "protocol": "supernova_algebra",
+    "creation": "algebra_custom_pool",
+    "swap": "algebra_v3_swap",
+    "pool": "0xde758db54c1b4a87b06b34b30ef0a710dc35388f",
+    "assets": [
+      "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+      "0xdac17f958d2ee523a2206206994597c13d831ec7"
+    ],
+    "input_token": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "input_amount": "62328097447739460",
+    "output_token": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    "output_amount": "94489024"
+  },
+  {
+    "protocol": "algebra",
+    "creation": "algebra_pool",
+    "swap": "algebra_swap",
+    "pool": "0x915fd34cadd63907b51eb64dddc2eadd114a0bed",
+    "assets": [
+      "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+      "0xdac17f958d2ee523a2206206994597c13d831ec7"
+    ],
+    "input_token": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    "input_amount": "5577390",
+    "output_token": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "output_amount": "3635988037760084"
+  },
+  {
+    "protocol": "metric",
+    "creation": "metric_created",
+    "swap": "metric_swap",
+    "pool": "0xaef2ad7abb651945e6d24276715f25bded0ad41e",
+    "assets": [
+      "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "0xdac17f958d2ee523a2206206994597c13d831ec7"
+    ],
+    "input_token": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    "input_amount": "116093915143",
+    "output_token": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "output_amount": "116015190121"
+  },
+  {
+    "protocol": "curve_crypto_ng",
+    "creation": "curve_created",
+    "swap": "curve_extended",
+    "pool": "0x4ebdf703948ddcea3b11f675b4d1fba9d2414a14",
+    "assets": [
+      "0xf939e0a03fb07f59a73314e73794be0e57ac1b4e",
+      "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+      "0xd533a949740bb3306d119cc777fa900ba034cd52"
+    ],
+    "input_token": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "input_amount": "87306078994492704",
+    "output_token": "0xf939e0a03fb07f59a73314e73794be0e57ac1b4e",
+    "output_amount": "132607862925838531286",
+    "role": "tricrypto"
+  },
+  {
+    "protocol": "curve_crypto_ng",
+    "creation": "twocrypto_created",
+    "swap": "twocrypto_swap",
+    "pool": "0x30059cf667721b6738938c7afdafe097511efeba",
+    "assets": [
+      "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+    ],
+    "input_token": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "input_amount": "56298648527287445",
+    "output_token": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "output_amount": "85385025",
+    "role": "twocrypto"
+  },
+  {
+    "protocol": "balancer_v1",
+    "creation": "balancer_v1_created",
+    "swap": "balancer_v1",
+    "pool": "0xc697051d1c6296c24ae3bcef39aca743861d9a81",
+    "assets": [],
+    "input_token": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "input_amount": "149238885626003744",
+    "output_token": "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+    "output_amount": "2339698969189818550"
+  },
+  {
+    "protocol": "balancer_v2",
+    "creation": "balancer_v2_created",
+    "swap": "balancer_v2",
+    "pool": "0x3de27efa2f1aa663ae5d458857e731c129069f29000200000000000000000588",
+    "assets": [
+      "0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0",
+      "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9"
+    ],
+    "input_token": "0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0",
+    "input_amount": "159806112196314519",
+    "output_token": "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+    "output_amount": "3125430940588962164"
+  },
+  {
+    "protocol": "fluid",
+    "creation": "fluid_created",
+    "swap": "fluid",
+    "pool": "0x836951eb21f3df98273517b7249dceff270d34bf",
+    "assets": [
+      "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    ],
+    "input_token": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "input_amount": "706734376608308224",
+    "output_token": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "output_amount": "1070063214"
+  },
+  {
+    "protocol": "maverick_v2",
+    "creation": "maverick_created",
+    "swap": "maverick_pool",
+    "pool": "0xdf9c440111a17eafbecf5db37dd04c948e878878",
+    "assets": [
+      "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "0xdc035d45d973e3ec169d2276ddab16f1e407384f"
+    ],
+    "input_token": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "input_amount": "152594150",
+    "output_token": "0xdc035d45d973e3ec169d2276ddab16f1e407384f",
+    "output_amount": "152595650788327734469"
+  },
+  {
+    "protocol": "dodo_v2",
+    "creation": "dodo_dpp",
+    "swap": "dpp_swap",
+    "pool": "0x78b20cdff084bf2d57fd703179174c8842600727",
+    "assets": [
+      "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "0x7f792db54b0e580cdc755178443f0430cf799aca"
+    ],
+    "input_token": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    "input_amount": "15254681",
+    "output_token": "0x7f792db54b0e580cdc755178443f0430cf799aca",
+    "output_amount": "840943914004491695",
+    "role": "dpp"
+  },
+  {
+    "protocol": "dodo_v2",
+    "creation": "dodo_dsp",
+    "swap": "dodo_pool",
+    "pool": "0x3058ef90929cb8180174d74c507176cca6835d73",
+    "assets": [
+      "0x6b175474e89094c44da98b954eedeac495271d0f",
+      "0xdac17f958d2ee523a2206206994597c13d831ec7"
+    ],
+    "input_token": "0x6b175474e89094c44da98b954eedeac495271d0f",
+    "input_amount": "47298134000000000000",
+    "output_token": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    "output_amount": "47330851",
+    "role": "dsp"
+  },
+  {
+    "protocol": "dodo_v2",
+    "creation": "dodo_dvm",
+    "swap": "dvm_swap",
+    "pool": "0x024617bd31fa2298d5def5412d0386838a855191",
+    "assets": [
+      "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+      "0x8f3470a7388c05ee4e7af3d01d8c722b0ff52374"
+    ],
+    "input_token": "0x8f3470a7388c05ee4e7af3d01d8c722b0ff52374",
+    "input_amount": "310200000000000000000",
+    "output_token": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "output_amount": "762808714232620602",
+    "role": "dvm"
+  }
+]

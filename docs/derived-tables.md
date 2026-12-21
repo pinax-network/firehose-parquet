@@ -385,7 +385,7 @@ generated from their specifications as the core tier's is.
 
 Each table holds the typed parameters of one event signature from the lake's
 `logs`. Names follow `<protocol>_<contract>_evt_<event>`, for example
-`uniswap_v3_pool_evt_swap`. The first 80 of 84 tables cover the EVM events in
+`uniswap_v3_pool_evt_swap`. The first 80 of 106 tables cover the EVM events in
 [substreams-evm-dex](https://github.com/pinax-network/substreams-evm-dex/tree/d8c3634/dex)
 at `d8c3634`, using the ABIs in `substreams-abis` v2.0.0 and the exclusions
 in [#762](https://github.com/pinax-network/firehose-parquet/issues/762).
@@ -394,12 +394,18 @@ in [#762](https://github.com/pinax-network/firehose-parquet/issues/762).
 |---|---:|---|
 | Uniswap V1 to V4 | 25 | Factory, Exchange, Pair, Pool and PoolManager events, including V3 `SetFeeProtocol` and V4 `ProtocolFeeUpdated` |
 | Aerodrome | 6 | Pool swaps, reserves, burns, fees, claims and factory pool creation |
+| Algebra | 3 | Standard and custom pool creation, nine-field pool swaps with override and plugin fees |
+| Balancer V1 | 2 | Factory pool creation and pool swaps |
+| Balancer V2 | 3 | Vault pool registration, token registration and swaps keyed by pool ID |
 | Balancer V3 | 5 | Vault swaps, liquidity changes, pool initialization and registration |
 | Bancor | 15 | Conversions, liquidity changes, activation, `TokenRateUpdate`, registry and factory events |
 | CoW Protocol | 5 | GPv2 settlement, trades, interactions, invalidations and pre-signatures |
-| Curve | 16 | StableSwap and CryptoSwap pools and factories, including `ClaimAdminFee` |
-| DODO V2 | 1 | RouteProxy order history |
+| Curve | 19 | StableSwap and CryptoSwap pools and factories, including Tricrypto and Twocrypto deployments and the seven-field `TokenExchange` |
+| DODO V2 | 5 | DPP, DSP and DVM factory creation events, pool swaps and RouteProxy order history |
+| Fluid | 2 | Type 1 DEX deployment and swaps |
 | Kyber Elastic | 1 | Reinvestment token burns |
+| Maverick V2 | 2 | Factory pool creation and pool swaps, including the requested swap parameters |
+| Metric | 2 | Factory pool creation and terminal pool swaps with packed signed deltas |
 | Trader Joe | 5 | Liquidity Book swaps, bin deposits and withdrawals, composition fees and pair creation |
 | WOOFi | 1 | WooPP V2 swaps |
 | Velodrome Slipstream | 1 | Factory pool creation with indexed tick spacing |
@@ -416,9 +422,18 @@ in [#762](https://github.com/pinax-network/firehose-parquet/issues/762).
   Aerodrome's `Mint` goes to `uniswap_v2_pair_evt_mint`. Kyber Elastic's
   `Swap`, `Mint`, `Burn`, `Flash`, `Initialize` and `PoolCreated` share the
   corresponding Uniswap V3 tables. DYORSwap V2 reuses the V2 pair and factory
-  signatures. Slipstream swaps reuse V3. PancakeSwap V3 shares V3 pool creation
+  signatures. Slipstream and seven-field Algebra swaps reuse V3. PancakeSwap V3 shares V3 pool creation
   and emits a distinct swap signature. An event alone does not prove that a
   protocol deployed on a network.
+- The 22 tables added after v2.5 cover nine swap layouts and 13 creation or
+  registration layouts. They follow [substreams-abis at `b2eba7e`](https://github.com/pinax-network/substreams-abis/tree/b2eba7ef2f4f18a22f7b1aa39269f0ba1a66db50/abi/dex)
+  and use the [same Ethereum receipts](../derive/tests/fixtures/ethereum.json)
+  as the [shared reader tests](https://github.com/pinax-network/substreams-abis/blob/b2eba7ef2f4f18a22f7b1aa39269f0ba1a66db50/tests/ethereum_dex.rs).
+  Identify a Balancer V2 pool by vault and full pool ID. A registration
+  records the tokens added in that event. Balancer V1 pool creation alone
+  carries no asset list. DODO route orders can span multiple pool executions.
+  Metric bin updates are intermediate and excluded. See [swaps](swaps.md)
+  for the additional checks before counting a pool leg.
 - The tables omit Tron-only events and the admin list in #762. They include
   the Uniswap fee settings because Uniswap swaps omit the protocol's share.
   V4's `Swap.fee` is the whole fee. PancakeSwap V3 reports both protocol
@@ -436,7 +451,8 @@ in [#762](https://github.com/pinax-network/firehose-parquet/issues/762).
   a `string` holding the exact decimal number, with `-` before a negative
   one. A `long` cannot hold every `uint64`.
 - A `bool` is a Delta `boolean`. Fixed and variable arrays retain typed,
-  non-null elements in ABI order. Balancer's `PoolRegistered` uses an array
+  non-null elements in ABI order. Curve pool names and symbols use ABI
+  `string` values. Invalid UTF-8 rejects the event. Balancer V3's `PoolRegistered` uses an array
   of token configuration structs and three named structs for the roles,
   hooks and liquidity settings. Trader Joe's packed amounts stay in hex.
 - The failures of a date are the core tier's: a candidate without its
@@ -464,7 +480,7 @@ the exit statuses are those of the rest of this page. What differs:
   output root for both jobs. Give each its own all the same: a bucket, its
   policy and its maintenance job are then those of one set of tables.
 - **The lines.** The `start` line has `"mode":"protocols"`, a `run_id` that
-  starts with `protocols-`, and the job's 84 tables. Each table has the
+  starts with `protocols-`, and the selected tables (106 by default). Each table has the
   property `fireparq.derive.tier` = `protocols` (`core` on a core table).
 - **The source.** It reads `blocks`, `transactions` and `logs`, never
   `calls`.
@@ -489,7 +505,7 @@ the exit statuses are those of the rest of this page. What differs:
 - **Adding events to an existing root.** Keep the existing protocols
   bucket and namespace. Expand the bucket policy first and include the
   new tables in `DERIVE_TABLES` if set and in the maintenance jobs'
-  `LAKE_TABLES`. By default the job creates all 84 logs even on networks
+  `LAKE_TABLES`. By default the job creates all 106 logs even on networks
   where only a few tables have rows. For public serving, update the gateway
   policy and catalog sync separately. Configure the sync to register each
   table only after its first data file.
@@ -1117,7 +1133,7 @@ Which user:
 | Root | Requests |
 |---|---|
 | source (`blocks`, `transactions`, `logs`, `calls`; the protocols job reads no `calls`) | `LIST prefix=<T>/_delta_log/`, `GET <T>/_delta_log/_last_checkpoint`, `GET` of log entries and checkpoint parts, ranged `GET` of data files. Nothing else: no `PUT`, `POST` or `DELETE` ever goes to the source |
-| output (four block-based Core tables or 84 protocols tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
+| output (four block-based Core tables or 106 protocols tables) | the same reads; `PUT <T>/date=…/part-*.parquet` (a multipart upload for a large file); `PUT <T>/_delta_log/<v>.json` with `If-None-Match: *` (the table's creation is version 0); `PUT <T>/_delta_log/<v>.checkpoint.parquet` and `_last_checkpoint`; `DELETE` of its own data files that no commit names (a step given up after a lost race) |
 | output (two daily Core tables) | Read `erc20_balances` and `native_balances` under the Core root. Allow the daily job to read and write the two `*_balances_daily` Delta logs and unpartitioned Parquet files. Policies restricted to `date=*` miss the interval files. |
 
 A missing `_last_checkpoint` must answer 404, not 403, and a second
@@ -1326,7 +1342,7 @@ no `date` column: it is in the log and the directory, as in the lake.
   `num-bigint`. `run::tests` runs the protocols job on a lake whose logs
   hold five of its events: every table created, the others empty,
   what the source gains appended to all of them, the two jobs on one
-  lake, each date of `logs` asked for as often by 84 tables as by one, rows
+  lake, each date of `logs` asked for as often by 106 tables as by one, rows
   that fail one table's step and no other's, and a table that is ahead of
   the others. `scan::tests` holds the shared read itself against each
   table's own read.
@@ -1339,8 +1355,8 @@ no `date` column: it is in the log and the directory, as in the lake.
     step, a refill's included, finished by the next run, and `derive
     protocols` on a lake with two of its events (the other tables empty,
     each job refusing the other's tables, and a run killed inside a step
-    its tables share, finished by the next run). A two-day lake with all 84
-    events exercises both upgrades, from 25 tables to 80 and then 84.
+    its tables share, finished by the next run). A two-day lake with all 106
+    events exercises the upgrades from 25 tables to 80, 84 and 106.
     Only the newly added tables backfill at each step. The test reads every table through delta-rs and checks
     row counts and nested values in DuckDB.
   - `derive_source_columns.rs`: the columns `build` writes are the ones derive

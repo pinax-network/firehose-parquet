@@ -2,6 +2,7 @@
 //! observed trade documents a directly approved pool and grants no authority.
 use super::*;
 use crate::swaps::delta;
+use crate::tables::protocols::{balancer, dodo};
 use deltalake_core::arrow::{
     array::{Array, ListArray, StructArray},
     compute::concat_batches,
@@ -28,6 +29,10 @@ struct Candidate {
 #[derive(Default)]
 pub(super) struct Pools {
     entries: HashMap<Key, Entry>,
+    // In the Vault, a pool address can have multiple IDs. The ID includes
+    // the address, specialization and nonce. Pin both registration events
+    // to the same transaction before accepting the initial token set.
+    vault: HashMap<Key, (At, String, String)>,
     // Curve and Bancor each read two signatures. Compare positions across
     // those scans before publishing. Copy just one projected row per new
     // key so no full event batch stays alive for a single candidate.
@@ -70,6 +75,36 @@ impl Row<'_> {
     }
 }
 
+fn valid_identity(family: Family, pool: &str) -> Result<bool> {
+    if family == Family::BalancerV2 {
+        let id = rules::bytes::<32>(pool)?;
+        Ok(id[..20] != [0; 20] && id[20] == 0 && id[21] <= 2)
+    } else {
+        Ok(rules::bytes::<20>(pool)? != [0; 20])
+    }
+}
+
+/// Recheck the same constraints on persisted rows and on new logs. An
+/// Ethereum Vault TWO_TOKEN pool cannot have an arbitrary third member.
+fn valid_members(family: Family, pool: &str, assets: &[String]) -> Result<()> {
+    rules::validate_assets(assets)?;
+    ensure!(
+        assets
+            .iter()
+            .all(|asset| asset != "0x0000000000000000000000000000000000000000"),
+        "zero pool asset"
+    );
+    match family {
+        Family::CurveCryptoNg => ensure!(matches!(assets.len(), 2 | 3), "wrong Curve asset count"),
+        Family::DodoV2 => ensure!(assets.len() == 2, "wrong DODO asset count"),
+        Family::BalancerV2 if rules::bytes::<32>(pool)?[21] == 2 => {
+            ensure!(assets.len() == 2, "wrong two-token Vault count")
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
 impl Pools {
     pub(super) fn restore(
         &mut self,
@@ -83,7 +118,7 @@ impl Pools {
         let assets = row.assets()?;
         let source = row.text("asset_source")?;
         ensure!(
-            rules::bytes::<20>(pool)? != [0; 20] && rules::bytes::<20>(factory)? != [0; 20],
+            valid_identity(plan.family, pool)? && rules::bytes::<20>(factory)? != [0; 20],
             "zero pool or factory"
         );
         if plan.creations.is_empty() {
@@ -95,6 +130,24 @@ impl Pools {
                     && source == asset_source(&assets),
                 "invalid observed pool"
             );
+        } else if matches!(
+            plan.family,
+            Family::CurveCryptoNg | Family::DodoV2 | Family::BalancerV2
+        ) {
+            ensure!(
+                factory == emitter && source == plan.evidence(),
+                "invalid pool source"
+            );
+            valid_members(plan.family, pool, &assets)?;
+            if plan.family != Family::BalancerV2 {
+                rules::validate_address(row.text("pool_creator")?)?;
+            }
+        } else if plan.family == Family::BalancerV1 {
+            ensure!(
+                factory == emitter && assets.is_empty() && source == "unknown",
+                "invalid Balancer V1 registration"
+            );
+            rules::validate_address(row.text("pool_creator")?)?;
         } else if plan.family == Family::Balancer {
             ensure!(source == "registration", "invalid vault asset source");
             rules::validate_assets(&assets)?;
@@ -171,12 +224,99 @@ impl Registry {
             if !plan
                 .factories
                 .get(emitter)
-                .is_some_and(|d| d.from_block <= at.0 && d.source() == Some(table))
+                .is_some_and(|d| d.from_block <= at.0 && d.sources().any(|name| name == table))
             {
                 stats.unapproved += 1;
                 continue;
             }
+            if table == balancer::V2_POOL_REGISTERED.table {
+                let pool = row.text("pool_id")?;
+                let id = rules::bytes::<32>(pool)?;
+                if !valid_identity(f, pool)?
+                    || id[..20] != rules::bytes::<20>(row.text("pool_address")?)?
+                    || i64::from(id[21]) != row.long("specialization")?
+                {
+                    stats.invalid_creation += 1;
+                    continue;
+                }
+                let key = Key::of(f, emitter, pool)?;
+                if self.other.entries.contains_key(&key) || self.other.vault.contains_key(&key) {
+                    stats.conflict += 1;
+                    continue;
+                }
+                self.other.vault.insert(
+                    key,
+                    (
+                        at,
+                        row.text("block_id")?.into(),
+                        row.text("tx_hash")?.into(),
+                    ),
+                );
+                continue;
+            }
             let (pool, factory, assets, source, fee, creator, owner) = match f {
+                Family::BalancerV2 => {
+                    let pool = row.text("pool_id")?;
+                    let key = Key::of(f, emitter, pool)?;
+                    let Some((registered, block, tx)) = self.other.vault.get(&key) else {
+                        stats.unmatched += 1;
+                        continue;
+                    };
+                    let assets = row.address_list("tokens")?;
+                    if registered.0 != at.0
+                        || registered.1 >= at.1
+                        || block != row.text("block_id")?
+                        || tx != row.text("tx_hash")?
+                        || assets.len() != row.address_list("asset_managers")?.len()
+                        || valid_members(f, pool, &assets).is_err()
+                    {
+                        stats.invalid_creation += 1;
+                        continue;
+                    }
+                    self.other.vault.remove(&key);
+                    (pool, emitter, assets, "registration", "", "", "")
+                }
+                Family::BalancerV1 => (
+                    row.text("pool")?,
+                    emitter,
+                    vec![],
+                    "unknown",
+                    "",
+                    row.text("caller")?,
+                    "",
+                ),
+                Family::CurveCryptoNg => (
+                    row.text("pool")?,
+                    emitter,
+                    row.address_list("coins")?,
+                    "creation",
+                    "",
+                    row.text("deployer")?,
+                    "",
+                ),
+                Family::DodoV2 => {
+                    let field = if table == dodo::NEW_DPP.table {
+                        "dpp"
+                    } else if table == dodo::NEW_DSP.table {
+                        "dsp"
+                    } else {
+                        "dvm"
+                    };
+                    (
+                        row.text(field)?,
+                        emitter,
+                        vec![
+                            row.text("base_token")?.into(),
+                            row.text("quote_token")?.into(),
+                        ],
+                        // NewDPP, NewDVM and NewDSP can also register an
+                        // existing pool. The log does not prove its age.
+                        "registration",
+                        "",
+                        row.text("creator")?,
+                        "",
+                    )
+                }
                 Family::Balancer => {
                     let assets = row.token_config()?;
                     if rules::validate_assets(&assets).is_err() {
@@ -206,7 +346,11 @@ impl Registry {
                 ),
                 _ => anyhow::bail!("unexpected registration family"),
             };
-            if rules::bytes::<20>(pool)? == [0; 20] || rules::bytes::<20>(factory)? == [0; 20] {
+            if !valid_identity(f, pool)?
+                || rules::bytes::<20>(factory)? == [0; 20]
+                || (matches!(f, Family::CurveCryptoNg | Family::DodoV2)
+                    && valid_members(f, pool, &assets).is_err())
+            {
                 stats.invalid_creation += 1;
                 continue;
             }
@@ -241,7 +385,7 @@ impl Registry {
                     }
                     continue;
                 }
-                // Only the other Bancor signature can yield an earlier log.
+                // A second registration signature can yield an earlier log.
                 // Each factory has exactly one role, so all matching claims
                 // from the losing factory now conflict with the winner.
                 ensure!(prior.text("factory")? != factory, "unordered registrations");
@@ -344,6 +488,10 @@ impl Registry {
         head: i64,
         stats: &mut Counts,
     ) -> Result<()> {
+        // Both Vault logs must occur in one transaction. No unpaired
+        // registration can cross a UTC date or survive a restart.
+        stats.invalid_creation += self.other.vault.len() as u64;
+        self.other.vault.clear();
         let mut rows: Vec<_> = self
             .other
             .pending
@@ -361,5 +509,28 @@ impl Registry {
             output.write(day, batch).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tables::testing::address;
+
+    #[test]
+    fn vault_identity_and_membership_are_strict() {
+        let id = "0x3de27efa2f1aa663ae5d458857e731c129069f29000200000000000000000588";
+        let f = Family::BalancerV2;
+        assert!(valid_identity(f, id).unwrap());
+        assert!(!valid_identity(f, &id.replace("290002", "290003")).unwrap());
+        assert!(valid_identity(f, &address(1)).is_err());
+        valid_members(f, id, &[address(1), address(2)]).unwrap();
+        for bad in [
+            vec![address(1), address(2), address(3)],
+            vec![address(1), address(1)],
+            vec![address(0), address(1)],
+        ] {
+            assert!(valid_members(f, id, &bad).is_err());
+        }
     }
 }

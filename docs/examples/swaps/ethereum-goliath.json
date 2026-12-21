@@ -1,0 +1,11 @@
+{
+  "chain": "mainnet",
+  "release": "2.2",
+  "factories": [
+    {
+      "protocol": "goliath",
+      "address": "0x4367985a63063fc970b009c6e599e9225181f551",
+      "from_block": 26122996
+    }
+  ]
+}

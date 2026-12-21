@@ -529,7 +529,11 @@ fn value_bytes(ty: AbiType) -> usize {
         AbiType::Bool => 1,
         AbiType::Bytes4 => 4,
         AbiType::Address => 20,
-        AbiType::Bytes | AbiType::FixedArray(..) | AbiType::Array(_) | AbiType::Tuple(_) => {
+        AbiType::Bytes
+        | AbiType::Utf8
+        | AbiType::FixedArray(..)
+        | AbiType::Array(_)
+        | AbiType::Tuple(_) => {
             unreachable!("not a word")
         }
         AbiType::Bytes32 => 32,
@@ -563,8 +567,13 @@ fn encoded(ty: AbiType, seed: u8) -> String {
     let mut out = "0x".to_owned();
     let mut add = |item, i: usize| out.push_str(&encoded(item, seed.wrapping_add(i as u8))[2..]);
     match ty {
-        AbiType::Bytes => {
+        AbiType::Bytes | AbiType::Utf8 => {
             let n = usize::from(seed % 65);
+            let seed = if ty == AbiType::Utf8 {
+                b'A' + seed % 26
+            } else {
+                seed
+            };
             format!(
                 "{}{}{}",
                 word(n as u128),

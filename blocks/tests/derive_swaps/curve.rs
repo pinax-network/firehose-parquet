@@ -194,3 +194,83 @@ async fn curvefi_preserves_coin_order_per_pool_for_both_exchange_signatures() {
         combined.version
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unichain_twocrypto_captures_both_missed_legs_and_preserves_first_creation() {
+    use fireparq_derive::tables::protocols::curve::{
+        CRYPTOSWAP_NG_TOKEN_EXCHANGE, TWOCRYPTO_POOL_DEPLOYED,
+    };
+    let proof: serde_json::Value =
+        serde_json::from_str(include_str!("unichain_twocrypto.json")).unwrap();
+    let logs = &proof["logs"];
+    let origin = &proof["origins"];
+    let birth = &logs["twocrypto_created"];
+    // The original tx hashes, origins and logs are replayed in a short
+    // synthetic chain. A conflicting later claim must not reorder the pair.
+    let mut blocks = ProtoChain::new(CREATED, 100, 2)
+        .empty(104..=104)
+        .blocks(100..=104);
+    super::ethereum::inject(&mut blocks[0], std::slice::from_ref(birth), origin);
+    let mut conflict = birth.clone();
+    let data = birth["data"].as_str().unwrap();
+    let a = &proof["assets"][0].as_str().unwrap()[2..];
+    let b = &proof["assets"][1].as_str().unwrap()[2..];
+    assert!(data.contains(a) && data.contains(b));
+    conflict["data"] = json!(data.replace(a, "TEMP").replace(b, a).replace("TEMP", b));
+    venues::inject(&mut blocks[1], &[conflict]);
+    let trades = proof["executions"].as_array().unwrap();
+    assert_eq!(trades.len(), 2);
+    for (i, execution) in trades.iter().enumerate() {
+        let event = &logs[execution["log"].as_str().unwrap()];
+        super::ethereum::inject(&mut blocks[2 + i], std::slice::from_ref(event), origin);
+    }
+    let dir = Scratch::new();
+    build(
+        &dir.lake(),
+        dir.path(),
+        &blocks,
+        &Build::of_chain("unichain"),
+    )
+    .await;
+    decode(
+        &dir,
+        [TWOCRYPTO_POOL_DEPLOYED, CRYPTOSWAP_NG_TOKEN_EXCHANGE],
+    )
+    .await;
+    let policy = json!({"chain":"unichain","factories":[{"protocol":proof["protocol"],"role":proof["role"],"address":proof["factory"],"from_block":100}]});
+    std::fs::write(dir.path().join("factories.json"), policy.to_string()).unwrap();
+    let run = derive(&dir, TRADED).await;
+    run.assert_ok();
+    let root = dir.root("protocols");
+    let pools = DerivedTable::open(&root, "pools")
+        .await
+        .rows_of(CREATED)
+        .await;
+    assert_eq!(pools.len(), 1);
+    let pool = pools.one(&[("pool", proof["pool"].clone())]);
+    assert_eq!(pool["assets"], proof["assets"]);
+    assert_eq!(pool["creation_tx_hash"], birth["transactionHash"]);
+    let rows = DerivedTable::open(&root, "swaps")
+        .await
+        .rows_of(TRADED)
+        .await;
+    assert_eq!(rows.len(), 2);
+    for expected in trades {
+        let event = &logs[expected["log"].as_str().unwrap()];
+        let swap = rows.one(&[("tx_hash", event["transactionHash"].clone())]);
+        for field in ["protocol", "pool", "factory"] {
+            assert_eq!(swap[field], pool[field]);
+        }
+        for field in [
+            "input_token",
+            "output_token",
+            "input_amount",
+            "output_amount",
+        ] {
+            assert_eq!(swap[field], expected[field]);
+        }
+    }
+    let replay = derive(&dir, TRADED).await;
+    replay.assert_ok();
+    assert_eq!(replay.table("swaps")["state"], "unchanged");
+}

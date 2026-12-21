@@ -254,3 +254,44 @@ fn concentrated_pool_activation_requires_canonical_factory_settings() {
         }
     }
 }
+
+#[test]
+fn metric_preserves_factory_order_and_requires_opposite_nonzero_deltas() {
+    // WETH/USDC, deployment at 26,573,409 index 69. Sorting by address
+    // would reverse the meaning of the two deltas at 26,660,691 index 355.
+    let mut c = creation(Family::Metric);
+    c.factory = "0x2a53833cc95548cf52c7b159110e22d3a9018f32".into();
+    c.pool = "0x15a7de913d61a6f4f3a805eb5ffab2763b5aa62e".into();
+    c.token0 = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2".into();
+    validate_creation(&c).unwrap();
+    let decode = |high: i128, low: i128| {
+        let word = BigUint::from_bytes_be(&[high.to_be_bytes(), low.to_be_bytes()].concat());
+        normalize(Family::Metric, &metric_deltas(&word.to_string()).unwrap()).unwrap()
+    };
+    assert_eq!(
+        decode(-67315478370888325, 102143489),
+        Some((false, "102143489".into(), "67315478370888325".into()))
+    );
+    assert_eq!(
+        decode(1, i128::MIN),
+        Some((true, "1".into(), i128::MIN.unsigned_abs().to_string()))
+    );
+    for (a, b) in [(0, 1), (1, 0), (1, 1), (-1, -1)] {
+        assert_eq!(decode(a, b), None);
+    }
+    assert!(metric_deltas(&format!("{U256_MAX}0")).is_err());
+    c.token0.clone_from(&c.token1);
+    assert!(validate_creation(&c).is_err());
+}
+
+#[test]
+fn dyorpump_must_register_the_token_itself_as_the_pool() {
+    let mut c = creation(Family::Dyorpump);
+    c.token0 = "0x4200000000000000000000000000000000000006".into();
+    c.pool = "0x0000000000000000000000000000000000000001".into();
+    assert!(validate_creation(&c).is_err());
+    for token in [c.token0.clone(), c.token1.clone()] {
+        c.pool = token;
+        validate_creation(&c).unwrap();
+    }
+}

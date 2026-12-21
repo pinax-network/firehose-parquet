@@ -55,7 +55,7 @@ impl Slot {
     fn new(ty: AbiType) -> Self {
         match ty {
             AbiType::Bool => Self::Boolean(false),
-            AbiType::Bytes => Self::Bytes(String::new()),
+            AbiType::Bytes | AbiType::Utf8 => Self::Bytes(String::new()),
             AbiType::Array(_) => Self::Group(Vec::new()),
             AbiType::FixedArray(item, n) => Self::Group((0..n).map(|_| Self::new(*item)).collect()),
             AbiType::Tuple(fields) => {
@@ -98,17 +98,21 @@ impl Slot {
     /// tail. Check the entire extent before allocating from a length word.
     fn read(&mut self, ty: AbiType, input: &mut Input<'_>) -> Option<()> {
         match (ty, self) {
-            (AbiType::Bytes, Self::Bytes(text)) => {
+            (AbiType::Bytes | AbiType::Utf8, Self::Bytes(text)) => {
                 let len = input.size()?;
                 let bytes = input.take(len)?;
                 let padding = (WORD_BYTES - len % WORD_BYTES) % WORD_BYTES;
                 if !input.take(padding)?.starts_with_zeros(padding) {
                     return None;
                 }
-                text.clear();
-                text.push_str("0x");
-                text.push_str(std::str::from_utf8(bytes.digits()).expect("validated hex"));
-                text.make_ascii_lowercase();
+                if ty == AbiType::Utf8 {
+                    *text = String::from_utf8(hex::decode(bytes.digits()).ok()?).ok()?;
+                } else {
+                    text.clear();
+                    text.push_str("0x");
+                    text.push_str(std::str::from_utf8(bytes.digits()).expect("validated hex"));
+                    text.make_ascii_lowercase();
+                }
             }
             (AbiType::Array(item) | AbiType::FixedArray(item, _), Self::Group(values)) => {
                 if ty.dynamic() {

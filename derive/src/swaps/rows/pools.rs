@@ -24,7 +24,7 @@ impl Plan {
         match self.family {
             f if f.managed() => "initialization",
             _ if self.creations.is_empty() => "first_swap",
-            Family::Balancer => "registration",
+            Family::Balancer | Family::BalancerV2 | Family::DodoV2 => "registration",
             _ => "creation",
         }
     }
@@ -91,7 +91,11 @@ impl PoolProjection {
 
 impl Row<'_> {
     pub(super) fn assets(&self) -> Result<Vec<String>> {
-        let values = self.column::<ListArray>("assets")?.value(self.1);
+        self.address_list("assets")
+    }
+
+    pub(super) fn address_list(&self, field: &str) -> Result<Vec<String>> {
+        let values = self.column::<ListArray>(field)?.value(self.1);
         let assets = values
             .as_any()
             .downcast_ref::<StringArray>()
