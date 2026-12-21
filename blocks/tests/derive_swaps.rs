@@ -10,6 +10,8 @@ mod curve;
 mod direct;
 #[path = "derive_swaps/ethereum.rs"]
 mod ethereum;
+#[path = "derive_swaps/euler.rs"]
+mod euler;
 #[path = "derive_swaps/registrations.rs"]
 mod registrations;
 #[path = "derive_swaps/venues.rs"]

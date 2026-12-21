@@ -584,7 +584,7 @@ impl Registry {
     }
 
     pub(super) fn trades(
-        &self,
+        &mut self,
         batch: &RecordBatch,
         plan: &Plan,
         table: &str,
@@ -663,15 +663,22 @@ impl Registry {
                 stats.accepted += 1;
                 continue;
             }
-            let pool = if f.managed() {
-                row.text("id")?
+            let direct = f == Family::Eulerswap && f.hook_event() == Some(table);
+            let (source, pool) = if direct {
+                let Some(pair) = self.hook_legs.direct_key(plan, emitter, at) else {
+                    stats.ambiguous += 1;
+                    continue;
+                };
+                pair
+            } else if f.managed() {
+                (emitter, row.text("id")?)
             } else {
-                emitter
+                (emitter, emitter)
             };
-            if f.managed() && !plan.handles(emitter, pool) {
+            if f.managed() && !plan.handles(source, pool) {
                 continue;
             }
-            let key = Key::of(f, emitter, pool)?;
+            let key = Key::of(f, source, pool)?;
             let Some(entry) = self.pools.get(&key) else {
                 stats.unmatched += 1;
                 continue;
@@ -686,7 +693,7 @@ impl Registry {
                 stats.before_creation += 1;
                 continue;
             }
-            let leg = if f.hook_event().is_some() {
+            let leg = if f.hook_event().is_some() && !direct {
                 self.hook_legs.match_anchor(&row, plan, emitter, pool, at)?
             } else {
                 rules::normalize(f, &row.amounts(f, table)?)?

@@ -230,13 +230,22 @@ address from the validated PoolKey. The associated registry owns this
 initialization exclusively. Other keys remain in `uniswap_v4_pools`.
 A conflicting hook address or a start after initialization fails the run.
 
-For a reviewed key, accept only a zero/zero manager swap with a hook event
+For a manager execution, require a zero/zero swap with a hook event
 at the immediately preceding `block_index` in the same block and transaction.
 Check the emitter, sender and either the Euler recipient (the manager) or
 the ERC-4626 event's pool ID. The manager supplies the execution key.
-An unmatched hook log never produces a second execution. Direct Euler trades,
-wraps and unsupported hook patterns remain outside these adapters. Check
-unexpected nonzero deltas on a reviewed key during qualification.
+Wraps and unsupported hooks remain outside these adapters.
+
+A reviewed Euler hook can also set `"direct": true`, as in the
+[Unichain 2.2 example](examples/swaps/unichain-2.2.json). This changes
+the policy fingerprint. Omitting the field preserves the original policy.
+Require a unique hook address, verified factory deployment, and an earlier
+matching manager initialization. A direct swap uses the Euler log as
+its execution key and keeps the manager and full pool ID for the join.
+Exclude zero and manager recipients. A same-pool zero-delta V4 anchor
+immediately after an apparent direct execution makes the pair ambiguous.
+Neither leg counts. Other pools in the same transaction remain independent.
+See the [receipt and day checks](audit/795-ethereum-unichain-swaps.md).
 The raw Protocols tables preserve all decoded events.
 
 ### Balancer and Bancor roles
@@ -579,9 +588,10 @@ when no trade occurred. Check exclusions before comparing market share.
 
 For each trade table, `coverage` reports `candidates`, `accepted` and
 `excluded` for the requested day. Shared signatures count once there.
-Hook inputs supply evidence for the V4 count. They contribute no separate
-candidates. The hook family's `inputs` entry lists its manager, hook address,
-pool ID and first eligible block.
+Manager-mediated hook legs supply evidence for the V4 count. An opted-in
+Euler pool also reports `mode=direct` for candidate logs sent to nonzero
+recipients outside the configured managers. The hook family's `inputs` entry lists its manager, hook address,
+pool ID, direct execution setting and first eligible block.
 The same candidate can appear in two families' counters, for example a
 V3 pool with no match in the Kyber registry. Read the `counts` on each
 `family` entry separately. Newly scanned creation, initialization and

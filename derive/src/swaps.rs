@@ -222,6 +222,9 @@ struct Hook {
     address: String,
     pool_id: String,
     from_block: i64,
+    // Omit false so all existing policy fingerprints remain unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    direct: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -299,6 +302,20 @@ impl Manifest {
             }
             let mut ids = HashSet::new();
             for hook in &factory.hooks {
+                if hook.direct {
+                    ensure!(
+                        hook.protocol == Family::Eulerswap
+                            && self
+                                .factories
+                                .iter()
+                                .flat_map(|d| &d.hooks)
+                                .filter(|h| h.address == hook.address)
+                                .count()
+                                == 1
+                            && self.factories.iter().all(|d| d.address != hook.address),
+                        "direct execution requires a unique Euler hook and pool"
+                    );
+                }
                 ensure!(
                     hook.protocol.hook_event().is_some()
                         && rules::bytes::<20>(&hook.address)? != [0; 20]
@@ -651,6 +668,7 @@ impl Run<'_> {
                             hook.from_block,
                             json!({
                                 "manager":deployment.address,"address":hook.address,"pool_id":hook.pool_id,
+                                "direct":hook.direct,
                             }),
                         )?;
                     }
@@ -837,6 +855,33 @@ impl Run<'_> {
                 );
             }
             for (plan, mut registry, mut counts, pending) in active {
+                // Resolve potential direct executions only after seeing every
+                // V4 anchor. Reuse the decoded rows captured in the hook scan.
+                let direct = registry.take_direct();
+                if !direct.is_empty() {
+                    let table = plan.family.hook_event().context("missing Euler input")?;
+                    let before = seen.len();
+                    let candidates: usize = direct.iter().map(|batch| batch.num_rows()).sum();
+                    for batch in direct {
+                        let rows = registry.trades(
+                            &batch,
+                            plan,
+                            table,
+                            &mut counts,
+                            &mut seen,
+                            output.schema.clone(),
+                        )?;
+                        output.write(self.date, rows).await?;
+                    }
+                    let accepted = seen.len() - before;
+                    self.log.emit(
+                        "coverage",
+                        json!({
+                            "table": table, "mode":"direct", "candidates":candidates,
+                            "accepted":accepted, "excluded":candidates-accepted
+                        }),
+                    );
+                }
                 if let Some(table) = pending {
                     if plan.creations.is_empty() {
                         registry

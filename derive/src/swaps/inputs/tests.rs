@@ -360,6 +360,19 @@ fn hook_pools_are_unique_and_belong_to_a_reviewed_manager() {
         approved("uniswap_v4", json!([euler, erc])).unwrap(),
         approved("uniswap_v4", json!([erc, euler])).unwrap()
     );
+    let mut direct = euler.clone();
+    direct["direct"] = json!(true);
+    assert!(!approved("uniswap_v4", json!([euler]))
+        .unwrap()
+        .contains("direct"));
+    assert!(approved("uniswap_v4", json!([direct]))
+        .unwrap()
+        .contains("direct"));
+    let mut collision = euler.clone();
+    collision["pool_id"] = erc["pool_id"].clone();
+    assert!(approved("uniswap_v4", json!([direct, collision])).is_err());
+    direct["protocol"] = json!("erc4626_hook");
+    assert!(approved("uniswap_v4", json!([direct])).is_err());
     assert!(approved("uniswap_v4", json!([euler, euler])).is_err());
     assert!(approved("dyorswap_v2", json!([euler])).is_err());
     assert!(approved("eulerswap", json!([])).is_err());
