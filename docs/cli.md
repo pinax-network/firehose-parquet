@@ -445,13 +445,16 @@ DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets 
 absent from the lake leaves an empty Delta table. For historical Protocols
 dates, `--commit-concurrency` (`DERIVE_COMMIT_CONCURRENCY`, default 1)
 limits concurrent commits to independent tables within one date. This
-setting applies to the ordinary job and the lane publisher.
+setting is independent of `--concurrency`, which controls date decoding.
+Keep one writer. Measure completed dates per hour and storage latency
+before raising either limit. See [the Protocols job](derived-tables.md#the-protocols-job).
 
 The [`protocol-lanes` preview](protocol-lanes.md) stages closed dates in
 parallel on a shared filesystem for one ordered publisher. Use existing,
 aligned Protocols tables and the same explicit list and roots for all
 three actions. Drain the scheduled writer before planning. Leave date,
 time, adoption and decode concurrency options unset for these commands.
+The lane publisher also accepts `--commit-concurrency`.
 
 [Derived tables](derived-tables.md) has the tables, their progress and
 versions, the source contract, every setting and line, maintenance on a
