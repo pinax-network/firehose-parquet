@@ -391,6 +391,9 @@ fireparq derive [OPTIONS] <JOB>
 fireparq derive core [OPTIONS]
 fireparq derive daily [OPTIONS]
 fireparq derive protocols [OPTIONS]
+fireparq derive protocol-lanes [OPTIONS] --tables LIST --workspace DIR plan --dates N
+fireparq derive protocol-lanes [OPTIONS] --tables LIST --workspace DIR stage --plan-id ID --date YYYY-MM-DD
+fireparq derive protocol-lanes [OPTIONS] --tables LIST --workspace DIR publish --plan-id ID
 fireparq derive swaps --source ROOT --output ROOT --factories FILE --date YYYY-MM-DD
 ```
 
@@ -439,9 +442,16 @@ DERIVE_SOURCE=s3://eth-v2-datasets DERIVE_OUTPUT=s3://eth-protocols-v1-datasets 
 ```
 
 `protocols` creates the selected event tables (all by default). An event
-absent from the lake leaves an empty Delta table. The protocols job has
-yet to be measured on a production lake
-([The protocols job](derived-tables.md#the-protocols-job)).
+absent from the lake leaves an empty Delta table. For historical Protocols
+dates, `--commit-concurrency` (`DERIVE_COMMIT_CONCURRENCY`, default 1)
+limits concurrent commits to independent tables within one date. This
+setting applies to the ordinary job and the lane publisher.
+
+The [`protocol-lanes` preview](protocol-lanes.md) stages closed dates in
+parallel on a shared filesystem for one ordered publisher. Use existing,
+aligned Protocols tables and the same explicit list and roots for all
+three actions. Drain the scheduled writer before planning. Leave date,
+time, adoption and decode concurrency options unset for these commands.
 
 [Derived tables](derived-tables.md) has the tables, their progress and
 versions, the source contract, every setting and line, maintenance on a

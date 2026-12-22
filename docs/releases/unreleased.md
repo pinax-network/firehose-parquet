@@ -14,8 +14,17 @@ empty when the release is cut.
 
 ## New features
 
+- Preview [parallel Protocols backfills](../protocol-lanes.md) with
+  `derive protocol-lanes`. Stage historical dates in a trusted shared
+  workspace and use one publisher for the existing Protocols root.
+  Drain the scheduled writer first. No dataset migration is needed.
+
 ## Fixes
 
 ## Performance
+
+- `derive protocols --commit-concurrency N` can overlap independent table
+  commits within a backfill date. The default remains one. Measure storage
+  load and completed dates per hour before raising the limit.
 
 ## Internal

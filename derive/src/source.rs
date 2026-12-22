@@ -855,6 +855,14 @@ struct Inner {
     refreshing: tokio::sync::Mutex<()>,
 }
 
+/// The minimum input snapshot needed when moving a closed date between workers.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InputSnapshot {
+    id: String,
+    version: u64,
+}
+
 impl Source {
     /// The lake in `store`, as the source of `tables`. Nothing is requested.
     pub fn new(store: DeltaStore, tables: &[&TableSpec]) -> Self {
@@ -1104,6 +1112,39 @@ impl Source {
     /// table.
     pub(crate) fn object_store(&self, table: &str) -> Result<ObjectStoreRef, SourceError> {
         Ok(self.table(table)?.object_store())
+    }
+
+    /// Bind prepared historical work to the lake's input tables across processes.
+    pub(crate) fn input_snapshots(&self) -> Result<BTreeMap<String, InputSnapshot>, SourceError> {
+        self.inner
+            .needed
+            .iter()
+            .map(|name| {
+                let table = self.table(name)?;
+                let snapshot = table.snapshot().map_err(|e| snapshot_error(name, e))?;
+                Ok((
+                    name.to_string(),
+                    InputSnapshot {
+                        id: snapshot.metadata().id().to_owned(),
+                        version: snapshot.version(),
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// Immutable history can be read at a newer version of the same table.
+    pub(crate) fn covers_inputs(
+        &self,
+        expected: &BTreeMap<String, InputSnapshot>,
+    ) -> Result<bool, SourceError> {
+        let current = self.input_snapshots()?;
+        Ok(current.len() == expected.len()
+            && expected.iter().all(|(name, prior)| {
+                current
+                    .get(name)
+                    .is_some_and(|now| now.id == prior.id && now.version >= prior.version)
+            }))
     }
 
     /// The handle of `table` as the last refresh left it.

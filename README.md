@@ -195,6 +195,7 @@ stay separate from Core daily intervals.
 - **Failed transactions modeled explicitly** on every chain that has them ([failed transaction filtering](docs/chains/failed-transactions.md)).
 - **Adaptive flushing**: an interval at the chain head, full-size files while catching up ([flush interval and catch-up](docs/cli.md#flush-interval-and-catch-up)).
 - **Derived tables** include ERC-20 and native transfers, block and daily balances, and 106 DEX event tables for EVM protocols. Each table tracks its progress in its own Delta log ([derived tables](docs/derived-tables.md)).
+- **[Parallel Protocols backfills](docs/protocol-lanes.md)** can stage closed dates on separate workers for one ordered publisher (preview).
 - **Operations**: Prometheus metrics with `/health` and `/ready` ([metrics](docs/metrics.md)), and the maintenance job with example CronJobs ([Delta maintenance](docs/delta-maintenance.md)).
 
 The [full feature list](docs/features.md) links each feature to its page.

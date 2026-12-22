@@ -1100,6 +1100,28 @@ pub async fn commit(
     step: &Step,
     written: &Written,
 ) -> Result<Outcome, CommitError> {
+    commit_inner(context, table, step, written, true).await
+}
+
+/// A plan pins exact output versions. Even a competing head update that
+/// leaves this date adjacent invalidates that plan. Still resolve an
+/// ambiguous response against the attempted version before touching files.
+pub(crate) async fn commit_pinned(
+    context: &Context,
+    table: &mut Table,
+    step: &Step,
+    written: &Written,
+) -> Result<Outcome, CommitError> {
+    commit_inner(context, table, step, written, false).await
+}
+
+async fn commit_inner(
+    context: &Context,
+    table: &mut Table,
+    step: &Step,
+    written: &Written,
+    can_rebase: bool,
+) -> Result<Outcome, CommitError> {
     step.check(table.spec(), written)
         .map_err(CommitError::Guard)?;
     let unread = |error: TableError| CommitError::Table {
@@ -1216,6 +1238,15 @@ pub async fn commit(
                 }
                 Ok(Entry::Theirs) => {
                     table.refresh().await.map_err(unread)?;
+                    if !can_rebase {
+                        let (files_deleted, files_kept) = abandon(table, written).await;
+                        return Ok(Outcome::Conflict(Conflict {
+                            reason: "destination version changed during lane publication".into(),
+                            attempts,
+                            files_deleted,
+                            files_kept,
+                        }));
+                    }
                     continue;
                 }
                 Ok(Entry::Absent) => {

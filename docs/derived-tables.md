@@ -6,6 +6,8 @@ replays a pinned window into a new local directory. It has no scheduled writer.
 To build `pools` and `swaps` from decoded events, run
 [`fireparq derive swaps`](swaps.md) separately for one closed UTC day at a time.
 The two tables and the individual pool registries share the Protocols root.
+The [parallel Protocols preview](protocol-lanes.md) stages historical dates
+on independent workers and publishes them into the same event tables.
 
 | Job | Output root | Tables |
 |---|---|---|
@@ -657,10 +659,12 @@ frontier `F` and the map of its dates) and then, for every table:
 
 A run ends when a round commits nothing, when the time budget is spent, or
 when no table is left. The budget is checked before each date, a head's as
-much as a refill's or a backfill's: the dates in flight finish. Tables are
-worked one after the other within each step; heads, refills and seals are
-one date at a time, and only a backfill batch derives `--concurrency` dates
-at once. `--max-dates` caps a table's refills and backfill dates together.
+much as a refill's or a backfill's. The dates in flight finish. Heads,
+refills and seals run one date at a time. Only a backfill batch derives
+`--concurrency` dates at once. Protocols can commit independent tables
+within a backfill date concurrently. All commits and cleanup for that
+date finish before the next date is published. `--max-dates` caps a
+table's refills and backfill dates together.
 
 Tables whose next step reads the same blocks of the same source tables share
 one read of them. Within each of the steps 2 to 5 the first table with work
@@ -867,6 +871,7 @@ date limits, file boundaries and progress.
 | `--max-seconds` | `DERIVE_MAX_SECONDS` | `600` | Seconds after which no date is started; the dates in flight finish (`0`: no limit) |
 | `--max-dates` | `DERIVE_MAX_DATES` | no cap | Dates a table backfills, rebuilds or refills per run (`0`: none, the run only follows the newest blocks; a refill left is the `table` line's `refill_pending`) |
 | `--concurrency` | `DERIVE_CONCURRENCY` | `2` | Dates of a backfill batch derived at once; heads, refills and seals run one date at a time (with one 2026 date in flight, runs peaked at 0.8 to 1.44 GB on Base, Ethereum and BSC; with two BSC dates at 1.60 GB) |
+| `--commit-concurrency` | `DERIVE_COMMIT_CONCURRENCY` | `1` | Independent table commits in flight per Protocols backfill date. Other tiers require the default |
 | `--file-rows` | `DERIVE_FILE_ROWS` | `4000000` | Rows after which an output file ends at the next block boundary |
 | `--adopt-source` | `DERIVE_ADOPT_SOURCE` | `false` | Accept a source whose `blocks` table was recreated (`1`, `true`, `yes`, `on`; `0`, `false`, `no`, `off`) |
 | `--aws-endpoint-url` | `AWS_ENDPOINT_URL_S3` | AWS | The S3 endpoint of both roots, `https://` only |
@@ -926,6 +931,7 @@ One JSON object per line on stdout, each with an `event`:
   `output`, `tables`, `tables_named`,
   `decoder_versions`, `max_seconds` (`0`: no limit), `max_dates` (`null`: no
   cap), `concurrency`, `file_rows`, `adopt_source` and `deltalake`.
+  A Protocols run includes `commit_concurrency` when set above one.
 - `date`, one per committed step: `table`, `date`, `kind` (the step:
   `start`, `append`, `whole`, `refill`, `seal` or `backfill`),
   `blocks` (`[first, last]` read), `rows`, `files`, `files_removed`,
