@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tune Protocols Backfills"
+  short_description: "Test derived date and table concurrency safely"
+  default_prompt: "Use $tune-protocols-backfill to evaluate commit concurrency and verify progress across retries."

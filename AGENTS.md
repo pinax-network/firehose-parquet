@@ -10,3 +10,8 @@ Start with `docs/repo-navigation.md` for the current workspace map, architecture
 - The workspace has six crates (`docs/repo-navigation.md`, "Workspace Layout"); `reference/` is `fireparq hypercore-reference`, whose `hl_*` tables live in their own root, never a fireparq dataset root (`docs/hypercore-reference.md`), and `derive/` is `fireparq derive`, whose derived tables (`erc20_transfers`, `native_transfers`) live in a root of their own too, never the lake's (`docs/derived-tables.md`).
 - Regenerate, never hand-edit, `docs/schemas/*.md` (`cargo run -p blocks --example dump_schemas`) and `firehose-parquet/src/networks_generated.rs` (`docs/network-registry-integration.md`).
 - Treat `target/`, Cargo `OUT_DIR` protobuf outputs, and `output/` as generated/runtime artifacts, not source.
+
+## Repository skills
+
+- [Prepare a Fireparq release](.agents/skills/release-fireparq/SKILL.md) for feature compatibility, CI, release artifacts and worker handoff. For DEX changes, check `substreams-abis` first and verify [receipt parity](.agents/skills/release-fireparq/SKILL.md#dex-compatibility).
+- [Tune Protocols backfills](.agents/skills/tune-protocols-backfill/SKILL.md) for date decoding, table commits, Delta retry safety and measured throughput.
