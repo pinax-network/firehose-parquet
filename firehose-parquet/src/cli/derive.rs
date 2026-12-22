@@ -72,6 +72,7 @@ pub enum DeriveJob {
         mut_arg("max_dates", |a| a.hide(true)),
         mut_arg("file_rows", |a| a.hide(true)),
         mut_arg("concurrency", |a| a.hide(true)),
+        mut_arg("commit_concurrency", |a| a.hide(true)),
         mut_arg("adopt_source", |a| a.hide(true)),
         mut_arg("output", |a| a.help("New absolute local directory for one complete snapshot")),
         after_long_help = "Preview. Reads a local or S3 raw v2 lake. Supply a reviewed window and model parameters. The output must be a new absolute local path. The qualification file selects every block and table. See docs/lending.md."
@@ -92,6 +93,7 @@ pub enum DeriveJob {
         mut_arg("max_dates", |a| a.hide(true)),
         mut_arg("file_rows", |a| a.hide(true)),
         mut_arg("concurrency", |a| a.hide(true)),
+        mut_arg("commit_concurrency", |a| a.hide(true)),
         mut_arg("adopt_source", |a| a.hide(true)),
         mut_arg("output", |a| a.help("Existing Protocols root containing the decoded event tables")),
         after_long_help = "Reads finalized block coverage from the raw lake and sealed events from the Protocols root. Appends per-family registries, then pools and swaps in that root. See docs/swaps.md."
@@ -223,6 +225,19 @@ pub struct JobArgs {
     )]
     pub concurrency: u32,
 
+    /// Maximum independent table commits in flight for a Protocols backfill
+    /// date. Other jobs require the default of one.
+    #[arg(
+        long,
+        env = "DERIVE_COMMIT_CONCURRENCY",
+        value_name = "TABLES",
+        default_value_t = COMMIT_CONCURRENCY,
+        value_parser = commit_concurrency,
+        hide_env_values = true,
+        help_heading = "Derived tables"
+    )]
+    pub commit_concurrency: usize,
+
     /// Start another file at a block boundary (daily: an account boundary)
     /// once one holds this many rows
     #[arg(
@@ -261,6 +276,7 @@ impl std::fmt::Debug for JobArgs {
             .field("max_seconds", &self.max_seconds)
             .field("max_dates", &self.max_dates)
             .field("concurrency", &self.concurrency)
+            .field("commit_concurrency", &self.commit_concurrency)
             .field("file_rows", &self.file_rows)
             .field("adopt_source", &self.adopt_source)
             .finish_non_exhaustive()
@@ -280,6 +296,8 @@ pub struct DateCap(pub Option<u64>);
 pub const MAX_SECONDS: u64 = 600;
 /// `--concurrency`'s default.
 pub const CONCURRENCY: u32 = 2;
+/// Keep commits serial unless a Protocols worker explicitly opts in.
+pub const COMMIT_CONCURRENCY: usize = 1;
 /// `--file-rows`'s default.
 pub const FILE_ROWS: u64 = 4_000_000;
 
@@ -291,6 +309,11 @@ pub fn max_seconds(text: &str) -> Result<u64, String> {
 /// `--concurrency`, `DERIVE_CONCURRENCY`. Zero is the job's to refuse.
 pub fn concurrency(text: &str) -> Result<u32, String> {
     number_or(text, CONCURRENCY)
+}
+
+/// Independent table commits per Protocols backfill date.
+pub fn commit_concurrency(text: &str) -> Result<usize, String> {
+    number_or(text, COMMIT_CONCURRENCY)
 }
 
 /// `--file-rows`, `DERIVE_FILE_ROWS`. Zero is the job's to refuse.
@@ -359,6 +382,7 @@ Settings (a flag, or its environment variable; an empty value is unset):
   DERIVE_CONCURRENCY              Dates of a backfill batch derived at once (default 2); heads, refills and
                                   seals run one date at a time. A run with one 2026 Ethereum date in flight
                                   peaked at 850 MB
+  DERIVE_COMMIT_CONCURRENCY       Concurrent table commits per date for Protocols backfill (default 1)
   DERIVE_FILE_ROWS                Rows after which an output file ends at a block boundary (default 4000000)
   DERIVE_ADOPT_SOURCE             --adopt-source: accept a source whose `blocks` table was recreated
   AWS_ENDPOINT_URL_S3, AWS_REGION S3 endpoint (https; default AWS) and region (default us-east-1), of both roots
@@ -407,6 +431,7 @@ mod tests {
         for text in ["", " ", "\n"] {
             assert_eq!(max_seconds(text), Ok(MAX_SECONDS));
             assert_eq!(concurrency(text), Ok(CONCURRENCY));
+            assert_eq!(commit_concurrency(text), Ok(COMMIT_CONCURRENCY));
             assert_eq!(file_rows(text), Ok(FILE_ROWS));
             assert_eq!(max_dates(text), Ok(DateCap(None)));
         }
@@ -479,6 +504,7 @@ mod tests {
             "DERIVE_MAX_SECONDS",
             "DERIVE_MAX_DATES",
             "DERIVE_CONCURRENCY",
+            "DERIVE_COMMIT_CONCURRENCY",
             "DERIVE_FILE_ROWS",
             "DERIVE_ADOPT_SOURCE",
             "AWS_ENDPOINT_URL_S3",
