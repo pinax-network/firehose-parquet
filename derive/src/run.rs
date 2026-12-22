@@ -35,8 +35,9 @@
 //! once where each would read it for itself. Within each of the steps 3 to
 //! 6 the first table with work left leads, and the tables whose next step
 //! reads what its does are read for with it; each then commits to its own
-//! log, in the tables' order. A table that shares no read, as each of the
-//! core tier's transfers (one reads `logs`, the other `calls`), takes its steps
+//! log, in the tables' order by default. Protocols backfills may overlap
+//! those independent commits within one date. A table that shares no read,
+//! as each core transfer table (one reads `logs`, the other `calls`), takes its steps
 //! before the next table's. What the shared read itself finds wrong fails
 //! the step for every table of it; rows one table cannot derive fail that
 //! table's step alone.
@@ -73,11 +74,13 @@
 //! the last successful run.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike as _, NaiveDate, Timelike as _};
 use firehose_parquet::job::clock::Clock;
 use firehose_parquet::job::log::Logger;
+use futures::stream::{self, StreamExt};
 use serde_json::{json, Map, Value};
 
 use crate::commit::{self, Checkpoint, Context, Outcome};
@@ -86,7 +89,7 @@ use crate::plan::{self, Planned, Refusal, Verdict};
 use crate::scan::{self, Derived, ScanError, BATCH_ROWS};
 use crate::source::{Pinned, Source, SourceError, Unsupported};
 use crate::table::{Output, Progress, SourceIdentity, Table, TableError};
-use crate::tables::TableSpec;
+use crate::tables::{TableSpec, Tier};
 use crate::writer::{delete_files, FileWriter, Written};
 use crate::{Config, Runtime};
 
@@ -229,6 +232,21 @@ enum Slot {
     Failed(Arc<ScanError>),
     /// It is read for: its place among the tables of the date's read.
     Reading(usize),
+}
+
+/// Poll at most `limit` independent table commits (or cleanups) at a time.
+/// Never short-circuit on success or failure: all the tables of this date
+/// must finish before any of them may commit the next older date.
+async fn finish_date(
+    commits: impl Iterator<Item = impl Future<Output = bool>>,
+    limit: usize,
+) -> bool {
+    let mut pending = stream::iter(commits).buffer_unordered(limit);
+    let mut worked = false;
+    while let Some(landed) = pending.next().await {
+        worked |= landed;
+    }
+    worked
 }
 
 /// Derives the blocks `read` of every table of `shares` in one read of the
@@ -1114,9 +1132,13 @@ impl Run<'_> {
             started.push((began, slots, read_for, task));
         }
 
-        // Their commits one after the other, newest date first, each
-        // table's in the tables' order. Once one of a table's did not land,
-        // none below it may: what they wrote is deleted.
+        // Only tables with separate logs can commit concurrently. Once one
+        // of a table's dates did not land, none below it may: what they
+        // wrote is deleted.
+        let limit = match self.config.tier {
+            Tier::Protocols => self.config.commit_concurrency,
+            Tier::Core => 1,
+        };
         let of_table = |nth: usize| {
             started
                 .iter()
@@ -1142,7 +1164,11 @@ impl Run<'_> {
                     }
                 },
             };
-            for (nth, slot) in slots.into_iter().enumerate() {
+            // sharing() returns distinct indices in ascending order. Borrow
+            // each table and its stop flag once, even if a sibling stalls.
+            let mut tables = works.iter_mut().enumerate();
+            let mut queue = Vec::with_capacity(slots.len());
+            for (nth, (slot, stopped)) in slots.into_iter().zip(&mut stopped).enumerate() {
                 let computed = match slot {
                     Slot::NotStarted => continue,
                     Slot::Failed(error) => Err(error),
@@ -1155,32 +1181,41 @@ impl Run<'_> {
                             )))
                         }),
                 };
-                let work = &mut works[members[nth]];
+                let (_, work) = tables
+                    .find(|(at, _)| *at == members[nth])
+                    .expect("shared tables in registry order");
                 let step = &batch[nth][date];
-                if stopped[nth] {
-                    if let Ok(computed) = computed {
-                        delete_files(&work.table().data_store(), &computed.written.files).await;
-                    }
-                    continue;
-                }
-                match computed {
-                    Ok(computed) => {
-                        if self.commit(work, context, step, computed, began).await {
-                            worked = true;
-                            work.backfilled += 1;
-                            if date + 1 < dates_started[nth] {
-                                self.faults.crash(Point::BetweenBackfill, work.spec.name);
-                            }
-                        } else {
-                            stopped[nth] = true;
-                        }
-                    }
-                    Err(error) => {
-                        self.block_backfill(work, step, &error, began);
-                        stopped[nth] = true;
-                    }
-                }
+                let more = date + 1 < dates_started[nth];
+                queue.push((work, stopped, step, computed, more));
             }
+            let run = &*self;
+            let commits =
+                queue
+                    .into_iter()
+                    .map(|(work, stopped, step, computed, more)| async move {
+                        if *stopped {
+                            if let Ok(computed) = computed {
+                                delete_files(&work.table().data_store(), &computed.written.files)
+                                    .await;
+                            }
+                            return false;
+                        }
+                        match computed {
+                            Ok(computed) => {
+                                if run.commit(work, context, step, computed, began).await {
+                                    work.backfilled += 1;
+                                    if more {
+                                        run.faults.crash(Point::BetweenBackfill, work.spec.name);
+                                    }
+                                    return true;
+                                }
+                            }
+                            Err(error) => run.block_backfill(work, step, &error, began),
+                        }
+                        *stopped = true;
+                        false
+                    });
+            worked |= finish_date(commits, limit).await;
         }
         worked
     }

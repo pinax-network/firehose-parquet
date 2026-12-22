@@ -860,6 +860,30 @@ fn tables_are_selected_in_the_registrys_order_each_once() {
 }
 
 #[tokio::test]
+async fn parallel_commits_require_protocols_and_positive_width() {
+    let job = Job::new();
+    job.refuses(
+        Settings {
+            tier: Tier::Protocols,
+            commit_concurrency: 0,
+            ..job.local()
+        },
+        &[],
+        "--commit-concurrency or DERIVE_COMMIT_CONCURRENCY must be at least 1",
+    )
+    .await;
+    job.refuses(
+        Settings {
+            commit_concurrency: 2,
+            ..job.local()
+        },
+        &[],
+        "--commit-concurrency only applies to derive protocols",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn zero_concurrency_or_file_rows_is_refused() {
     let job = Job::new();
     let settings = Settings {

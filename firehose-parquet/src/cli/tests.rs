@@ -2449,7 +2449,7 @@ fn explicit_env_file_argument_is_found_before_clap_parsing() {
 
 /// Every environment variable `fireparq derive core` reads, which are those
 /// of `fireparq derive protocols`.
-const DERIVE_CORE_ENV: [&str; 14] = [
+const DERIVE_CORE_ENV: [&str; 15] = [
     "DERIVE_SOURCE",
     "DERIVE_OUTPUT",
     "DERIVE_TABLES",
@@ -2457,6 +2457,7 @@ const DERIVE_CORE_ENV: [&str; 14] = [
     "DERIVE_MAX_SECONDS",
     "DERIVE_MAX_DATES",
     "DERIVE_CONCURRENCY",
+    "DERIVE_COMMIT_CONCURRENCY",
     "DERIVE_FILE_ROWS",
     "DERIVE_ADOPT_SOURCE",
     "AWS_ACCESS_KEY_ID",
@@ -2483,6 +2484,24 @@ fn derive_core(args: &[&str]) -> Result<derive::JobArgs, clap::Error> {
         })) => Ok(core),
         other => panic!("expected derive core, got {other:?}"),
     }
+}
+
+#[test]
+#[serial]
+fn protocols_commit_concurrency_reads_env_and_flag() {
+    let _env = without_derive_env();
+    let parse_protocols = |args: &[&str]| {
+        let mut arguments = vec!["test-cli", "derive", "protocols"];
+        arguments.extend_from_slice(args);
+        let Some(Commands::Derive(args)) = try_parse(&arguments).unwrap().command else {
+            panic!("expected derive")
+        };
+        args.job.args().commit_concurrency
+    };
+    assert_eq!(parse_protocols(&[]), 1);
+    let _set = EnvVarGuard::set("DERIVE_COMMIT_CONCURRENCY", "4");
+    assert_eq!(parse_protocols(&[]), 4);
+    assert_eq!(parse_protocols(&["--commit-concurrency", "2"]), 2);
 }
 
 #[test]

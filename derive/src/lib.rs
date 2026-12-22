@@ -68,7 +68,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Datelike as _, Timelike as _};
 use deltalake_core::logstore::ObjectStoreRef;
 use firehose_parquet::cli::derive::{
-    DeriveArgs, DeriveJob, JobArgs, CONCURRENCY, FILE_ROWS, MAX_SECONDS,
+    DeriveArgs, DeriveJob, JobArgs, COMMIT_CONCURRENCY, CONCURRENCY, FILE_ROWS, MAX_SECONDS,
 };
 use firehose_parquet::delta::store::{s3_data_client, s3_log_client, s3_read_client, DeltaStore};
 use firehose_parquet::job::clock::{Clock, SystemClock};
@@ -121,6 +121,8 @@ pub struct Settings {
     pub max_dates: Option<u64>,
     /// Dates derived at once; at least 1.
     pub concurrency: usize,
+    /// Maximum concurrent table commits on one Protocols backfill date.
+    pub commit_concurrency: usize,
     /// Rows after which an output file ends at a block boundary; at least 1.
     pub file_rows: u64,
     /// Accept a source whose `blocks` table was recreated (design §3.9).
@@ -146,6 +148,7 @@ impl Settings {
             max_seconds: MAX_SECONDS,
             max_dates: None,
             concurrency: CONCURRENCY as usize,
+            commit_concurrency: COMMIT_CONCURRENCY,
             file_rows: FILE_ROWS,
             adopt_source: false,
             aws: AwsConfig {
@@ -288,6 +291,18 @@ impl Settings {
                 "--concurrency or DERIVE_CONCURRENCY must be at least 1".into(),
             ));
         }
+        if settings.commit_concurrency == 0 {
+            return Err(ConfigError(
+                "--commit-concurrency or DERIVE_COMMIT_CONCURRENCY must be at least 1".into(),
+            ));
+        }
+        if settings.commit_concurrency != COMMIT_CONCURRENCY
+            && (settings.tier != Tier::Protocols || settings.swaps.is_some())
+        {
+            return Err(ConfigError(
+                "--commit-concurrency only applies to derive protocols".into(),
+            ));
+        }
         if settings.file_rows == 0 {
             return Err(ConfigError(
                 "--file-rows or DERIVE_FILE_ROWS must be at least 1".into(),
@@ -321,6 +336,7 @@ impl Settings {
             max_seconds: (settings.max_seconds != 0).then_some(settings.max_seconds),
             max_dates: settings.max_dates,
             concurrency: settings.concurrency,
+            commit_concurrency: settings.commit_concurrency,
             file_rows: settings.file_rows,
             adopt_source: settings.adopt_source,
             source_store,
@@ -375,6 +391,7 @@ impl Settings {
             max_dates: args.max_dates.and_then(|cap| cap.0),
             // One beyond `usize` is as unlimited as `usize::MAX`.
             concurrency: usize::try_from(args.concurrency).unwrap_or(usize::MAX),
+            commit_concurrency: args.commit_concurrency,
             file_rows: args.file_rows,
             adopt_source: args.adopt_source,
             aws: AwsConfig::from(&args.aws),
@@ -521,6 +538,8 @@ pub struct Config {
     pub max_dates: Option<u64>,
     /// Dates derived at once; at least 1.
     pub concurrency: usize,
+    /// Maximum concurrent table commits on one Protocols backfill date.
+    pub commit_concurrency: usize,
     /// Rows after which an output file ends at a block boundary; at least 1.
     pub file_rows: u64,
     /// Accept a source whose `blocks` table was recreated (design §3.9).
@@ -669,6 +688,9 @@ pub async fn run_with(settings: Settings, rt: Runtime<'_>, out: Box<dyn Write + 
         "adopt_source": config.adopt_source,
         "deltalake": deltalake_core::crate_version(),
     });
+    if config.commit_concurrency != COMMIT_CONCURRENCY {
+        start["commit_concurrency"] = json!(config.commit_concurrency);
+    }
     // Only a run that was asked for a fault says so.
     if let Some(debug) = faults.describe() {
         start["debug_faults"] = debug;

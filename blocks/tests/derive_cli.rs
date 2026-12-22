@@ -1019,13 +1019,14 @@ async fn derive_protocols_derives_the_event_tables_and_a_second_run_commits_noth
         async move { derive_job("protocols", &cwd, &source, &output, args, &[]).await }
     };
 
-    let first = protocols(&[]).await;
+    let first = protocols(&["--commit-concurrency", "4"]).await;
     println!("first run:\n{}", first.stdout);
     first.assert_ok();
     assert_eq!(first.stderr, "", "nothing but JSON lines is printed");
     let registered: Vec<&str> = tables::protocols().iter().map(|spec| spec.name).collect();
     let start = first.start();
     assert_eq!(start["mode"], "protocols", "{start}");
+    assert_eq!(start["commit_concurrency"], 4);
     assert!(start["run_id"].as_str().unwrap().starts_with("protocols-"));
     assert_eq!(start["tables"], json!(registered), "{start}");
     assert_eq!(

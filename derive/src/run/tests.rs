@@ -3180,6 +3180,79 @@ fn protocols(world: &World) -> Settings {
     }
 }
 
+#[tokio::test]
+async fn concurrent_commits_are_bounded_and_drain_the_entire_date() {
+    for limit in [1, 2, 4, 8] {
+        let (active, peak, finished) = (Cell::new(0), Cell::new(0), Cell::new(0));
+        let commits = (0..5).map(|_| async {
+            active.set(active.get() + 1);
+            peak.set(peak.get().max(active.get()));
+            tokio::task::yield_now().await;
+            active.set(active.get() - 1);
+            finished.set(finished.get() + 1);
+            // A successful first commit must not end the stream early.
+            finished.get() == 1
+        });
+        assert!(super::finish_date(commits, limit).await);
+        assert_eq!(peak.get(), limit.min(5));
+        assert_eq!(finished.get(), 5);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_backfill_commits_keep_each_tables_dates_contiguous_on_failure_and_retry() {
+    let mut world = World::edited(spoiled_in_day_3);
+    world.grow(day_blocks(5).0 + 4).await;
+    let specs = [uniswap_v2::SWAP, uniswap_v3::SWAP, uniswap_v4::SWAP]
+        .map(|event| tables::find(event.table).unwrap());
+    let settings = Settings {
+        tables: Some(specs.iter().map(|spec| spec.name.to_owned()).collect()),
+        concurrency: 4,
+        commit_concurrency: 2,
+        ..protocols(&world)
+    };
+    let failed = world.run(settings.clone()).await;
+    let [v2, v3, v4] = specs;
+    assert_eq!(failed.status, 1, "{}", failed.text);
+    assert_eq!(failed.done()["failed"], json!([v3.name]));
+    assert_eq!(failed.steps(v3), steps(&[("start", 5), ("backfill", 4)]));
+    assert_eq!(world.check(v3).await.low, d(4));
+    // Days 2 and 1 were also derived for V3. The gap on day 3 must
+    // discard their files without stopping either neighboring table.
+    assert!(world.orphans(v3).await.is_empty());
+    for spec in [v2, v4] {
+        assert_eq!(world.check(spec).await.low, d(1));
+        assert_eq!(
+            failed.steps(spec),
+            steps(&[
+                ("start", 5),
+                ("backfill", 4),
+                ("backfill", 3),
+                ("backfill", 2),
+                ("backfill", 1)
+            ])
+        );
+    }
+
+    world.edit = with_events;
+    let (first, last) = day_blocks(3);
+    world.set_date(d(3), first..=last).await;
+    let resumed = world.run(settings.clone()).await;
+    resumed.assert_ok();
+    assert_eq!(resumed.dates().len(), 3);
+    assert_eq!(
+        resumed.steps(v3),
+        steps(&[("backfill", 3), ("backfill", 2), ("backfill", 1)])
+    );
+    for spec in specs {
+        assert_eq!(world.check(spec).await.low, d(1));
+        assert!(world.orphans(spec).await.is_empty());
+    }
+    let replay = world.run(settings).await;
+    replay.assert_ok();
+    assert!(replay.dates().is_empty());
+}
+
 /// The protocols job is the core job over other tables: every table of the
 /// tier is created, a table whose event the chain emits holds its rows, and
 /// a table whose event it never emits is an empty Delta table, with its
