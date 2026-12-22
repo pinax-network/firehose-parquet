@@ -1,0 +1,4 @@
+interface:
+  display_name: "Release Fireparq"
+  short_description: "Check decoder compatibility and verify release artifacts"
+  default_prompt: "Use $release-fireparq to check whether this worker feature needs a release and verify the published artifacts."
