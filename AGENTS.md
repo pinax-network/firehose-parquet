@@ -13,5 +13,5 @@ Start with `docs/repo-navigation.md` for the current workspace map, architecture
 
 ## Repository skills
 
-- [Prepare a Fireparq release](.agents/skills/release-fireparq/SKILL.md) for feature compatibility, CI, release artifacts and worker handoff. For DEX changes, check `substreams-abis` first and verify [receipt parity](.agents/skills/release-fireparq/SKILL.md#dex-compatibility).
+- [Prepare a Fireparq release](.agents/skills/release-fireparq/SKILL.md) for feature compatibility, CI, release artifacts and worker handoff. For EVM DEX changes, check `substreams-abis` first and verify [receipt parity](.agents/skills/release-fireparq/SKILL.md#dex-compatibility). For Solana, verify [Raw replay](.agents/skills/release-fireparq/SKILL.md#solana-raw-compatibility) against the upstream proto and Substreams SVM.
 - [Tune Protocols backfills](.agents/skills/tune-protocols-backfill/SKILL.md) for date decoding, table commits, Delta retry safety and measured throughput.

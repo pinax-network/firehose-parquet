@@ -10,9 +10,19 @@ before proposing a release. If the pinned build already supports the
 setting, a worker configuration change can suffice. Keep the binary
 version, table decoder versions and deployment manifest revision distinct.
 
+## Solana Raw compatibility
+
+- Check [transaction replay](../../../docs/chains/solana.md#transaction-replay)
+  against the upstream Solana Firehose proto and the Substreams SVM adapter.
+  Compare the same capture before and after a Delta round trip. Check ordered
+  signature bytes, explicit v0 versus an absent version, and empty versus absent
+  configuration. Report unsupported messages separately from decoder mismatches.
+- Run `cargo test --locked -p blocks --lib solana`. Schema changes require a
+  fresh output root. Never fill missing historical evidence with defaults.
+
 ## DEX compatibility
 
-- Check creation and execution layouts separately in [substreams-abis](https://github.com/pinax-network/substreams-abis).
+- For EVM, check creation and execution layouts separately in [substreams-abis](https://github.com/pinax-network/substreams-abis).
   Add missing bindings and tests upstream first. [Substreams EVM DEX](https://github.com/pinax-network/substreams-evm-dex)
   consumes the generated readers. Cite the reviewed revisions and check
   Fireparq's native [event registry](../../../derive/src/tables/protocols/mod.rs)

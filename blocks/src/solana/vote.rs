@@ -25,6 +25,8 @@ pub(super) fn is_vote_transaction(tx: &solana::Transaction) -> bool {
     };
     let signatures = tx.signatures.len();
     if msg.versioned
+        || msg.version.is_some()
+        || msg.transaction_config.is_some()
         || !msg.address_table_lookups.is_empty()
         || !(1..=2).contains(&signatures)
         || tx.signatures.iter().any(|signature| signature.len() != 64)

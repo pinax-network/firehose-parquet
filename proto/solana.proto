@@ -40,6 +40,17 @@ message Message {
   repeated CompiledInstruction instructions = 4;
   bool versioned = 5;
   repeated MessageAddressTableLookup address_table_lookups = 6;
+  // Older producers only set versioned. Do not infer v0 when version is absent.
+  optional uint32 version = 7;
+  optional TransactionConfig transaction_config = 8;
+}
+
+// Inline v1 compute budget. An explicit zero is distinct from an absent field.
+message TransactionConfig {
+  optional uint64 priority_fee = 1;
+  optional uint32 compute_unit_limit = 2;
+  optional uint32 loaded_accounts_data_size_limit = 3;
+  optional uint32 heap_size = 4;
 }
 
 message MessageHeader {

@@ -165,6 +165,137 @@ fn payloads_are_binary_and_indices_are_lists_under_every_identity_encoding() {
 }
 
 #[test]
+fn extra_signatures_preserve_source_order_without_repeating_the_first() {
+    let mut block = make_test_block(100);
+    let mut multi = block.transactions[0].clone();
+    let tx = multi.transaction.as_mut().unwrap();
+    tx.signatures.extend([
+        vec![255; 64].into(),
+        vec![0; 64].into(),
+        vec![255; 64].into(),
+    ]);
+    let message = tx.message.as_mut().unwrap();
+    message.header.as_mut().unwrap().num_required_signatures = 4;
+    message
+        .account_keys
+        .extend([vec![4; 32].into(), vec![5; 32].into(), vec![6; 32].into()]);
+    let mut unsigned = block.transactions[0].clone();
+    unsigned.transaction.as_mut().unwrap().signatures.clear();
+    block.transactions.extend([multi, unsigned]);
+    for fork in [true, false] {
+        let mut mapper = SolanaBlockMapper::new(true, fork, EncodeBytes::Base58, false, true);
+        mapper
+            .map_block(
+                &block.encode_to_vec(),
+                &BlockIdentity::default(),
+                StreamEvent::new(Some("FINAL"), 1),
+            )
+            .unwrap();
+        let batches = mapper.flush().unwrap();
+        let rows = &batches["transactions"];
+        let extra = rows
+            .column_by_name("extra_signatures")
+            .unwrap()
+            .as_list::<i32>();
+        let counts = rows
+            .column_by_name("num_signatures")
+            .unwrap()
+            .as_primitive::<arrow::datatypes::UInt32Type>();
+        let first = rows.column_by_name("signature").unwrap().as_string::<i32>();
+        assert_eq!(extra.null_count(), 0);
+        assert_eq!(extra.values().null_count(), 0);
+        for (i, source) in block.transactions.iter().enumerate() {
+            let signatures = &source.transaction.as_ref().unwrap().signatures;
+            assert_eq!(counts.value(i) as usize, signatures.len());
+            assert_eq!(
+                first.value(i),
+                signatures
+                    .first()
+                    .map(|s| encode_bytes(s, &EncodeBytes::Base58))
+                    .unwrap_or_default()
+            );
+            let row = extra.value(i);
+            let suffix = row.as_binary::<i32>();
+            assert_eq!(suffix.len(), signatures.len().saturating_sub(1));
+            for (index, signature) in signatures.iter().skip(1).enumerate() {
+                assert_eq!(suffix.value(index), signature.as_ref());
+            }
+        }
+    }
+}
+
+#[test]
+fn message_wire_fields_preserve_version_and_inline_config_presence() {
+    // Independent wire vectors for sf.solana.type.v1.Message fields 5, 7, 8.
+    // Include a present-empty config and a config in reverse field order with
+    // an explicit zero priority fee. Older streams may supply only field 5.
+    let wire: &[&[u8]] = &[
+        &[],
+        &[0x28, 1],
+        &[0x28, 1, 0x38, 0],
+        &[0x28, 1, 0x38, 1],
+        &[0x28, 1, 0x38, 1, 0x42, 0],
+        &[
+            0x28, 1, 0x38, 1, 0x42, 9, 0x20, 0x80, 8, 0x18, 3, 0x10, 2, 0x08, 0,
+        ],
+        &[0x28, 1, 0x38, 2],
+    ];
+    let mut block = make_test_block(100);
+    let mut base = block.transactions.pop().unwrap();
+    let message = base.transaction.as_mut().unwrap().message.as_mut().unwrap();
+    message.versioned = false;
+    message.address_table_lookups.clear();
+    for &bytes in wire {
+        let mut row = base.clone();
+        row.transaction
+            .as_mut()
+            .unwrap()
+            .message
+            .as_mut()
+            .unwrap()
+            .merge(bytes)
+            .unwrap();
+        block.transactions.push(row);
+    }
+    let mut mapper = SolanaBlockMapper::new(true, false, EncodeBytes::Base58, false, true);
+    mapper
+        .map_block(
+            &block.encode_to_vec(),
+            &BlockIdentity::default(),
+            StreamEvent::default(),
+        )
+        .unwrap();
+    let batches = mapper.flush().unwrap();
+    let rows = &batches["messages"];
+    let versioned = rows.column_by_name("versioned").unwrap().as_boolean();
+    let version = rows
+        .column_by_name("version")
+        .unwrap()
+        .as_primitive::<arrow::datatypes::UInt32Type>();
+    let config = binary(rows, "transaction_config");
+    assert_eq!(rows.num_rows(), wire.len());
+    assert!(!versioned.value(0));
+    assert!(versioned.value(1));
+    assert_eq!(
+        version.iter().collect::<Vec<_>>(),
+        [None, None, Some(0), Some(1), Some(1), Some(1), Some(2)]
+    );
+    assert_eq!(config.null_count(), 5);
+    assert!(!config.is_null(4));
+    assert!(config.value(4).is_empty());
+    assert_eq!(config.value(5), [0x08, 0, 0x10, 2, 0x18, 3, 0x20, 0x80, 8]);
+    assert_eq!(
+        solana::TransactionConfig::decode(config.value(5)).unwrap(),
+        solana::TransactionConfig {
+            priority_fee: Some(0),
+            compute_unit_limit: Some(2),
+            loaded_accounts_data_size_limit: Some(3),
+            heap_size: Some(1024),
+        }
+    );
+}
+
+#[test]
 fn vote_table_uses_identical_payload_types_and_retains_filtering() {
     let mut block = make_test_block(100);
     let transaction = block.transactions[0].transaction.as_mut().unwrap();

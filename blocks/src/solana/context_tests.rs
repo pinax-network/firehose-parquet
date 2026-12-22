@@ -198,10 +198,19 @@ fn context_preserves_filtering_votes_plans_snapshots_and_flushes_in_every_encodi
                         "rewards",
                     ] {
                         let batch = &joined[table];
-                        assert_eq!(
-                            batch.schema().fields().last().unwrap().name(),
-                            "transaction_success"
-                        );
+                        let suffix = if table == "messages" {
+                            &["transaction_success", "version", "transaction_config"][..]
+                        } else {
+                            &["transaction_success"][..]
+                        };
+                        assert!(batch
+                            .schema()
+                            .fields()
+                            .iter()
+                            .rev()
+                            .take(suffix.len())
+                            .map(|f| f.name().as_str())
+                            .eq(suffix.iter().rev().copied()));
                         assert_eq!(
                             batch
                                 .schema()

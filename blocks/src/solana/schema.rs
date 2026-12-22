@@ -13,6 +13,10 @@ pub(super) fn index_element_field() -> Field {
     Field::new("item", DataType::UInt8, false)
 }
 
+pub(super) fn signature_element_field() -> Field {
+    Field::new("item", DataType::Binary, false)
+}
+
 fn index_list_type() -> DataType {
     DataType::List(Arc::new(index_element_field()))
 }
@@ -72,6 +76,11 @@ pub fn transactions_schema(
         Field::new("return_data", DataType::Binary, true),
     ]);
     push_fork_step_field(&mut fields, include_fork_step);
+    fields.push(Field::new(
+        "extra_signatures",
+        DataType::List(Arc::new(signature_element_field())),
+        false,
+    ));
     Schema::new(fields)
 }
 
@@ -104,6 +113,8 @@ pub fn messages_schema(
     ]);
     push_fork_step_field(&mut fields, include_fork_step);
     fields.push(Field::new("transaction_success", DataType::Boolean, false));
+    fields.push(Field::new("version", DataType::UInt32, true));
+    fields.push(Field::new("transaction_config", DataType::Binary, true));
     Schema::new(fields)
 }
 

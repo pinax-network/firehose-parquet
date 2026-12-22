@@ -6,10 +6,10 @@ use arrow::datatypes::{Int32Type, Schema};
 use arrow::record_batch::RecordBatch;
 use firehose_parquet::encode::{decode_base58, BytesColumn, BytesListColumn, EncodeBytes};
 use firehose_parquet::traits::{
-    append_fork_step, est_bin, est_bool, est_f64, est_fork_step, est_i64, est_list_str,
-    est_list_u64, est_str, est_u32, est_u64, estimated_dictionary_index_bytes, finish_fork_step,
-    fork_step_builder, BlockIdentity, BlockMapper, CanonicalBuilder, ForkStepBuilder,
-    PreparedIdentity, StreamEvent,
+    append_fork_step, est_bin, est_bool, est_f64, est_fork_step, est_i64, est_list_bin,
+    est_list_str, est_list_u64, est_str, est_u32, est_u64, estimated_dictionary_index_bytes,
+    finish_fork_step, fork_step_builder, BlockIdentity, BlockMapper, CanonicalBuilder,
+    ForkStepBuilder, PreparedIdentity, StreamEvent,
 };
 use prost::Message;
 use std::collections::HashMap;
@@ -70,6 +70,10 @@ fn append_transaction(
     builder
         .num_signatures
         .append_value(tx.signatures.len() as u32);
+    for signature in tx.signatures.iter().skip(1) {
+        builder.extra_signatures.values().append_value(signature);
+    }
+    builder.extra_signatures.append(true);
     builder.fee.append_value(meta.fee);
     if let Some(ref err) = meta.err {
         if !err.err.is_empty() {
@@ -356,6 +360,11 @@ impl SolanaBlockMapper {
             .recent_blockhash
             .append_value(&msg.recent_blockhash);
         self.messages.versioned.append_value(msg.versioned);
+        self.messages.version.append_option(msg.version);
+        // Preserve a present, empty config as zero bytes, distinct from null.
+        self.messages
+            .transaction_config
+            .append_option(msg.transaction_config.as_ref().map(Message::encode_to_vec));
         for key in &msg.account_keys {
             self.messages.account_keys.append_value(key);
         }
@@ -715,6 +724,8 @@ impl BlockMapper for SolanaBlockMapper {
             + est_u32(&self.messages.num_readonly_unsigned_accounts)
             + self.messages.recent_blockhash.estimated_bytes()
             + est_bool(&self.messages.versioned)
+            + est_u32(&self.messages.version)
+            + est_bin(&self.messages.transaction_config)
             + self.messages.account_keys.estimated_bytes()
             + self.messages.loaded_writable_addresses.estimated_bytes()
             + self.messages.loaded_readonly_addresses.estimated_bytes()
@@ -849,6 +860,7 @@ struct TransactionsBuilder {
     transaction_index: UInt32Builder,
     signature: BytesColumn,
     num_signatures: UInt32Builder,
+    extra_signatures: ListBuilder<BinaryBuilder>,
     fee: UInt64Builder,
     err: BinaryBuilder,
     success: BooleanBuilder,
@@ -870,6 +882,8 @@ impl TransactionsBuilder {
             transaction_index: UInt32Builder::new(),
             signature: BytesColumn::new(encoding),
             num_signatures: UInt32Builder::new(),
+            extra_signatures: ListBuilder::new(BinaryBuilder::new())
+                .with_field(schema::signature_element_field()),
             fee: UInt64Builder::new(),
             err: BinaryBuilder::new(),
             success: BooleanBuilder::new(),
@@ -903,6 +917,7 @@ impl TransactionsBuilder {
             Arc::new(self.return_data.finish()) as Arc<dyn Array>,
         ]);
         finish_fork_step(&mut self.fork_step, &mut columns);
+        columns.push(Arc::new(self.extra_signatures.finish()) as Arc<dyn Array>);
         Ok(RecordBatch::try_new(Arc::new(schema.clone()), columns)?)
     }
 
@@ -912,6 +927,7 @@ impl TransactionsBuilder {
             + est_u32(&self.transaction_index)
             + self.signature.estimated_bytes()
             + est_u32(&self.num_signatures)
+            + est_list_bin(&mut self.extra_signatures)
             + est_u64(&self.fee)
             + est_bin(&self.err)
             + est_bool(&self.success)
@@ -936,6 +952,8 @@ struct MessagesBuilder {
     num_readonly_unsigned_accounts: UInt32Builder,
     recent_blockhash: BytesColumn,
     versioned: BooleanBuilder,
+    version: UInt32Builder,
+    transaction_config: BinaryBuilder,
     account_keys: BytesListColumn,
     loaded_writable_addresses: BytesListColumn,
     loaded_readonly_addresses: BytesListColumn,
@@ -956,6 +974,8 @@ impl MessagesBuilder {
             num_readonly_unsigned_accounts: UInt32Builder::new(),
             recent_blockhash: BytesColumn::new(encoding),
             versioned: BooleanBuilder::new(),
+            version: UInt32Builder::new(),
+            transaction_config: BinaryBuilder::new(),
             account_keys: BytesListColumn::new(encoding),
             loaded_writable_addresses: BytesListColumn::new(encoding),
             loaded_readonly_addresses: BytesListColumn::new(encoding),
@@ -980,6 +1000,8 @@ impl MessagesBuilder {
         ]);
         finish_fork_step(&mut self.fork_step, &mut columns);
         columns.push(Arc::new(self.transaction_success.finish()) as Arc<dyn Array>);
+        columns.push(Arc::new(self.version.finish()) as Arc<dyn Array>);
+        columns.push(Arc::new(self.transaction_config.finish()) as Arc<dyn Array>);
         Ok(RecordBatch::try_new(Arc::new(schema.clone()), columns)?)
     }
 }
@@ -1270,6 +1292,7 @@ pub(crate) mod tests {
                             writable_indexes: vec![0, 1].into(),
                             readonly_indexes: vec![2].into(),
                         }],
+                        ..Default::default()
                     }),
                 }),
                 meta: Some(solana::TransactionStatusMeta {
@@ -1803,7 +1826,7 @@ pub(crate) mod tests {
         ] {
             assert_vote_activity_retained(label, &block_with_vote_payload(data));
         }
-        for case in 0..9 {
+        for case in 0..11 {
             let mut block = block_with_vote_payload(valid.clone());
             let tx = block.transactions[0].transaction.as_mut().unwrap();
             match case {
@@ -1827,6 +1850,8 @@ pub(crate) mod tests {
                 }
                 7 => tx.message.as_mut().unwrap().recent_blockhash.clear(),
                 8 => tx.message.as_mut().unwrap().account_keys[0].clear(),
+                9 => tx.message.as_mut().unwrap().version = Some(0),
+                10 => tx.message.as_mut().unwrap().transaction_config = Some(Default::default()),
                 _ => unreachable!(),
             }
             assert_vote_activity_retained(&format!("invalid envelope {case}"), &block);
@@ -1877,7 +1902,18 @@ pub(crate) mod tests {
                     }
                     assert_eq!(batches["rewards"].num_rows(), 1); // Existing vote-detail policy keeps block rewards.
                     if with_votes {
-                        assert_eq!(batches["vote_transactions"].num_rows(), 1);
+                        let votes = &batches["vote_transactions"];
+                        assert_eq!(votes.num_rows(), 1);
+                        let extra = votes
+                            .column_by_name("extra_signatures")
+                            .unwrap()
+                            .as_list::<i32>();
+                        assert!(!extra.is_null(0));
+                        let row = extra.value(0);
+                        assert_eq!(row.len(), signature_count - 1);
+                        if signature_count == 2 {
+                            assert_eq!(row.as_binary::<i32>().value(0), [2; 64]);
+                        }
                     }
                 }
             }
@@ -1906,6 +1942,7 @@ pub(crate) mod tests {
                     }],
                     versioned: false,
                     address_table_lookups: vec![],
+                    ..Default::default()
                 }),
             }),
             meta: Some(solana::TransactionStatusMeta {
@@ -1966,6 +2003,7 @@ pub(crate) mod tests {
                     }],
                     versioned: false,
                     address_table_lookups: vec![],
+                    ..Default::default()
                 }),
             }),
             meta: Some(solana::TransactionStatusMeta {
@@ -2028,6 +2066,7 @@ pub(crate) mod tests {
                     }],
                     versioned: false,
                     address_table_lookups: vec![],
+                    ..Default::default()
                 }),
             }),
             meta: Some(solana::TransactionStatusMeta {
@@ -2627,6 +2666,7 @@ pub(crate) mod tests {
                     }],
                     versioned: false,
                     address_table_lookups: vec![],
+                    ..Default::default()
                 }),
             }),
             meta: Some(solana::TransactionStatusMeta {

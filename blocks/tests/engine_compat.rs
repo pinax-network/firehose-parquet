@@ -243,27 +243,37 @@ fn solana_block(slot: u64, id: u8) -> Vec<u8> {
         }),
         transactions: vec![solana::ConfirmedTransaction {
             transaction: Some(solana::Transaction {
-                signatures: vec![vec![id; 64].into()],
+                signatures: vec![vec![id; 64].into(), vec![0xfe; 64].into()],
                 message: Some(solana::Message {
                     header: Some(solana::MessageHeader {
-                        num_required_signatures: 1,
+                        num_required_signatures: 2,
                         num_readonly_signed_accounts: 0,
                         num_readonly_unsigned_accounts: 1,
                     }),
-                    account_keys: vec![vec![2u8; 32].into(), vec![3u8; 32].into()],
+                    account_keys: vec![
+                        vec![2u8; 32].into(),
+                        vec![5u8; 32].into(),
+                        vec![3u8; 32].into(),
+                    ],
                     recent_blockhash: vec![4u8; 32].into(),
                     instructions: vec![solana::CompiledInstruction {
-                        program_id_index: 1,
+                        program_id_index: 2,
                         accounts: vec![0, 1].into(),
                         data: vec![5, 6, 7].into(),
                     }],
+                    versioned: true,
+                    version: Some(1),
+                    transaction_config: Some(solana::TransactionConfig {
+                        priority_fee: Some(0),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 }),
             }),
             meta: Some(solana::TransactionStatusMeta {
                 fee: 5_000,
-                pre_balances: vec![100_000, 0],
-                post_balances: vec![95_000, 0],
+                pre_balances: vec![100_000, 0, 0],
+                post_balances: vec![95_000, 0, 0],
                 log_messages: vec!["Program log: engine test".into()],
                 return_data: Some(solana::ReturnData {
                     program_id: vec![3u8; 32].into(),
@@ -496,8 +506,25 @@ fn datasets() -> Vec<Dataset> {
                         ),
                         ("compute_units_consumed", "BIGINT", "Int64"),
                         ("return_data", "BLOB", "Binary"),
+                        (
+                            "extra_signatures",
+                            "BLOB[]",
+                            "List(non-null Binary, field: 'element')",
+                        ),
                     ],
-                    minimums: vec![("fee", "5000"), ("compute_units_consumed", "1234")],
+                    minimums: vec![
+                        ("fee", "5000"),
+                        ("compute_units_consumed", "1234"),
+                        ("num_signatures", "2"),
+                    ],
+                },
+                Table {
+                    name: "messages",
+                    columns: vec![
+                        ("version", "BIGINT", "Int64"),
+                        ("transaction_config", "BLOB", "Binary"),
+                    ],
+                    minimums: vec![("version", "1")],
                 },
                 Table {
                     name: "instructions",
