@@ -16,9 +16,9 @@ Generated from the `solana` mapper; do not edit by hand. Regenerate with `cargo 
 | Table | Columns (without `fork_step`, `stream_ordinal`) | Written |
 |---|---|---|
 | [`blocks`](#blocks) | 15 | Always. |
-| [`transactions`](#transactions) | 21 | Always. |
-| [`vote_transactions`](#vote_transactions) | 21 | Votes only: omitted with `--without-votes`. |
-| [`messages`](#messages) | 19 | Always. |
+| [`transactions`](#transactions) | 22 | Always. |
+| [`vote_transactions`](#vote_transactions) | 22 | Votes only: omitted with `--without-votes`. |
+| [`messages`](#messages) | 21 | Always. |
 | [`instructions`](#instructions) | 19 | Always. |
 | [`rewards`](#rewards) | 17 | Always. |
 | [`token_balances`](#token_balances) | 20 | Always. |
@@ -73,6 +73,7 @@ Generated from the `solana` mapper; do not edit by hand. Regenerate with `cargo 
 | `return_data` | `binary` | yes | |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
+| `extra_signatures` | `array<non-null binary>` | no | Raw signatures after the first in source order. Empty when `num_signatures` is 0 or 1. |
 
 ## `vote_transactions`
 
@@ -105,6 +106,7 @@ Same columns as `transactions`.
 | `return_data` | `binary` | yes | |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
+| `extra_signatures` | `array<non-null binary>` | no | Raw signatures after the first in source order. Empty for a single signature. |
 
 ## `messages`
 
@@ -131,6 +133,8 @@ Same columns as `transactions`.
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
 | `transaction_success` | `boolean` | no | |
+| `version` | `long` | yes | Explicit wire version, including zero. Null when absent, even if `versioned` is true. |
+| `transaction_config` | `binary` | yes | Re-encoded `TransactionConfig` protobuf from `proto/solana.proto`. Null when absent, zero bytes when present and empty. |
 
 ## `instructions`
 
@@ -243,7 +247,7 @@ The mapper builds Arrow types; every flush maps them onto the Delta types above 
 | `UInt64` | `long` | checked: a value above 9,223,372,036,854,775,807 (`i64::MAX`) refuses the flush before anything is written | `block_num`; `parent_num`; `lib_num`; `slot`; `parent_slot` (`blocks`); `block_height` (`blocks`); `stream_ordinal`; `compute_units_consumed` (`transactions`, `vote_transactions`); `cost_units` (`transactions`, `vote_transactions`) |
 | `UInt64` | `decimal(20,0)` | exact: every 64-bit unsigned value fits (currency amounts, and values a sender or signer chooses without a range check) | `fee` (`transactions`, `vote_transactions`); `post_balance` (`rewards`) |
 | `List<UInt64>` | `array<decimal(20,0)>` | exact: every 64-bit unsigned value fits (currency amounts, and values a sender or signer chooses without a range check) | `pre_balances` (`transactions`, `vote_transactions`); `post_balances` (`transactions`, `vote_transactions`) |
-| `UInt32` | `long` | lossless | `num_transactions` (`blocks`); `num_rewards` (`blocks`); `transaction_index` (every table but `blocks`); `num_signatures` (`transactions`, `vote_transactions`); `message_index` (`messages`); `num_required_signatures` (`messages`); `num_readonly_signed_accounts` (`messages`); `num_readonly_unsigned_accounts` (`messages`); `instruction_index` (`instructions`); `program_id_index` (`instructions`); `inner_index` (`instructions`); `stack_height` (`instructions`); `parent_instruction_index` (`instructions`); `inner_instruction_index` (`instructions`); `reward_index` (`rewards`); `balance_index` (`token_balances`); `account_index` (`token_balances`); `decimals` (`token_balances`); `lookup_index` (`account_lookups`) |
+| `UInt32` | `long` | lossless | `num_transactions` (`blocks`); `num_rewards` (`blocks`); `transaction_index` (every table but `blocks`); `num_signatures` (`transactions`, `vote_transactions`); `message_index` (`messages`); `num_required_signatures` (`messages`); `num_readonly_signed_accounts` (`messages`); `num_readonly_unsigned_accounts` (`messages`); `version` (`messages`); `instruction_index` (`instructions`); `program_id_index` (`instructions`); `inner_index` (`instructions`); `stack_height` (`instructions`); `parent_instruction_index` (`instructions`); `inner_instruction_index` (`instructions`); `reward_index` (`rewards`); `balance_index` (`token_balances`); `account_index` (`token_balances`); `decimals` (`token_balances`); `lookup_index` (`account_lookups`) |
 | `List<non-null UInt8>` | `array<non-null short>` | lossless | `accounts` (`instructions`); `writable_indexes` (`account_lookups`); `readonly_indexes` (`account_lookups`) |
 | `Dictionary(Int32, Utf8)` | `string` | the same labels; Parquet still dictionary-encodes the pages | `reward_type` (`rewards`) |
 | `Timestamp(Millisecond, "UTC")` | `timestamp` | the same instant, stored as `TIMESTAMP(MICROS, UTC)` (whole milliseconds) | `timestamp` |

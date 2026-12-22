@@ -6,6 +6,7 @@
 
 use super::*;
 use arrow::datatypes::Schema;
+use firehose_parquet::ingest::MapperSemantics;
 use firehose_parquet::networks::KNOWN_NETWORK_NAMES;
 use sha2::{Digest as _, Sha256};
 
@@ -544,10 +545,12 @@ fn inventory_lines(
 
 /// Columns appended since the pre-#550 baseline: the #550 parent-outcome
 /// columns on Antelope and NEAR tables (and on Tron's, until #747), and
-/// #507's NEAR `receipts.success_receipt_id`. Solana's `transaction_success`
-/// predates #550 (#607) and is not listed.
+/// #507's NEAR `receipts.success_receipt_id`, and Solana replay fields.
+/// Solana's `transaction_success` predates #550 (#607) and is not listed.
 fn appended_columns(kind: ChainKind, table: &str) -> &'static [&'static str] {
     match (kind, table) {
+        (ChainKind::Solana, "transactions" | "vote_transactions") => &["extra_signatures"],
+        (ChainKind::Solana, "messages") => &["version", "transaction_config"],
         (ChainKind::Near, "receipts") => &["success_receipt_id"],
         (ChainKind::Antelope, "transactions") => &["transaction_success"],
         (ChainKind::Antelope, "actions" | "db_ops") => {
@@ -725,8 +728,8 @@ fn final_only_schemas_match_the_pinned_digest() {
     );
 }
 
-/// Pin the projection without stream_ordinal and the #550 and #507 audit
-/// columns. As before, leave out the restructured NEAR state_changes.
+/// Pin the projection without stream_ordinal, the #550 and #507 audit columns
+/// or the Solana replay fields. Leave out the restructured NEAR state_changes.
 #[test]
 fn removing_appended_audit_columns_preserves_the_pinned_projection() {
     assert_eq!(
@@ -763,11 +766,7 @@ fn hypercore_schemas_match_the_pinned_digest() {
 async fn a_hypercore_derivation_version_change_alone_is_refused_on_resume() {
     use crate::hypercore::schema::{DERIVATION_KEY, DERIVATION_VERSION};
     use arrow::record_batch::RecordBatch;
-    use firehose_parquet::config::Config;
-    use firehose_parquet::dataset_lock::{DatasetOwnership, MutationScope};
-    use firehose_parquet::ingest::{
-        declare_data_schemas, declare_inventory, BlockFamily, IngestionSession, MapperSemantics,
-    };
+    use firehose_parquet::ingest::{declare_data_schemas, declare_inventory, BlockFamily};
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -822,10 +821,71 @@ async fn a_hypercore_derivation_version_change_alone_is_refused_on_resume() {
             "{name}: only the metadata differs"
         );
     }
+    assert_schema_change_refused(first, second, semantics(&current)).await;
+}
+
+/// An old Solana root has counts but no extra signatures or explicit version
+/// metadata. Even without a vote table, the new writer must refuse it.
+#[tokio::test]
+async fn solana_resume_refuses_roots_without_replay_fields() {
+    use arrow::record_batch::RecordBatch;
+    use firehose_parquet::ingest::{declare_data_schemas, declare_inventory, BlockFamily};
+    use std::collections::HashMap;
+
+    let kind = ChainKind::Solana;
+    let delta_types = kind.profile().delta_types();
+    for with_votes in [false, true] {
+        let mut mapper = kind.create_mapper(MapperOptions {
+            with_votes,
+            include_fork_step: false,
+            encode_bytes: EncodeBytes::Base58,
+            synthetic_partition_routing: false,
+            include_failed_transactions: true,
+        });
+        let current = mapper.flush().unwrap();
+        let previous = current
+            .iter()
+            .map(|(table, batch)| {
+                let kept = batch.num_columns() - appended_columns(kind, table).len();
+                (
+                    table.clone(),
+                    batch.project(&(0..kept).collect::<Vec<_>>()).unwrap(),
+                )
+            })
+            .collect();
+        let declared = mapper.table_names();
+        let semantics = |batches: &HashMap<String, RecordBatch>| MapperSemantics {
+            chain: "solana".into(),
+            family: BlockFamily::Solana,
+            bytes_encoding: "base58".into(),
+            extended: false,
+            with_votes,
+            include_failed_transactions: true,
+            tables: declare_inventory(batches, &declared, &delta_types).unwrap(),
+            data_schemas: declare_data_schemas(batches, &declared, &delta_types).unwrap(),
+            delta_types,
+        };
+        assert_schema_change_refused(
+            semantics(&previous),
+            semantics(&current),
+            semantics(&previous),
+        )
+        .await;
+    }
+}
+
+async fn assert_schema_change_refused(
+    first: MapperSemantics,
+    second: MapperSemantics,
+    original: MapperSemantics,
+) {
+    use firehose_parquet::config::Config;
+    use firehose_parquet::dataset_lock::{DatasetOwnership, MutationScope};
+    use firehose_parquet::ingest::IngestionSession;
 
     let dir = tempfile::tempdir().unwrap();
     let config = Config {
-        output: dir.path().join("hypercore"),
+        output: dir.path().join(&first.chain),
         start_block: Some(846_903_317),
         final_blocks_only: true,
         ..Default::default()
@@ -845,13 +905,13 @@ async fn a_hypercore_derivation_version_change_alone_is_refused_on_resume() {
     let refused = IngestionSession::open(&config, second, &owner, None, None)
         .await
         .err()
-        .expect("a root of derivation version 1 refuses version 2");
+        .expect("a root with the original schema refuses the changed schema");
     assert!(
         format!("{refused:#}").contains("existing authoritative stream differs from this request"),
         "{refused:#}"
     );
     drop(
-        IngestionSession::open(&config, semantics(&current), &owner, None, None)
+        IngestionSession::open(&config, original, &owner, None, None)
             .await
             .unwrap(),
     );
@@ -1023,26 +1083,26 @@ fn each_later_family_reproduces_its_own_pinned_digests() {
     }
 }
 
-// 2.3 removes both EVM gas-change tables and appends a list of ordinals
-// to calls. The EVM pin above and the aggregates that include EVM change.
-// Standalone SEC and HyperCore pins are unaffected.
+// Solana appends extra signatures, message version and configuration.
+// Only the aggregates that include Solana change. The pre-#550 projection
+// and standalone EVM, SEC and HyperCore pins are unaffected.
 const DELTA_DATA_SCHEMA_DIGEST: &str =
-    "da3b0a08b3133827ae53b251c0fd13b95e30173956e3bf36c76adfbff5d0404d";
+    "f493907defc2d214e70fe3df1dc97acbae12fb1dbec0b7b36a40dc3ace4e8f36";
 
 const CURRENT_SCHEMA_DIGEST: &str =
-    "448a511488424e8b884473e971c46bcefa9eba6c7790a04ab9882868de6c9881";
+    "b48bfefad4d1b726dba717f9f8f8860def9f18c6acd2b3f4f7efec7216a586ba";
 
 const FINAL_ONLY_SCHEMA_DIGEST: &str =
-    "008ee3745528f2228bf78078c6112a5b1afec8215dee6e4e1d1d30d9af1a3a3b";
+    "8e1cbaecfdeed904f1824fe32bf98390f9b3d77f2c3410711f1781fdc1ec5bfc";
 
 const PRE_550_SCHEMA_DIGEST_WITHOUT_RESTRUCTURED: &str =
     "f296ef1d43af904976c642bd39aa77ac9a44e309f3252f75057b0823706944d8";
 
 const PRE_SEC_SCHEMA_DIGEST: &str =
-    "f50571dbcea0f5a2f6185e278f318c9a6926ed74b8214b3e59b6f9866368f88e";
+    "aa5be33d84d727c0e7e61f110d7a0872854829b555beb120ac06bdc38a7710d6";
 
 const PRE_SEC_DELTA_DATA_SCHEMA_DIGEST: &str =
-    "053819aae19b56722b5fdc0cc6eee767ef1d8067adea2c873a65718bd37b8084";
+    "cedbb81edfc622b72b628354d9adb352c119fc7db567388ef20f02f80655fc7f";
 
 /// The HyperCore schemas (`docs/chains/hypercore.md`), derivation version 1.
 const HYPERCORE_SCHEMA_DIGEST: &str =

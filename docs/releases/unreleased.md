@@ -12,6 +12,14 @@ empty when the release is cut.
 
 ## Breaking changes
 
+- **Solana Raw requires a rebuild into a fresh output root.** The writer
+  appends ordered binary `extra_signatures` to `transactions` and
+  `vote_transactions`, and nullable `version` and `transaction_config` to
+  `messages`. Explicit versions or inline configurations keep otherwise
+  vote-like transactions in ordinary output. Existing Solana roots cannot
+  resume under this schema. Other families keep their existing schemas.
+  See [transaction replay](../chains/solana.md#transaction-replay).
+
 ## New features
 
 ## Fixes

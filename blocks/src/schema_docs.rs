@@ -409,6 +409,30 @@ const COLUMN_DESCRIPTIONS: &[(ChainKind, &str, &str, &str)] = &[
     // Solana
     (
         ChainKind::Solana,
+        "transactions",
+        "extra_signatures",
+        "Raw signatures after the first in source order. Empty when `num_signatures` is 0 or 1.",
+    ),
+    (
+        ChainKind::Solana,
+        "vote_transactions",
+        "extra_signatures",
+        "Raw signatures after the first in source order. Empty for a single signature.",
+    ),
+    (
+        ChainKind::Solana,
+        "messages",
+        "version",
+        "Explicit wire version, including zero. Null when absent, even if `versioned` is true.",
+    ),
+    (
+        ChainKind::Solana,
+        "messages",
+        "transaction_config",
+        "Re-encoded `TransactionConfig` protobuf from `proto/solana.proto`. Null when absent, zero bytes when present and empty.",
+    ),
+    (
+        ChainKind::Solana,
         "rewards",
         "source",
         "`block` for block-level rewards, `transaction` for per-transaction rewards.",

@@ -14,6 +14,10 @@ canonical payload must decode as `Vote`, `VoteSwitch`, `UpdateVoteState`,
 vote history. Payloads larger than the current 1,232-byte packet ceiling stay in
 ordinary output.
 
+An explicit `version` or a present `transaction_config` also keeps the
+transaction in ordinary output, even when the producer sets `versioned` to
+false. This preserves contradictory metadata for inspection.
+
 Administrative calls such as Withdraw, Authorize and InitializeAccount,
 transactions with multiple instructions, versioned transactions, unused Vote
 account keys, and unknown or malformed payloads keep their ordinary transaction,
@@ -43,10 +47,43 @@ durable nonce; do not discard its balance observations merely because
 `transaction_success` is false. See the
 [source evidence and offline comparison](../audit/550-solana-execution-context.md).
 
+## Transaction replay
+
+Read each table through its Delta log. Join finalized `transactions` and
+`messages` on `block_id` and `transaction_index`. For non-final streams,
+also match `stream_ordinal` so repeated deliveries stay separate.
+
+- `signature` holds the first signature in base58. `num_signatures` counts
+  all signatures. Append the raw bytes from `extra_signatures` in list order
+  to the decoded first signature. The list is always present, preserves
+  duplicates and is empty for zero or one signature. For zero signatures,
+  the existing empty `signature` represents no bytes to prepend.
+  The same columns apply to `vote_transactions`, which has no message rows.
+- `messages.version` retains the optional unsigned number separately from
+  `versioned`. Explicit v0 is zero. Legacy messages omit the number. Older
+  producers may set `versioned` without a number. Keep that version unknown.
+- `messages.transaction_config` contains the nested v1
+  [`TransactionConfig`](../../proto/solana.proto) re-encoded as protobuf
+  bytes in field order. Null means absent. Zero bytes means a present empty
+  message. An explicit zero setting remains present. This preserves known
+  fields only. Unknown protobuf fields and the original wire ordering are lost.
+
+The field numbers follow
+[`sf.solana.type.v1.Message`](https://github.com/streamingfast/firehose-solana/blob/642371265bc3a2222f15591cff797ec626f567b8/proto/sf/solana/type/v1/type.proto).
+Raw retains the source metadata independently of decoder support. The
+[Substreams SVM adapter](https://github.com/pinax-network/substreams-svm/blob/a3182cf6798177463d556d6b510b166a005c969e/spl/transfers/src/model.rs#L199-L223)
+flags versions above 1, explicit versions with a missing version bit,
+configuration outside v1, and lookups in v1. Check message support and
+signature counts before projecting a transaction. Never invent missing
+signatures or infer v0 from the version bit alone.
+
+Older roots lack the replay fields. Rebuild from Firehose into a fresh
+output root. The protected writer refuses to resume an older schema.
+
 ## Payloads and account indices
 
 Opaque `instructions.data`, `transactions.err` / `return_data` and
-`vote_transactions.err` / `return_data` are `binary`. Signatures, hashes, keys
+`vote_transactions.err` / `return_data` are `binary`. First signatures, hashes, keys
 and `return_data_program_id` are base58 text, like the other identifiers.
 Missing return data is null; a present empty payload stays empty. Absent or
 empty errors are null.
