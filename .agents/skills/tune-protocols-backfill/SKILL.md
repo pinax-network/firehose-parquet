@@ -54,8 +54,10 @@ cargo test --locked -p blocks --test derive_cli --test derive_progress
   gaps. Verify contiguous block ranges per table. Compare head lag,
   throttled CPU periods, peak memory, storage
   latency and route errors. Shared route metrics include other workloads.
-- When Raw advances mid-run, verify each next append begins at the previous
-  head plus one and reaches the prior source frontier. If throughput or
+- When Raw advances mid-run, check each table's next head updates from
+  the prior head plus one through the earlier source frontier. Across UTC
+  midnight, check contiguous `append` and `whole` ranges. If the previous
+  head ended the day, the next step can be `whole` alone. If throughput or
   health regresses, restore the prior setting through Git, let the current
   job finish and verify the next scheduled run. No replay is needed for a
   concurrency-only change.

@@ -18,8 +18,10 @@ version, table decoder versions and deployment manifest revision distinct.
   Fireparq's native [event registry](../../../derive/src/tables/protocols/mod.rs)
   against the same real receipts, including indexed positions and signed amounts.
 - Follow [the event procedure](../../../docs/development.md#adding-an-events-table)
-  for a new signature. Verify the first trusted creation precedes the trade
-  and later claims cannot replace its ordered assets. Compare direction,
+  for a new signature. For creation-based pools verify the first trusted
+  creation precedes the trade and later claims cannot replace its ordered
+  assets. [Direct deployments](../../../docs/swaps.md#deployments-approved-directly)
+  can use first-swap evidence. Routes and orders have no registry. Compare direction,
   both raw amounts and execution keys. Check exclusions and route duplication
   with `cargo test --locked -p blocks --test derive_swaps`.
 - Expand policies before writing new tables. Preserve compatible histories.
