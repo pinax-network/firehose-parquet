@@ -70,7 +70,7 @@ tempfile = "3"
 
 [target.'cfg(any(target_os = "linux", target_vendor = "apple"))'.dependencies]
 # Atomically publish a snapshot without replacing a concurrent writer's output.
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1.1.6", features = ["fs"] }
 
 [dev-dependencies]
 # The object store of the source tests, which records every request and can
