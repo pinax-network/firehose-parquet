@@ -27,6 +27,9 @@ fn raw_schemas() -> Result<Vec<(String, Schema)>> {
 
 pub(super) fn raw_description(table: &str, column: &str) -> Option<&'static str> {
     Some(match (table, column) {
+        ("blocks", "block_producer_time_nanos") => "Leader time in Unix nanoseconds from the block footer. Null when absent. Separate from block_time and partition routing.",
+        ("rewards", "reward_type_code") => "Original signed protobuf enum number, including unknown values.",
+        ("rewards", "reward_type") => "Protobuf label, or UNKNOWN when the number is unrecognized. See reward_type_code.",
         ("blocks", "num_transactions") => "Full source count before filtering. Retained transaction indices can have gaps.",
         (_, "slot") => "Solana slot. Skipped slots have no block.",
         ("rewards", "transaction_index") => "Original transaction position for a transaction reward. Null for a block reward.",
@@ -103,6 +106,9 @@ fn check_sources(schemas: &[(String, Schema)], specs: &[Table]) -> Result<()> {
         Ok(())
     };
     for (source, ty, nullable) in [
+        ("blocks.block_producer_time_nanos", "decimal(20,0)", true),
+        ("rewards.reward_type", "string", false),
+        ("rewards.reward_type_code", "integer", false),
         ("transactions.num_signatures", "long", false),
         ("transactions.err", "binary", true),
         (

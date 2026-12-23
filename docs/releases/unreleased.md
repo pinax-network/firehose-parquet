@@ -12,6 +12,15 @@ empty when the release is cut.
 
 ## Breaking changes
 
+- **Rebuild Solana pilot roots with the two new Raw columns.** Even a pilot
+  with ordered signatures needs a fresh output root before resuming ingestion
+  or deriving new snapshots. `blocks.block_producer_time_nanos` retains the
+  optional [producer timestamp](../chains/solana.md#producer-time).
+  `rewards.reward_type_code` preserves the original signed [reward number](../chains/solana.md#reward-indices)
+  even when the label is unknown. Codes 5 through 7 now have names. Rebuild
+  from source to recover codes that earlier roots recorded as `UNKNOWN`.
+  See [Fireparq #801](https://github.com/pinax-network/firehose-parquet/pull/801).
+
 - **Solana Raw requires a rebuild into a fresh output root.** The writer
   appends ordered binary `extra_signatures` to `transactions` and
   `vote_transactions`, and nullable `version` and `transaction_config` to

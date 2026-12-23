@@ -7,7 +7,9 @@ mod common;
 #[allow(dead_code)]
 mod s3;
 
-use arrow::array::{Array, BooleanArray, Decimal128Array, ListArray, RecordBatch, StringArray};
+use arrow::array::{
+    Array, BooleanArray, Decimal128Array, Int32Array, ListArray, RecordBatch, StringArray,
+};
 use common::derive::{Bucket, Root};
 use common::{delta_batches, delta_counts, delta_read, delta_tables, int64, open_local};
 use firehose_parquet::encode::{decode_base58, encode_base58};
@@ -160,7 +162,15 @@ fn block() -> sol::Block {
         block_time: Some(sol::UnixTimestamp { timestamp: TIME }),
         block_height: Some(sol::BlockHeight { block_height: 40 }),
         transactions: vec![vote, paid, failed, pool, swap, spl],
-        ..Default::default()
+        block_producer_time_nanos: Some(u64::MAX),
+        rewards: [5, 6, 7, -17]
+            .into_iter()
+            .map(|reward_type| sol::Reward {
+                pubkey: encode_base58(&[55; 32]),
+                reward_type,
+                ..Default::default()
+            })
+            .collect(),
     }
 }
 
@@ -445,6 +455,23 @@ async fn derive_both_solana_tiers_offline_and_refuse_overwrites() {
     build(&cwd, &raw).await;
     assert_eq!(delta_tables(raw.dir()).len(), 7);
     assert!(!raw.dir().join("vote_transactions").exists());
+    let blocks = batch(raw.dir(), "blocks").await;
+    let nanos = column::<Decimal128Array>(&blocks, "block_producer_time_nanos");
+    assert_eq!(nanos.value(0), i128::from(u64::MAX));
+    let rewards = batch(raw.dir(), "rewards").await;
+    let codes = column::<Int32Array>(&rewards, "reward_type_code");
+    let labels = column::<StringArray>(&rewards, "reward_type");
+    let mut observed = codes.iter().zip(labels.iter()).collect::<Vec<_>>();
+    observed.sort_unstable();
+    assert_eq!(
+        observed,
+        [
+            (Some(-17), Some("UNKNOWN")),
+            (Some(5), Some("DeactivatedStake")),
+            (Some(6), Some("VATDebit")),
+            (Some(7), Some("BlockRevenueSharing")),
+        ]
+    );
     derive_both(&cwd, &raw).await;
     let raw_path = raw.dir().to_str().unwrap();
 

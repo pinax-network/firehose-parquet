@@ -203,6 +203,11 @@ const EVM_DECIMALS: &[DecimalColumn] = &[
 ];
 
 const SOLANA_DECIMALS: &[DecimalColumn] = &[
+    decimal(
+        "blocks",
+        "block_producer_time_nanos",
+        "Unsigned Unix nanoseconds from the block footer.",
+    ),
     decimal("transactions", "fee", LAMPORTS),
     decimal("transactions", "pre_balances", LAMPORTS),
     decimal("transactions", "post_balances", LAMPORTS),

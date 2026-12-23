@@ -200,6 +200,8 @@ fn context_preserves_filtering_votes_plans_snapshots_and_flushes_in_every_encodi
                         let batch = &joined[table];
                         let suffix = if table == "messages" {
                             &["transaction_success", "version", "transaction_config"][..]
+                        } else if table == "rewards" {
+                            &["transaction_success", "reward_type_code"][..]
                         } else {
                             &["transaction_success"][..]
                         };

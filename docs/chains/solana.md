@@ -238,8 +238,20 @@ configuration outside v1, and lookups in v1. Check message support and
 signature counts before projecting a transaction. Never invent missing
 signatures or infer v0 from the version bit alone.
 
-Older roots lack the replay fields. Rebuild from Firehose into a fresh
-output root. The protected writer refuses to resume an older schema.
+Older roots lack the replay fields. This includes pilot roots that already
+have ordered signatures but lack producer time or numeric reward codes.
+Rebuild from the original source into a fresh output root. Keep all inputs
+for a snapshot on the same schema. The writer refuses to resume older roots
+and the snapshot reader rejects them.
+
+## Producer time
+
+`blocks.block_producer_time_nanos` holds the optional unsigned Unix time in
+nanoseconds from the [Solana block footer](https://github.com/streamingfast/firehose-solana/blob/ff8be827e15984597792401b8650e6aaca0843ea/proto/sf/solana/type/v1/type.proto).
+Delta stores it as `decimal(20,0)`. Zero is a reported value. A block without
+a footer has null here. Keep using `block_time` for the chain timestamp and
+the original routing date for partitions. The current SVM adapter has no
+producer time field, so this value is available in Raw only.
 
 ## Payloads and account indices
 
@@ -306,10 +318,14 @@ order or remove replay duplicates.
 
 ## Reward indices
 
-The Raw mapper records reward kinds outside its protobuf enum as `UNKNOWN`.
-This loses the original number. Core and Protocols map that marker to
-`Unspecified` in memory. Neither derives transfer or trade evidence from
-reward kinds. A reward-specific consumer would need the original value.
+`rewards.reward_type_code` retains the original signed protobuf number for
+both transaction and block rewards. `reward_type` displays the name, including
+`DeactivatedStake` (5), `VATDebit` (6) and `BlockRevenueSharing` (7).
+Unrecognized numbers keep the label `UNKNOWN` and remain distinct from
+`Unspecified` (0). Core and Protocols check the label against the number
+and pass the number through even when SVM cannot name it. Neither uses
+reward kinds as evidence for transfers or swaps. An old `UNKNOWN` label
+alone cannot establish the original number.
 
 `rewards.reward_index` is a zero-based index within one block envelope. Rewards
 from included transactions are numbered in transaction order and in each

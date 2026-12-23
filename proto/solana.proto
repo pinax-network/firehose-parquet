@@ -19,6 +19,10 @@ message Block {
 
   // StreamingFast additions
   uint64 slot = 20;
+
+  // Leader's Unix timestamp in nanoseconds when a block footer supplies it.
+  // Absent on older blocks. This is separate from block_time.
+  optional uint64 block_producer_time_nanos = 21;
 }
 
 message ConfirmedTransaction {
@@ -144,6 +148,9 @@ enum RewardType {
   Rent = 2;
   Staking = 3;
   Voting = 4;
+  DeactivatedStake = 5;
+  VATDebit = 6;
+  BlockRevenueSharing = 7;
 }
 
 message Reward {

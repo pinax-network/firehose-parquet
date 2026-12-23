@@ -551,6 +551,8 @@ fn appended_columns(kind: ChainKind, table: &str) -> &'static [&'static str] {
     match (kind, table) {
         (ChainKind::Solana, "transactions" | "vote_transactions") => &["extra_signatures"],
         (ChainKind::Solana, "messages") => &["version", "transaction_config"],
+        (ChainKind::Solana, "blocks") => &["block_producer_time_nanos"],
+        (ChainKind::Solana, "rewards") => &["reward_type_code"],
         (ChainKind::Near, "receipts") => &["success_receipt_id"],
         (ChainKind::Antelope, "transactions") => &["transaction_success"],
         (ChainKind::Antelope, "actions" | "db_ops") => {
@@ -824,8 +826,8 @@ async fn a_hypercore_derivation_version_change_alone_is_refused_on_resume() {
     assert_schema_change_refused(first, second, semantics(&current)).await;
 }
 
-/// An old Solana root has counts but no extra signatures or explicit version
-/// metadata. Even without a vote table, the new writer must refuse it.
+/// Refuse the original layout and the intermediate layout with ordered
+/// signatures and explicit versions, with or without vote sidecars.
 #[tokio::test]
 async fn solana_resume_refuses_roots_without_replay_fields() {
     use arrow::record_batch::RecordBatch;
@@ -833,7 +835,12 @@ async fn solana_resume_refuses_roots_without_replay_fields() {
     use std::collections::HashMap;
 
     let kind = ChainKind::Solana;
-    let delta_types = kind.profile().delta_types();
+    let (nanos, previous_decimals) = SOLANA_DECIMALS.split_first().unwrap();
+    assert_eq!(
+        (nanos.table, nanos.column),
+        ("blocks", "block_producer_time_nanos")
+    );
+    let previous_types = DeltaTypes::new(previous_decimals);
     for with_votes in [false, true] {
         let mut mapper = kind.create_mapper(MapperOptions {
             with_votes,
@@ -843,34 +850,42 @@ async fn solana_resume_refuses_roots_without_replay_fields() {
             include_failed_transactions: true,
         });
         let current = mapper.flush().unwrap();
-        let previous = current
-            .iter()
-            .map(|(table, batch)| {
-                let kept = batch.num_columns() - appended_columns(kind, table).len();
-                (
-                    table.clone(),
-                    batch.project(&(0..kept).collect::<Vec<_>>()).unwrap(),
-                )
-            })
-            .collect();
-        let declared = mapper.table_names();
-        let semantics = |batches: &HashMap<String, RecordBatch>| MapperSemantics {
-            chain: "solana".into(),
-            family: BlockFamily::Solana,
-            bytes_encoding: "base58".into(),
-            extended: false,
-            with_votes,
-            include_failed_transactions: true,
-            tables: declare_inventory(batches, &declared, &delta_types).unwrap(),
-            data_schemas: declare_data_schemas(batches, &declared, &delta_types).unwrap(),
-            delta_types,
-        };
-        assert_schema_change_refused(
-            semantics(&previous),
-            semantics(&current),
-            semantics(&previous),
-        )
-        .await;
+        for before_signatures in [false, true] {
+            let previous = current
+                .iter()
+                .map(|(table, batch)| {
+                    let kept =
+                        if before_signatures || matches!(table.as_str(), "blocks" | "rewards") {
+                            batch.num_columns() - appended_columns(kind, table).len()
+                        } else {
+                            batch.num_columns()
+                        };
+                    (
+                        table.clone(),
+                        batch.project(&(0..kept).collect::<Vec<_>>()).unwrap(),
+                    )
+                })
+                .collect();
+            let declared = mapper.table_names();
+            let semantics =
+                |batches: &HashMap<String, RecordBatch>, delta_types: DeltaTypes| MapperSemantics {
+                    chain: "solana".into(),
+                    family: BlockFamily::Solana,
+                    bytes_encoding: "base58".into(),
+                    extended: false,
+                    with_votes,
+                    include_failed_transactions: true,
+                    tables: declare_inventory(batches, &declared, &delta_types).unwrap(),
+                    data_schemas: declare_data_schemas(batches, &declared, &delta_types).unwrap(),
+                    delta_types,
+                };
+            assert_schema_change_refused(
+                semantics(&previous, previous_types),
+                semantics(&current, kind.profile().delta_types()),
+                semantics(&previous, previous_types),
+            )
+            .await;
+        }
     }
 }
 
@@ -1083,26 +1098,27 @@ fn each_later_family_reproduces_its_own_pinned_digests() {
     }
 }
 
-// Solana appends extra signatures, message version and configuration.
+// Solana appends extra signatures, message version and configuration,
+// optional producer time and the signed reward code.
 // Only the aggregates that include Solana change. The pre-#550 projection
 // and standalone EVM, SEC and HyperCore pins are unaffected.
 const DELTA_DATA_SCHEMA_DIGEST: &str =
-    "f493907defc2d214e70fe3df1dc97acbae12fb1dbec0b7b36a40dc3ace4e8f36";
+    "1a29019a59b2dd4f74b4410deaa41509456ffef1d0ca314ecd3bcea090bd759d";
 
 const CURRENT_SCHEMA_DIGEST: &str =
-    "b48bfefad4d1b726dba717f9f8f8860def9f18c6acd2b3f4f7efec7216a586ba";
+    "987b92d755d9ad34b6c2642ba1089c96e058b005b8fb62f1280f1a5dbea03474";
 
 const FINAL_ONLY_SCHEMA_DIGEST: &str =
-    "8e1cbaecfdeed904f1824fe32bf98390f9b3d77f2c3410711f1781fdc1ec5bfc";
+    "77cc3b7dfb331722003b71656eb1373a7ff32f35be324505996b97296ed0c9af";
 
 const PRE_550_SCHEMA_DIGEST_WITHOUT_RESTRUCTURED: &str =
     "f296ef1d43af904976c642bd39aa77ac9a44e309f3252f75057b0823706944d8";
 
 const PRE_SEC_SCHEMA_DIGEST: &str =
-    "aa5be33d84d727c0e7e61f110d7a0872854829b555beb120ac06bdc38a7710d6";
+    "0673f257abd2dfadf7a53a7f8ea6be4a53ee48825dbaa37d3b45fbede0daf1a7";
 
 const PRE_SEC_DELTA_DATA_SCHEMA_DIGEST: &str =
-    "cedbb81edfc622b72b628354d9adb352c119fc7db567388ef20f02f80655fc7f";
+    "78fc2c27f33fb5a09f39c3b023b79473fbc0c6fa1d72ff3a3a3300f9f165083a";
 
 /// The HyperCore schemas (`docs/chains/hypercore.md`), derivation version 1.
 const HYPERCORE_SCHEMA_DIGEST: &str =

@@ -15,12 +15,12 @@ Generated from the `solana` mapper; do not edit by hand. Regenerate with `cargo 
 
 | Table | Columns (without `fork_step`, `stream_ordinal`) | Written |
 |---|---|---|
-| [`blocks`](#blocks) | 15 | Always. |
+| [`blocks`](#blocks) | 16 | Always. |
 | [`transactions`](#transactions) | 22 | Always. |
 | [`vote_transactions`](#vote_transactions) | 22 | Votes only: omitted with `--without-votes`. |
 | [`messages`](#messages) | 21 | Always. |
 | [`instructions`](#instructions) | 19 | Always. |
-| [`rewards`](#rewards) | 17 | Always. |
+| [`rewards`](#rewards) | 18 | Always. |
 | [`token_balances`](#token_balances) | 20 | Always. |
 | [`account_lookups`](#account_lookups) | 14 | Always. |
 
@@ -45,6 +45,7 @@ Generated from the `solana` mapper; do not edit by hand. Regenerate with `cargo 
 | `num_rewards` | `long` | no | |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
+| `block_producer_time_nanos` | `decimal(20,0)` | yes | Leader time in Unix nanoseconds from the block footer. Null when absent. Separate from block_time and partition routing. |
 
 ## `transactions`
 
@@ -178,13 +179,14 @@ Same columns as `transactions`.
 | `pubkey` | `string` | no | |
 | `lamports` | `long` | no | |
 | `post_balance` | `decimal(20,0)` | no | |
-| `reward_type` | `string` | no | |
+| `reward_type` | `string` | no | Protobuf label, or UNKNOWN when the number is unrecognized. See reward_type_code. |
 | `commission` | `string` | yes | |
 | `source` | `string` | no | `block` for block-level rewards, `transaction` for per-transaction rewards. |
 | `transaction_index` | `long` | yes | Original transaction position for a transaction reward. Null for a block reward. |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
 | `transaction_success` | `boolean` | yes | Outcome of the parent transaction. An inner call can still fail. |
+| `reward_type_code` | `integer` | no | Original signed protobuf enum number, including unknown values. |
 
 ## `token_balances`
 
@@ -245,7 +247,7 @@ The mapper builds Arrow types; every flush maps them onto the Delta types above 
 | Mapper Arrow type | Delta type | Conversion | Columns |
 |---|---|---|---|
 | `UInt64` | `long` | checked: a value above 9,223,372,036,854,775,807 (`i64::MAX`) refuses the flush before anything is written | `block_num`; `parent_num`; `lib_num`; `slot`; `parent_slot` (`blocks`); `block_height` (`blocks`); `stream_ordinal`; `compute_units_consumed` (`transactions`, `vote_transactions`); `cost_units` (`transactions`, `vote_transactions`) |
-| `UInt64` | `decimal(20,0)` | exact: every 64-bit unsigned value fits (currency amounts, and values a sender or signer chooses without a range check) | `fee` (`transactions`, `vote_transactions`); `post_balance` (`rewards`) |
+| `UInt64` | `decimal(20,0)` | exact: every 64-bit unsigned value fits (currency amounts, and values a sender or signer chooses without a range check) | `block_producer_time_nanos` (`blocks`); `fee` (`transactions`, `vote_transactions`); `post_balance` (`rewards`) |
 | `List<UInt64>` | `array<decimal(20,0)>` | exact: every 64-bit unsigned value fits (currency amounts, and values a sender or signer chooses without a range check) | `pre_balances` (`transactions`, `vote_transactions`); `post_balances` (`transactions`, `vote_transactions`) |
 | `UInt32` | `long` | lossless | `num_transactions` (`blocks`); `num_rewards` (`blocks`); `transaction_index` (every table but `blocks`); `num_signatures` (`transactions`, `vote_transactions`); `message_index` (`messages`); `num_required_signatures` (`messages`); `num_readonly_signed_accounts` (`messages`); `num_readonly_unsigned_accounts` (`messages`); `version` (`messages`); `instruction_index` (`instructions`); `program_id_index` (`instructions`); `inner_index` (`instructions`); `stack_height` (`instructions`); `parent_instruction_index` (`instructions`); `inner_instruction_index` (`instructions`); `reward_index` (`rewards`); `balance_index` (`token_balances`); `account_index` (`token_balances`); `decimals` (`token_balances`); `lookup_index` (`account_lookups`) |
 | `List<non-null UInt8>` | `array<non-null short>` | lossless | `accounts` (`instructions`); `writable_indexes` (`account_lookups`); `readonly_indexes` (`account_lookups`) |
@@ -259,6 +261,7 @@ The `UInt64` columns stored as `decimal(20,0)` instead of a checked `long` (`Cha
 
 | Column | Why not a checked `long` |
 |---|---|
+| `blocks.block_producer_time_nanos` | Unsigned Unix nanoseconds from the block footer. |
 | `transactions.fee` | lamports: a currency amount |
 | `transactions.pre_balances` | lamports: a currency amount |
 | `transactions.post_balances` | lamports: a currency amount |

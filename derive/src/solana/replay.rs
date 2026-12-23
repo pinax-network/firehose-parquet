@@ -5,8 +5,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{bail, ensure, Context, Result};
-use buffa::{Enumeration, Message};
+use buffa::Message;
 use dex_pools::solana::pb::sf::solana::r#type::v1 as pb;
+use firehose_protos::solana::RewardType as RawRewardType;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -69,17 +70,24 @@ struct Group<'a> {
 }
 
 fn reward(r: &Value) -> Result<pb::Reward> {
-    // Raw v1 collapses newer enum values to the literal UNKNOWN. Neither
-    // transfer nor DEX projections consume this field. Do not guess a kind.
-    let kind = match field(r, "reward_type")? {
-        "UNKNOWN" => pb::RewardType::Unspecified,
-        name => pb::RewardType::from_proto_name(name).context("unknown Raw reward type")?,
-    };
+    // Raw and the native SVM adapter may know different sets of enum variants.
+    // Validate the display label against the mapper's proto. Buffa retains the
+    // original wire number even for variants the adapter cannot name yet.
+    let code: i32 = field(r, "reward_type_code")?;
+    let label = field::<&str>(r, "reward_type")?;
+    // The first v1 writer knew 0..=7. Later proto updates must still read
+    // UNKNOWN for other numbers preserved by that writer.
+    let earlier_unknown = label == "UNKNOWN" && !(0..=7).contains(&code);
+    ensure!(
+        earlier_unknown
+            || RawRewardType::try_from(code).is_ok_and(|kind| kind.as_str_name() == label),
+        "Raw reward type disagrees with code {code}"
+    );
     Ok(pb::Reward {
         pubkey: field(r, "pubkey")?,
         lamports: field(r, "lamports")?,
         post_balance: field(r, "post_balance")?,
-        reward_type: kind.into(),
+        reward_type: code.into(),
         commission: field::<Option<String>>(r, "commission")?.unwrap_or_default(),
         ..Default::default()
     })
@@ -358,6 +366,10 @@ pub(super) fn reconstruct(rows: &BTreeMap<String, Vec<Value>>, date: &str) -> Re
     let [h] = rows.get("blocks").context("missing Raw block")?.as_slice() else {
         bail!("expected exactly one Raw block at a slot");
     };
+    // Producer nanoseconds are Raw-only until the SVM block model supports
+    // tag 21. Validate the nullable value without substituting it for block
+    // time or changing the partition date supplied by the Delta log.
+    let _producer_time_nanos: Option<u64> = field(h, "block_producer_time_nanos")?;
     let seconds = field::<Option<i64>>(h, "block_time")?;
     let timestamp = seconds
         .map(|s| s.checked_mul(1_000_000).context("block timestamp overflow"))
@@ -489,7 +501,7 @@ mod tests {
                 "blocks".into(),
                 vec![json!({
                     "parent_slot":6, "blockhash":id, "previous_blockhash":id, "block_time":null,
-                    "block_height":4,"num_transactions":8,"num_rewards":1
+                    "block_height":4,"block_producer_time_nanos":null,"num_transactions":8,"num_rewards":1
                 })],
             ),
             (
@@ -521,7 +533,7 @@ mod tests {
             (
                 "rewards".into(),
                 vec![json!({
-                    "reward_index":0,"pubkey":id,"lamports":1,"post_balance":u64::MAX,"reward_type":"Fee","commission":null,
+                    "reward_index":0,"pubkey":id,"lamports":1,"post_balance":u64::MAX,"reward_type":"Fee","reward_type_code":1,"commission":null,
                     "source":"block","transaction_index":null,"transaction_success":null
                 })],
             ),
@@ -622,14 +634,61 @@ mod tests {
     }
 
     #[test]
-    fn mapper_unknown_rewards_do_not_prevent_transfers_or_swaps() {
-        let mut input = slot();
-        input.get_mut("rewards").unwrap()[0]["reward_type"] = json!("UNKNOWN");
-        let replay = reconstruct(&input, "2026-12-20").unwrap();
-        assert_eq!(
-            replay.block.rewards[0].reward_type.as_known(),
-            Some(pb::RewardType::Unspecified)
-        );
+    fn replay_preserves_reward_codes_even_beyond_the_svm_enum() {
+        for (code, label) in [
+            (0, "Unspecified"),
+            (5, "DeactivatedStake"),
+            (6, "VATDebit"),
+            (7, "BlockRevenueSharing"),
+            (8, "UNKNOWN"),
+            (i32::MAX, "UNKNOWN"),
+            (i32::MIN, "UNKNOWN"),
+        ] {
+            let mut input = slot();
+            let rewards = input.get_mut("rewards").unwrap();
+            rewards[0]["reward_type"] = json!(label);
+            rewards[0]["reward_type_code"] = json!(code);
+            let mut tx_reward = rewards[0].clone();
+            tx_reward["source"] = json!("transaction");
+            tx_reward["transaction_index"] = json!(5);
+            tx_reward["transaction_success"] = json!(true);
+            rewards[0]["reward_index"] = json!(1);
+            rewards.push(tx_reward);
+            let replay = reconstruct(&input, "2026-12-20").unwrap();
+            let block = replay.block;
+            assert_eq!(block.rewards[0].reward_type.to_i32(), code);
+            assert_eq!(
+                block.transactions[0].meta.rewards[0].reward_type.to_i32(),
+                code
+            );
+        }
+    }
+
+    #[test]
+    fn producer_time_never_fills_missing_block_time_or_changes_the_date() {
+        for nanos in [None, Some(0), Some(u64::MAX)] {
+            let mut input = slot();
+            input.get_mut("blocks").unwrap()[0]["block_producer_time_nanos"] = json!(nanos);
+            let replay = reconstruct(&input, "2026-12-20").unwrap();
+            assert_eq!(replay.date, "2026-12-20");
+            assert_eq!(replay.timestamp, None);
+            assert!(!replay.block.block_time.is_set());
+        }
+    }
+
+    #[test]
+    fn missing_raw_columns_cannot_silently_replay_as_null_or_unspecified() {
+        for (name, column) in [
+            ("blocks", "block_producer_time_nanos"),
+            ("rewards", "reward_type_code"),
+        ] {
+            let mut input = slot();
+            input.get_mut(name).unwrap()[0]
+                .as_object_mut()
+                .unwrap()
+                .remove(column);
+            assert!(reconstruct(&input, "2026-12-20").is_err());
+        }
     }
 
     #[test]
@@ -651,7 +710,12 @@ mod tests {
     fn malformed_rows_cannot_supply_invocation_evidence() {
         for (table, column, value) in [
             ("blocks", "block_time", json!(i64::MAX)),
+            ("blocks", "block_producer_time_nanos", json!(-1)),
             ("rewards", "reward_type", json!("corrupt")),
+            ("rewards", "reward_type", json!("UNKNOWN")),
+            ("rewards", "reward_type_code", json!(5)),
+            ("rewards", "reward_type_code", json!(i64::MAX)),
+            ("rewards", "reward_type_code", Value::Null),
             ("messages", "block_id", json!("other")),
             ("messages", "transaction_index", json!(3)),
             ("transactions", "extra_signatures", json!([])),

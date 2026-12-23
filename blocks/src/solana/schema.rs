@@ -38,6 +38,11 @@ pub fn blocks_schema(
         Field::new("num_rewards", DataType::UInt32, false),
     ]);
     push_fork_step_field(&mut fields, include_fork_step);
+    fields.push(Field::new(
+        "block_producer_time_nanos",
+        DataType::UInt64,
+        true,
+    ));
     Schema::new(fields)
 }
 
@@ -162,6 +167,7 @@ pub fn rewards_schema(
     ]);
     push_fork_step_field(&mut fields, include_fork_step);
     fields.push(Field::new("transaction_success", DataType::Boolean, true));
+    fields.push(Field::new("reward_type_code", DataType::Int32, false));
     Schema::new(fields)
 }
 

@@ -28,7 +28,8 @@
 #![allow(dead_code)]
 
 use arrow::array::{
-    Array, Date32Array, Decimal128Array, Int64Array, RecordBatch, TimestampMicrosecondArray,
+    Array, Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch,
+    TimestampMicrosecondArray,
 };
 use deltalake_core::checkpoints::create_checkpoint;
 use deltalake_core::operations::vacuum::VacuumMode;
@@ -466,7 +467,7 @@ pub fn int64<'a>(batch: &'a RecordBatch, column: &str) -> &'a Int64Array {
         .unwrap_or_else(|| panic!("{column} is not Int64"))
 }
 
-/// The minimum of an `Int64`, `decimal(p,s)` or `date` column over
+/// The minimum of an `Int32`, `Int64`, `decimal(p,s)` or `date` column over
 /// `batches`, as text: digits (with `s` decimals), or `YYYY-MM-DD`.
 pub fn minimum(batches: &[(String, RecordBatch)], column: &str) -> Option<String> {
     let mut minimum: Option<i128> = None;
@@ -475,6 +476,8 @@ pub fn minimum(batches: &[(String, RecordBatch)], column: &str) -> Option<String
     for (_, batch) in batches {
         let array = batch.column_by_name(column).unwrap();
         let found = if let Some(values) = array.as_any().downcast_ref::<Int64Array>() {
+            arrow::compute::min(values).map(i128::from)
+        } else if let Some(values) = array.as_any().downcast_ref::<Int32Array>() {
             arrow::compute::min(values).map(i128::from)
         } else if let Some(values) = array.as_any().downcast_ref::<Decimal128Array>() {
             scale = Some(values.scale());

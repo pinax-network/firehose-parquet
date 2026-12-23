@@ -6,7 +6,7 @@ use arrow::datatypes::{Int32Type, Schema};
 use arrow::record_batch::RecordBatch;
 use firehose_parquet::encode::{decode_base58, BytesColumn, BytesListColumn, EncodeBytes};
 use firehose_parquet::traits::{
-    append_fork_step, est_bin, est_bool, est_f64, est_fork_step, est_i64, est_list_bin,
+    append_fork_step, est_bin, est_bool, est_f64, est_fork_step, est_i32, est_i64, est_list_bin,
     est_list_str, est_list_u64, est_str, est_u32, est_u64, estimated_dictionary_index_bytes,
     finish_fork_step, fork_step_builder, BlockIdentity, BlockMapper, CanonicalBuilder,
     ForkStepBuilder, PreparedIdentity, StreamEvent,
@@ -257,6 +257,9 @@ impl SolanaBlockMapper {
             .num_rewards
             .append_value(block.rewards.len() as u32);
         append_fork_step(&mut self.blocks.fork_step, fork_step);
+        self.blocks
+            .block_producer_time_nanos
+            .append_option(block.block_producer_time_nanos);
 
         // Each accepted block envelope owns its reward numbering, independent
         // of earlier buffered blocks or mapper flushes. Preserve source order:
@@ -578,6 +581,9 @@ impl SolanaBlockMapper {
         self.rewards
             .reward_type
             .append_value(reward_type_text(reward.reward_type));
+        self.rewards
+            .reward_type_code
+            .append_value(reward.reward_type);
         if reward.commission.is_empty() {
             self.rewards.commission.append_null();
         } else {
@@ -709,6 +715,7 @@ impl BlockMapper for SolanaBlockMapper {
             + est_i64(&self.blocks.block_time)
             + est_u32(&self.blocks.num_transactions)
             + est_u32(&self.blocks.num_rewards)
+            + est_u64(&self.blocks.block_producer_time_nanos)
             + est_fork_step(&self.blocks.fork_step);
         let transactions = self.transactions.estimated_bytes();
         let vote_transactions = match self.vote_transactions {
@@ -752,6 +759,7 @@ impl BlockMapper for SolanaBlockMapper {
             + est_i64(&self.rewards.lamports)
             + est_u64(&self.rewards.post_balance)
             + estimated_dictionary_index_bytes(self.rewards.reward_type.len())
+            + est_i32(&self.rewards.reward_type_code)
             + est_str(&self.rewards.commission)
             + est_str(&self.rewards.source)
             + est_u32(&self.rewards.transaction_index)
@@ -818,6 +826,7 @@ struct BlocksBuilder {
     block_time: Int64Builder,
     num_transactions: UInt32Builder,
     num_rewards: UInt32Builder,
+    block_producer_time_nanos: UInt64Builder,
     fork_step: Option<ForkStepBuilder>,
 }
 
@@ -833,6 +842,7 @@ impl BlocksBuilder {
             block_time: Int64Builder::new(),
             num_transactions: UInt32Builder::new(),
             num_rewards: UInt32Builder::new(),
+            block_producer_time_nanos: UInt64Builder::new(),
             fork_step: fork_step_builder(include_fork_step),
         }
     }
@@ -850,6 +860,7 @@ impl BlocksBuilder {
             Arc::new(self.num_rewards.finish()) as Arc<dyn Array>,
         ]);
         finish_fork_step(&mut self.fork_step, &mut columns);
+        columns.push(Arc::new(self.block_producer_time_nanos.finish()) as Arc<dyn Array>);
         Ok(RecordBatch::try_new(Arc::new(schema.clone()), columns)?)
     }
 }
@@ -1072,6 +1083,7 @@ struct RewardsBuilder {
     lamports: Int64Builder,
     post_balance: UInt64Builder,
     reward_type: StringDictionaryBuilder<Int32Type>,
+    reward_type_code: Int32Builder,
     commission: StringBuilder,
     source: StringBuilder,
     transaction_index: UInt32Builder,
@@ -1090,6 +1102,7 @@ impl RewardsBuilder {
             lamports: Int64Builder::new(),
             post_balance: UInt64Builder::new(),
             reward_type: StringDictionaryBuilder::new(),
+            reward_type_code: Int32Builder::new(),
             commission: StringBuilder::new(),
             source: StringBuilder::new(),
             transaction_index: UInt32Builder::new(),
@@ -1112,6 +1125,7 @@ impl RewardsBuilder {
         ]);
         finish_fork_step(&mut self.fork_step, &mut columns);
         columns.push(Arc::new(self.transaction_success.finish()) as Arc<dyn Array>);
+        columns.push(Arc::new(self.reward_type_code.finish()) as Arc<dyn Array>);
         Ok(RecordBatch::try_new(Arc::new(schema.clone()), columns)?)
     }
 }
@@ -1267,6 +1281,7 @@ pub(crate) mod tests {
             blockhash: make_test_solana_hash(0x01),
             previous_blockhash: make_test_solana_hash(0x02),
             block_height: Some(solana::BlockHeight { block_height: slot }),
+            block_producer_time_nanos: None,
             block_time: Some(solana::UnixTimestamp {
                 timestamp: 1_700_000_000 + slot as i64,
             }),
@@ -1358,6 +1373,70 @@ pub(crate) mod tests {
                 reward_type: 1,
                 commission: String::new(),
             }],
+        }
+    }
+
+    #[test]
+    fn producer_time_and_signed_reward_codes_survive_wire_decode_and_flush() {
+        let mut mapper = SolanaBlockMapper::new(false, false, EncodeBytes::Binary, false, false);
+        // Append upstream tag 21 (wire type 0) independently of the generated
+        // encoder. Explicit zero must stay distinct from an absent footer.
+        for (slot, footer, tx_code, block_code) in [
+            (100, &[][..], 5, 6),
+            (101, &[0xa8, 0x01, 0x00], 7, i32::MIN),
+            (
+                102,
+                &[
+                    0xa8, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01,
+                ],
+                i32::MAX,
+                0,
+            ),
+        ] {
+            let mut block = make_test_block(slot);
+            block.block_time = None;
+            block.transactions[0].meta.as_mut().unwrap().rewards[0].reward_type = tx_code;
+            block.rewards[0].reward_type = block_code;
+            let mut bytes = block.encode_to_vec();
+            bytes.extend_from_slice(footer);
+            mapper
+                .map_block(&bytes, &BlockIdentity::default(), StreamEvent::default())
+                .unwrap();
+        }
+        let batches = mapper.flush().unwrap();
+        let blocks = &batches["blocks"];
+        let times = blocks
+            .column_by_name("block_producer_time_nanos")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<UInt64Array>()
+            .unwrap();
+        assert_eq!(
+            times.iter().collect::<Vec<_>>(),
+            [None, Some(0), Some(u64::MAX)]
+        );
+        assert_eq!(blocks.column_by_name("block_time").unwrap().null_count(), 3);
+
+        let rewards = &batches["rewards"];
+        let codes = rewards
+            .column_by_name("reward_type_code")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        assert_eq!(codes.values().as_ref(), &[5, 6, 7, i32::MIN, i32::MAX, 0]);
+        for (row, name) in [
+            "DeactivatedStake",
+            "VATDebit",
+            "BlockRevenueSharing",
+            "UNKNOWN",
+            "UNKNOWN",
+            "Unspecified",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(get_string_value(rewards, "reward_type", row), *name);
         }
     }
 
@@ -2146,6 +2225,7 @@ pub(crate) mod tests {
             block_time: None,
             transactions: vec![],
             rewards: vec![],
+            block_producer_time_nanos: None,
         };
         let block_bytes = prost::Message::encode_to_vec(&block);
         let mut mapper = SolanaBlockMapper::new(false, false, EncodeBytes::Binary, false, false);
@@ -2179,20 +2259,24 @@ pub(crate) mod tests {
         let batches = mapper.flush().unwrap();
         let blocks_batch = &batches["blocks"];
         // `stream_ordinal` directly follows `fork_step` and carries the event ordinal.
-        let last_col = blocks_batch.num_columns() - 2;
-        assert_eq!(blocks_batch.schema().field(last_col).name(), "fork_step");
+        let fork_index = blocks_batch.num_columns() - 3;
         assert_eq!(
-            blocks_batch.schema().field(last_col + 1).name(),
+            blocks_batch.schema().field(fork_index + 2).name(),
+            "block_producer_time_nanos"
+        );
+        assert_eq!(blocks_batch.schema().field(fork_index).name(), "fork_step");
+        assert_eq!(
+            blocks_batch.schema().field(fork_index + 1).name(),
             "stream_ordinal"
         );
         let ordinals = blocks_batch
-            .column(last_col + 1)
+            .column(fork_index + 1)
             .as_any()
             .downcast_ref::<arrow::array::UInt64Array>()
             .unwrap();
         assert_eq!(ordinals.value(0), 1);
         let fork_col = blocks_batch
-            .column(last_col)
+            .column(fork_index)
             .as_any()
             .downcast_ref::<StringArray>()
             .unwrap();

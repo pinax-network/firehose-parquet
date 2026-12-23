@@ -226,6 +226,7 @@ fn value(array: &ArrayRef, i: usize) -> Result<Value> {
     }
     Ok(match array.data_type() {
         DataType::Int64 => get!(Int64Array).into(),
+        DataType::Int32 => get!(Int32Array).into(),
         DataType::Int16 => get!(Int16Array).into(),
         DataType::Boolean => get!(BooleanArray).into(),
         DataType::Timestamp(deltalake_core::arrow::datatypes::TimeUnit::Microsecond, _) => {
@@ -317,6 +318,23 @@ impl Reader<'_> {
 mod tests {
     use super::*;
     use crate::source::FileOrder::{Part, Tagged};
+
+    #[test]
+    fn signed_reward_codes_and_optional_producer_nanos_are_lossless() {
+        let codes: ArrayRef = std::sync::Arc::new(Int32Array::from(vec![i32::MIN, 0, i32::MAX]));
+        for (i, code) in [i32::MIN, 0, i32::MAX].into_iter().enumerate() {
+            assert_eq!(value(&codes, i).unwrap(), json!(code));
+        }
+        let nanos: ArrayRef = std::sync::Arc::new(
+            Decimal128Array::from(vec![None, Some(0), Some(i128::from(u64::MAX)), Some(-1)])
+                .with_precision_and_scale(20, 0)
+                .unwrap(),
+        );
+        assert_eq!(value(&nanos, 0).unwrap(), Value::Null);
+        assert_eq!(value(&nanos, 1).unwrap(), json!(0));
+        assert_eq!(value(&nanos, 2).unwrap(), json!(u64::MAX));
+        assert!(value(&nanos, 3).is_err());
+    }
 
     #[test]
     fn compaction_crossing_the_frontier_must_not_hide_other_in_range_rows() {
