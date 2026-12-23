@@ -54,6 +54,32 @@ position before forming any key or comparing creations with trades.
 See [transaction replay](#transaction-replay)
 before choosing a source root.
 
+### Bounded historical ingestion
+
+Use a single protected writer. Parallel backfill lanes require every height.
+For finalized `solana-mainnet-beta`, ingestion checks the parent slot and ID
+against the last accepted event, including after a restart. The first
+produced slot may follow the requested start if its parent predates that
+start. Starting at zero requires genesis. Only finalized events qualify.
+A skipped slot contributes no synthetic row.
+
+Choose an exclusive bound one past an observed finalized slot. Keep the
+original start and location when extending it. For example, after confirming
+slot 2047 is available, run
+
+```sh
+fireparq build --network solana-mainnet-beta --block-type solana \
+  --start-block 0 --stop-block 2048 --final-blocks-only=true \
+  --without-votes --include-failed-transactions --output /data/solana-raw
+```
+
+Repeating the same completed bound is a no-op. A missing final slot leaves a
+durable prefix and an unsuccessful command. See [resume semantics](../cursor-and-resume.md#start-and-stop-blocks).
+Before the first observed time, the genesis fallback routes rows to
+`date=2020-03-16`. The actual timestamp remains null. An early range
+containing only standalone votes can legitimately leave all transaction
+tables empty.
+
 ### Writing a snapshot
 
 Start with a finalized Solana mainnet Raw v1 root on disk or S3. Give each
@@ -104,10 +130,10 @@ the observation position across account closure and reuse.
 
 ### Protocols
 
-Use the [shared IDL readers](https://github.com/pinax-network/substreams-solana-idls/tree/883c678a7d86404034c82e704b46ebeb63ba2506)
-and the [reviewed SVM source](https://github.com/pinax-network/substreams-svm/tree/39e725c2ce09540e2230ddcdd9b82e3be3b43091)
+Use the [shared IDL readers](https://github.com/pinax-network/substreams-solana-idls/tree/5fe48e81c80fbcaa4385c654e8da7c67e173dfa0)
+and the [reviewed SVM source](https://github.com/pinax-network/substreams-svm/tree/1a558ef242b0723cd68abe7dee53d67022325a94)
 for the native projections. The
-[v0.2.0 pool package](https://github.com/pinax-network/substreams-svm/releases/tag/dex-swaps-pools-v0.2.0)
+[v0.3.0 pool package](https://github.com/pinax-network/substreams-svm/releases/tag/dex-swaps-pools-v0.3.0)
 emits store identities. Replay requires the native swap and pool projections
 with their invocation and creation evidence.
 
@@ -119,7 +145,9 @@ with their invocation and creation evidence.
    Join `pool_assets` on `(block_id, transaction_index, raw_instruction_index, pool)`
    and order by `asset_index`. Check `is_native` to distinguish native
    SOL from wrapped SOL. Store only the first trusted creation in `pools`.
-   Leave `initiator` unknown unless the initializer identifies it.
+   `initiator` records a signed, venue-specific role in a verified outer
+   instruction. A CPI, a funder alone or an unsupported role leaves it null.
+   The fee payer is a separate field.
 3. Use the same pinned coverage range for the registry, candidate decisions
    and `swaps`. Recompute them together when historical evidence changes.
    An earlier inner index alone cannot prove a call had finished before
@@ -127,6 +155,11 @@ with their invocation and creation evidence.
    inspectable in `swap_candidates`. Only accepted venue legs reach
    `swaps`. Never sum both tables. These amounts measure raw units,
    with no USD conversion.
+4. For each direction, use the matching `input_decimals` or `output_decimals`
+   only when present. The corresponding source records native SOL, wrapped
+   SOL, a scale at creation or a matching SPL mint and program observed in
+   this transaction. Conflicts and unavailable evidence leave the scale null.
+   Later swaps never fill earlier creation metadata.
 
 Reconcile candidate counts by venue before any cutover.
 Require the accepted candidate keys to equal the keys in `swaps`. A missing

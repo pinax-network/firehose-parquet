@@ -205,8 +205,7 @@ impl AcceptedFrontier {
         self.digest = fresh_digest();
         Ok(())
     }
-    #[cfg(test)]
-    pub fn unresolved_events(&self) -> usize {
+    pub(super) fn unresolved_events(&self) -> usize {
         self.received.len()
     }
 

@@ -93,7 +93,7 @@ The row key is `(block_id, transaction_index, raw_instruction_index, pool)`.
 | `evidence_instruction_index` | `long` | yes | `SVM.Creation.evidence` | Outer index of a supporting event instruction. |
 | `evidence_inner_instruction_index` | `long` | yes | `SVM.Creation.evidence` | Inner event index within that outer instruction. |
 | `log_index` | `long` | yes | `SVM.Creation.evidence` | Original transaction log offset for log evidence only. |
-| `initiator` | `string` | yes | `Derived.initiator` | Principal proven by a venue-specific initializer. Leave null when only a payer or signer is known. |
+| `initiator` | `string` | yes | `SVM.Creation.initiator` | Signer in the venue's top-level creation role. May differ from fee payer and economic owner. Null for inner calls or unproven roles. |
 | `date` | `date` (partition) | no | Raw partition | Routing date in the Delta log. |
 
 ## `pool_assets`
@@ -158,7 +158,7 @@ The row key is `(pool)`.
 | `evidence_instruction_index` | `long` | yes | `SVM.Creation.evidence` | Outer index of a supporting event instruction. |
 | `evidence_inner_instruction_index` | `long` | yes | `SVM.Creation.evidence` | Inner event index within that outer instruction. |
 | `log_index` | `long` | yes | `SVM.Creation.evidence` | Original transaction log offset for log evidence only. |
-| `initiator` | `string` | yes | `Derived.initiator` | Principal proven by a venue-specific initializer. Leave null when only a payer or signer is known. |
+| `initiator` | `string` | yes | `SVM.Creation.initiator` | Signer in the venue's top-level creation role. May differ from fee payer and economic owner. Null for inner calls or unproven roles. |
 | `created_at` | `timestamp` | yes | `transactions.timestamp` | UTC time of the accepted creation when available. |
 | `creation_tx_hash` | `string` | no | `transactions.signature` | First signature of the accepted creation transaction. |
 | `date` | `date` (partition) | no | Raw partition | Routing date in the Delta log. |
@@ -172,6 +172,8 @@ The row key is `(block_id, transaction_index, evidence_kind, evidence_index, eve
 - Creation must precede verified context by slot, original transaction index and outer instruction in that order. Inner positions alone cannot prove completion.
 - On a shared slot require identical block IDs. On a shared transaction require identical signatures. Join pools across dates.
 - The accepted keys must exactly match swap_candidates with a null exclusion_reason.
+- Decimal sources are native_sol or wrapped_sol (nine places), pool_creation, or transaction_balance for matching pre/post mint and program observations. Earlier and later trades cannot supply a scale.
+- Keep decimal places null for unavailable or conflict, including contradictory balances. Preserve the original integer amounts and never enrich creation metadata from later swaps.
 
 | Column | Delta type | Nullable | Source | Meaning |
 |---|---|---|---|---|
@@ -211,4 +213,8 @@ The row key is `(block_id, transaction_index, evidence_kind, evidence_index, eve
 | `output_is_native` | `boolean` | no | `Derived.output_is_native` | Native SOL status from the output asset of the matched creation. |
 | `creation_slot` | `long` | no | `Derived.creation_slot` | Slot of the qualifying pool creation. |
 | `creation_tx_hash` | `string` | no | `Derived.creation_tx_hash` | First signature of the qualifying creation transaction. |
+| `input_decimals` | `long` | yes | `Derived.input_decimals` | Decimal places of the input token at swap time. Zero is an observed value. |
+| `input_decimals_source` | `string` | no | `Derived.input_decimals_source` | Evidence for input_decimals or the reason it is null. |
+| `output_decimals` | `long` | yes | `Derived.output_decimals` | Decimal places of the output token at swap time. Zero is an observed value. |
+| `output_decimals_source` | `string` | no | `Derived.output_decimals_source` | Evidence for output_decimals or the reason it is null. |
 | `date` | `date` (partition) | no | Raw partition | Routing date in the Delta log. |

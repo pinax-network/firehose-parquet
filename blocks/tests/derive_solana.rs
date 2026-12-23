@@ -395,6 +395,12 @@ async fn derive_both(cwd: &Path, raw: &Root) {
     );
     let pools = batch(&protocols, "pools").await;
     assert_eq!(int64(&pools, "transaction_index").value(0), 3);
+    // SPL Token Swap declares no signed creator in this layout.
+    assert!(column::<StringArray>(&pools, "initiator").is_null(0));
+    assert_eq!(
+        column::<StringArray>(&pools, "fee_payer").value(0),
+        encode_base58(&[240; 32])
+    );
     let assets = column::<ListArray>(&pools, "assets").value(0);
     let mints = assets.as_any().downcast_ref::<StringArray>().unwrap();
     assert_eq!(mints.value(0), encode_base58(&[30; 32]));

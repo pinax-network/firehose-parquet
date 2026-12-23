@@ -1,5 +1,5 @@
 use super::*;
-use dex_pools::{solana::pb::sf::solana::r#type::v1 as pb, Creation, Token, NATIVE_SOL_MINT};
+use dex_pools::{solana::pb::sf::solana::r#type::v1 as pb, Creation};
 
 fn pos(index: u32, inner: Option<u32>) -> InstructionPosition {
     InstructionPosition {
@@ -64,6 +64,7 @@ fn observation(slot: u64) -> Observation {
                 signature: [1; 64],
                 instruction: pos(0, Some(1)),
                 evidence: EvidencePosition::Log { log_index: 3 },
+                initiator: None,
             },
         },
         index: 11,
@@ -313,4 +314,144 @@ fn raw_initializer_requires_an_actual_committed_invocation() {
     assert_eq!(pool["pool"], address([5; 32]));
     assert_eq!(pool["assets"], json!([address([9; 32]), address([10; 32])]));
     assert_eq!(pool["transaction_index"], 11);
+    assert!(pool["initiator"].is_null());
+
+    // Preserve the same account roles and a separate sponsor. Make the
+    // initializer's user wallet a required signer in the message.
+    let transaction = raw.block.transactions[0]
+        .transaction
+        .as_option_mut()
+        .unwrap();
+    transaction.signatures.push(vec![8; 64]);
+    let msg = transaction.message.as_option_mut().unwrap();
+    msg.account_keys.swap(1, 19);
+    msg.header.as_option_mut().unwrap().num_required_signatures = 2;
+    msg.instructions[0].program_id_index = 19;
+    msg.instructions[0].accounts[17] = 1;
+    let mut registry = Registry::default();
+    registry.observe(&raw).unwrap();
+    let rows = registry.project(&raw).unwrap();
+    for table in ["pool_creations", "pools"] {
+        assert_eq!(rows[table][0]["initiator"], address([19; 32]));
+        assert_eq!(rows[table][0]["fee_payer"], address([2; 32]));
+    }
+}
+
+fn balance(mint: [u8; 32], program: [u8; 32], decimals: u32) -> pb::TokenBalance {
+    pb::TokenBalance {
+        mint: address(mint),
+        program_id: address(program),
+        ui_token_amount: pb::UiTokenAmount {
+            amount: "0".into(),
+            decimals,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn swap_scale_follows_mint_direction_without_rewriting_the_pool() {
+    let mut raw = input();
+    let program = spl_transfers::TOKEN_2022_PROGRAM_ID;
+    let meta = raw.block.transactions[0].meta.as_option_mut().unwrap();
+    meta.pre_token_balances = vec![balance([6; 32], program, 0)];
+    meta.post_token_balances = meta.pre_token_balances.clone();
+    let mut first = observation(123);
+    first.pool.tokens[0].token_program = Some(program);
+    let mut registry = Registry::default();
+    registry.insert(first);
+    let tx = Transaction::new(&raw, 0).unwrap();
+    let mut rows = registry.project(&raw).unwrap();
+    let mut reversed = trade();
+    reversed.provenance = Provenance::Log {
+        log_index: 0,
+        event_index: 0,
+    };
+    std::mem::swap(
+        &mut reversed.swap.input_mint,
+        &mut reversed.swap.output_mint,
+    );
+    registry
+        .emit_swaps(&mut rows, &tx, &[trade(), reversed])
+        .unwrap();
+    assert!(rows["pool_assets"][0]["decimals"].is_null());
+    for (side, leg) in [("input", 1), ("output", 0)] {
+        let row = &rows["swaps"][leg];
+        assert_eq!(row[format!("{side}_decimals")], 0);
+        assert_eq!(
+            row[format!("{side}_decimals_source")],
+            "transaction_balance"
+        );
+        assert_eq!(row[format!("{side}_token")], address([6; 32]));
+    }
+    for (side, leg) in [("input", 0), ("output", 1)] {
+        let row = &rows["swaps"][leg];
+        assert_eq!(row[format!("{side}_decimals")], 9);
+        assert_eq!(row[format!("{side}_decimals_source")], "native_sol");
+    }
+}
+
+#[test]
+fn conflicting_amounts_or_programs_never_fill_swap_decimals() {
+    let program = spl_transfers::TOKEN_PROGRAM_ID;
+    let mint = [6; 32];
+    let matching = balance(mint, program, 6);
+    let mut malformed = matching.clone();
+    malformed.ui_token_amount.as_option_mut().unwrap().amount = "1.0".into();
+    for bad in [
+        balance(mint, program, 9),
+        balance(mint, program, 256),
+        balance(mint, spl_transfers::TOKEN_2022_PROGRAM_ID, 6),
+        malformed,
+    ] {
+        let mut raw = input();
+        let meta = raw.block.transactions[0].meta.as_option_mut().unwrap();
+        meta.pre_token_balances = vec![matching.clone()];
+        meta.post_token_balances = vec![bad];
+        let mut first = observation(122);
+        first.pool.tokens[0].token_program = Some(program);
+        let mut registry = Registry::default();
+        registry.insert(first);
+        let mut rows = Rows::new();
+        registry
+            .emit_swaps(&mut rows, &Transaction::new(&raw, 0).unwrap(), &[trade()])
+            .unwrap();
+        assert_eq!(rows["swaps"][0]["output_amount"], 2);
+        assert!(rows["swaps"][0]["output_decimals"].is_null());
+        assert_eq!(rows["swaps"][0]["output_decimals_source"], "conflict");
+        assert!(rows["swap_candidates"][0]["exclusion_reason"].is_null());
+    }
+}
+
+#[test]
+fn only_canonical_wrapped_sol_has_a_fixed_spl_scale() {
+    let program = spl_transfers::TOKEN_PROGRAM_ID;
+    let mut raw = input();
+    let absent = pb::TokenBalance {
+        mint: address([6; 32]),
+        program_id: address(program),
+        ..Default::default()
+    };
+    let meta = raw.block.transactions[0].meta.as_option_mut().unwrap();
+    meta.pre_token_balances = vec![absent, balance([7; 32], program, 8)];
+    let tx = Transaction::new(&raw, 0).unwrap();
+    let mut asset = observation(122).pool.tokens[0].clone();
+    let get = |t: &Token| tx.decimals(t, &address(t.mint));
+    asset.token_program = Some(program);
+    assert_eq!(get(&asset), (None, "unavailable"));
+    asset.decimals = Some(6);
+    assert_eq!(get(&asset), (Some(6), "pool_creation"));
+    asset.mint = [7; 32];
+    assert_eq!(get(&asset), (None, "conflict"));
+    asset.token_program = None;
+    asset.decimals = None;
+    assert_eq!(get(&asset), (None, "unavailable"));
+    asset.mint = NATIVE_SOL_MINT;
+    assert_eq!(get(&asset), (None, "unavailable"));
+    asset.token_program = Some(program);
+    assert_eq!(get(&asset), (Some(9), "wrapped_sol"));
+    asset.token_program = Some(spl_transfers::TOKEN_2022_PROGRAM_ID);
+    assert_eq!(get(&asset), (None, "conflict"));
 }

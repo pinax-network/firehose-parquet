@@ -80,7 +80,7 @@ fn creation_columns() -> Vec<super::Column> {
         optional("evidence_instruction_index", Long, "SVM.Creation.evidence", "Outer index of a supporting event instruction."),
         optional("evidence_inner_instruction_index", Long, "SVM.Creation.evidence", "Inner event index within that outer instruction."),
         optional("log_index", Long, "SVM.Creation.evidence", "Original transaction log offset for log evidence only."),
-        optional("initiator", String, "Derived.initiator", "Principal proven by a venue-specific initializer. Leave null when only a payer or signer is known."),
+        optional("initiator", String, "SVM.Creation.initiator", "Signer in the venue's top-level creation role. May differ from fee payer and economic owner. Null for inner calls or unproven roles."),
     ]);
     columns
 }
@@ -327,6 +327,30 @@ fn swaps() -> Table {
             "Derived.creation_tx_hash",
             "First signature of the qualifying creation transaction.",
         ),
+        optional(
+            "input_decimals",
+            Long,
+            "Derived.input_decimals",
+            "Decimal places of the input token at swap time. Zero is an observed value.",
+        ),
+        required(
+            "input_decimals_source",
+            String,
+            "Derived.input_decimals_source",
+            "Evidence for input_decimals or the reason it is null.",
+        ),
+        optional(
+            "output_decimals",
+            Long,
+            "Derived.output_decimals",
+            "Decimal places of the output token at swap time. Zero is an observed value.",
+        ),
+        required(
+            "output_decimals_source",
+            String,
+            "Derived.output_decimals_source",
+            "Evidence for output_decimals or the reason it is null.",
+        ),
     ]);
     Table {
         name: "swaps",
@@ -339,6 +363,8 @@ fn swaps() -> Table {
             "Creation must precede verified context by slot, original transaction index and outer instruction in that order. Inner positions alone cannot prove completion.",
             "On a shared slot require identical block IDs. On a shared transaction require identical signatures. Join pools across dates.",
             "The accepted keys must exactly match swap_candidates with a null exclusion_reason.",
+            "Decimal sources are native_sol or wrapped_sol (nine places), pool_creation, or transaction_balance for matching pre/post mint and program observations. Earlier and later trades cannot supply a scale.",
+            "Keep decimal places null for unavailable or conflict, including contradictory balances. Preserve the original integer amounts and never enrich creation metadata from later swaps.",
         ],
         columns,
     }

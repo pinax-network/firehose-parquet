@@ -2,7 +2,7 @@
 //! projector can supply a creation. Never seed the registry from swaps.
 use super::{RawBlock, Rows};
 use anyhow::{ensure, Context, Result};
-use dex_pools::{EvidencePosition, Pool, Protocol as Venue};
+use dex_pools::{EvidencePosition, Pool, Protocol as Venue, Token, NATIVE_SOL_MINT};
 use dex_swaps::{
     InstructionPosition, InvocationOutcome, ProjectedSwap, Protocol, Provenance, SwapKind,
 };
@@ -133,6 +133,71 @@ impl<'a> Transaction<'a> {
             .context("SVM instruction missing from Raw")
     }
 
+    // Resolve a scale for this leg only. Never change the creation record
+    // from a later transaction or assume pool order is swap direction.
+    fn decimals(&self, token: &Token, mint: &str) -> (Option<u8>, &'static str) {
+        const CONFLICT: (Option<u8>, &str) = (None, "conflict");
+        if token.is_native {
+            // The native projector validates normalized SOL and its scale.
+            return (Some(9), "native_sol");
+        }
+        let mut scale = match token.decimals {
+            Some(n) => (Some(n), "pool_creation"),
+            None => (None, "unavailable"),
+        };
+        let Some(program) = token.token_program else {
+            // A balance cannot establish the pool's token program.
+            return scale;
+        };
+        if spl_transfers::TokenProgram::from_program_id(&program).is_none() {
+            return CONFLICT;
+        }
+        if token.mint == NATIVE_SOL_MINT {
+            if program != spl_transfers::TOKEN_PROGRAM_ID || token.decimals.is_some_and(|n| n != 9)
+            {
+                return CONFLICT;
+            }
+            scale = (Some(9), "wrapped_sol");
+        }
+
+        // A token account can be closed and reused. Require the exact mint,
+        // its SPL program, and agreement across every observed pre/post row.
+        let meta = &self.input.block.transactions[self.compact].meta;
+        let expected = address(program);
+        for balance in meta
+            .pre_token_balances
+            .iter()
+            .chain(&meta.post_token_balances)
+        {
+            if balance.mint != mint || balance.program_id.is_empty() {
+                continue;
+            }
+            if balance.program_id != expected {
+                return CONFLICT;
+            }
+            let Some(ui) = balance
+                .ui_token_amount
+                .as_option()
+                .filter(|v| !v.amount.is_empty())
+            else {
+                continue;
+            };
+            let Ok(n) = u8::try_from(ui.decimals) else {
+                return CONFLICT;
+            };
+            if !ui.amount.bytes().all(|b| b.is_ascii_digit())
+                || ui.amount.parse::<u64>().is_err()
+                || scale.0.is_some_and(|known| known != n)
+            {
+                return CONFLICT;
+            }
+            if scale.0.is_none() {
+                scale = (Some(n), "transaction_balance");
+            }
+        }
+        scale
+    }
+
     fn base(&self, protocol: &str, program: &[u8]) -> Value {
         json!({
             "block_num": self.input.block_num,
@@ -179,8 +244,8 @@ pub(super) struct Registry {
 
 struct Match<'a> {
     creation: &'a Observation,
-    input_is_native: bool,
-    output_is_native: bool,
+    input: &'a Token,
+    output: &'a Token,
 }
 
 impl Registry {
@@ -301,17 +366,16 @@ impl Registry {
         if swap.input_mint == swap.output_mint {
             return Err("asset_mismatch");
         }
-        let native = |mint: &[u8]| {
+        let asset = |mint: &[u8]| {
             pool.tokens
                 .iter()
                 .find(|t| t.mint.as_slice() == mint)
-                .map(|t| t.is_native)
                 .ok_or("asset_mismatch")
         };
         Ok(Match {
             creation: first,
-            input_is_native: native(&swap.input_mint)?,
-            output_is_native: native(&swap.output_mint)?,
+            input: asset(&swap.input_mint)?,
+            output: asset(&swap.output_mint)?,
         })
     }
 
@@ -373,17 +437,25 @@ impl Registry {
             });
             candidate["stack_height"] = json!(swap.stack_height);
             candidate["amm"] = json!(address(&swap.amm));
-            candidate["input_mint"] = json!(address(&swap.input_mint));
-            candidate["output_mint"] = json!(address(&swap.output_mint));
+            let input_mint = address(&swap.input_mint);
+            let output_mint = address(&swap.output_mint);
+            candidate["input_mint"] = json!(input_mint);
+            candidate["output_mint"] = json!(output_mint);
             candidate["verified_execution_context"] = json!(event.verified_context.is_some());
             let decision = self.qualify(tx, event, protocol);
             candidate["exclusion_reason"] = json!(decision.as_ref().err());
             if let Ok(leg) = decision {
                 base["execution_type"] = json!("pool");
-                base["input_token"] = candidate["input_mint"].clone();
-                base["output_token"] = candidate["output_mint"].clone();
-                base["input_is_native"] = json!(leg.input_is_native);
-                base["output_is_native"] = json!(leg.output_is_native);
+                for (side, token, mint) in [
+                    ("input", leg.input, input_mint),
+                    ("output", leg.output, output_mint),
+                ] {
+                    let (decimals, source) = tx.decimals(token, &mint);
+                    base[format!("{side}_token")] = mint.into();
+                    base[format!("{side}_is_native")] = token.is_native.into();
+                    base[format!("{side}_decimals")] = decimals.into();
+                    base[format!("{side}_decimals_source")] = source.into();
+                }
                 let c = &leg.creation.pool.creation;
                 base["creation_slot"] = json!(c.slot);
                 base["creation_tx_hash"] = json!(address(c.signature));
@@ -442,8 +514,7 @@ fn emit_pool(
     base["evidence_kind"] = json!(kind);
     write_position(&mut base, "evidence", position);
     base["log_index"] = json!(log);
-    // Current native projection proves the initializer but not its principal.
-    base["initiator"] = Value::Null;
+    base["initiator"] = json!(c.initiator.map(address));
     if accepted {
         let mut row = base.clone();
         row["created_at"] = json!(tx.input.timestamp);

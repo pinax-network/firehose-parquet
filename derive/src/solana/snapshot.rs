@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SVM: &str = "39e725c2ce09540e2230ddcdd9b82e3be3b43091";
+pub(super) const SVM: &str = "1a558ef242b0723cd68abe7dee53d67022325a94";
 
 fn publish(stage: &Path, target: &Path) -> Result<()> {
     // An empty directory can appear after the preflight check. A plain

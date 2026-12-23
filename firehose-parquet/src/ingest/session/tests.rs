@@ -614,6 +614,61 @@ async fn filtered_future_inherits_actual_preceding_routing_and_zero_rows_commit_
 }
 
 #[tokio::test]
+async fn solana_finalized_slots_skip_only_when_the_parent_proves_the_link_on_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let owner = own(&config).await;
+    let open = || {
+        let mut semantics = mapper(BlockFamily::Solana);
+        semantics.chain = "solana-mainnet-beta".into();
+        IngestionSession::open(&config, semantics, &owner, None, None)
+    };
+    let linked = |slot, parent| BlockIdentity {
+        parent_num: parent,
+        parent_id: format!("block-{parent}"),
+        ..identity(slot, 1_700_000_000)
+    };
+    let receive_slot = |s: &mut IngestionSession<'_>, b: BlockIdentity| {
+        s.receive(
+            format!("cursor-{}", b.block_num),
+            &b,
+            3,
+            BlockFamily::Solana,
+        )
+    };
+    {
+        let mut s = open().await.unwrap();
+        assert!(receive_slot(&mut s, linked(103, 101)).is_err());
+    }
+    {
+        let mut s = open().await.unwrap();
+        // Slots 100 to 102 and 104 were skipped.
+        for b in [linked(103, 99), linked(105, 103)] {
+            let n = receive_slot(&mut s, b).unwrap();
+            s.accept_mapped(n, Some(1_700_000_000), None).unwrap();
+        }
+        flush(&mut s, &[103, 105]).await;
+        assert!(s.complete_request(106, true).await.unwrap());
+    }
+    let mut wrong_hash = linked(107, 105);
+    wrong_hash.parent_id = "wrong".to_owned();
+    for bad in [
+        linked(105, 105),
+        linked(104, 105),
+        linked(107, 106),
+        wrong_hash,
+    ] {
+        let mut s = open().await.unwrap();
+        assert!(receive_slot(&mut s, bad).is_err());
+    }
+    let mut s = open().await.unwrap();
+    let n = receive_slot(&mut s, linked(107, 105)).unwrap();
+    s.accept_mapped(n, Some(1_700_000_000), None).unwrap();
+    flush(&mut s, &[107]).await;
+    assert!(s.complete_request(108, true).await.unwrap());
+}
+
+#[tokio::test]
 async fn solana_missing_source_keeps_explicit_seed_then_observed_anchor() {
     let dir = tempfile::tempdir().unwrap();
     let config = config(dir.path());
