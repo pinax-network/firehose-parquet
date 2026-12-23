@@ -21,6 +21,8 @@
 //! (`common::derive::small::SmallLake`, shared with the other derive tests).
 
 mod common;
+#[path = "derive_cli/lanes.rs"]
+mod lanes;
 
 use std::collections::BTreeSet;
 use std::net::{TcpListener, TcpStream};
@@ -1093,9 +1095,9 @@ async fn derive_protocols_derives_the_event_tables_and_a_second_run_commits_noth
     assert!(!roots.core().exists());
 }
 
-/// `derive --help` lists both jobs, and each job's help its options.
+/// `derive --help` lists the block jobs and the Protocols lane commands.
 #[test]
-fn the_help_of_derive_lists_both_jobs_and_each_job_its_options() {
+fn the_help_of_derive_lists_the_jobs_and_their_options() {
     let roots = SmallLake::new();
     let help = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_fireparq"))
@@ -1108,12 +1110,22 @@ fn the_help_of_derive_lists_both_jobs_and_each_job_its_options() {
         String::from_utf8(output.stdout).unwrap()
     };
     let derive = help(&["derive", "--help"]);
+    let commands = derive.split_whitespace().collect::<Vec<_>>().join(" ");
     for line in [
-        "  core       EVM transfers from the lake and optional balances from Extended blocks",
-        "  protocols  The EVM protocols tables, one per DEX event, \
-         from an EVM lake",
+        "core EVM transfers from the lake and optional balances from Extended blocks",
+        "protocols The EVM protocols tables, one per DEX event, from an EVM lake",
+        "protocol-lanes",
     ] {
-        assert!(derive.contains(line), "{line}\n{derive}");
+        assert!(commands.contains(line), "{line}\n{derive}");
+    }
+    let lanes = help(&["derive", "protocol-lanes", "--help"]);
+    for command in ["plan", "stage", "publish"] {
+        assert!(
+            lanes
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(command)),
+            "{lanes}"
+        );
     }
     let (core, protocols) = (
         help(&["derive", "core", "--help"]),

@@ -6,6 +6,8 @@ replays a pinned window into a new local directory. It has no scheduled writer.
 To build `pools` and `swaps` from decoded events, run
 [`fireparq derive swaps`](swaps.md) separately for one closed UTC day at a time.
 The two tables and the individual pool registries share the Protocols root.
+The [parallel Protocols preview](protocol-lanes.md) stages historical dates
+on independent workers and publishes them into the same event tables.
 
 | Job | Output root | Tables |
 |---|---|---|

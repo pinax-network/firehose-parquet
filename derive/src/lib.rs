@@ -38,7 +38,8 @@
 //! lines, the roots and their S3 guards, the clock) is
 //! `firehose_parquet::job`.
 //!
-//! A run takes no owner record and no lock. Every commit is one conditional
+//! Scheduled runs take no owner record and no lock. The protocol-lanes
+//! preview locks its workspace during publication. Each commit is one conditional
 //! put of exactly the version after the snapshot its plan was checked
 //! against, and all progress is in the tables' own logs, so the log decides
 //! between two runs and a killed run leaves nothing to release.
@@ -50,6 +51,7 @@
 pub mod commit;
 pub mod daily;
 mod fault;
+mod lanes;
 mod lending;
 pub mod plan;
 mod run;
@@ -68,7 +70,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Datelike as _, Timelike as _};
 use deltalake_core::logstore::ObjectStoreRef;
 use firehose_parquet::cli::derive::{
-    DeriveArgs, DeriveJob, JobArgs, COMMIT_CONCURRENCY, CONCURRENCY, FILE_ROWS, MAX_SECONDS,
+    DeriveArgs, DeriveJob, JobArgs, LaneArgs, COMMIT_CONCURRENCY, CONCURRENCY, FILE_ROWS,
+    MAX_SECONDS,
 };
 use firehose_parquet::delta::store::{s3_data_client, s3_log_client, s3_read_client, DeltaStore};
 use firehose_parquet::job::clock::{Clock, SystemClock};
@@ -100,6 +103,8 @@ pub struct Settings {
     pub daily: bool,
     /// A bounded, isolated lending replay. No default market or window.
     pub qualification: Option<std::path::PathBuf>,
+    /// Optional closed-date workflow on initialized Protocols tables.
+    pub lanes: Option<LaneArgs>,
     /// Explicit factory policy and closed date for the Protocols rollup.
     pub swaps: Option<(std::path::PathBuf, String)>,
     /// The job: the tier whose tables the run derives. Its label is the
@@ -140,6 +145,7 @@ impl Settings {
             daily: false,
             qualification: None,
             swaps: None,
+            lanes: None,
             tier: Tier::Core,
             source: None,
             output: None,
@@ -212,6 +218,22 @@ impl Settings {
         let source = Root::parse(settings.source.as_deref().unwrap_or_default(), SOURCE)?;
         let output = Root::parse(settings.output.as_deref().unwrap_or_default(), OUTPUT)?;
         apart(&output, &source)?;
+        if settings.lanes.is_some()
+            && (settings.tier != Tier::Protocols
+                || settings.daily
+                || settings.swaps.is_some()
+                || settings.qualification.is_some()
+                || settings.adopt_source
+                || settings.tables.is_none()
+                || settings.balances_endpoint.is_some()
+                || settings.max_dates.is_some()
+                || settings.max_seconds != MAX_SECONDS
+                || settings.concurrency != CONCURRENCY as usize)
+        {
+            return Err(ConfigError(
+                "protocol-lanes requires explicit --tables and cannot change source, date or time controls".into(),
+            ));
+        }
         if settings.swaps.is_some()
             && (settings.tier != Tier::Protocols
                 || settings.daily
@@ -358,9 +380,14 @@ impl From<&DeriveArgs> for Settings {
     fn from(args: &DeriveArgs) -> Self {
         let tier = match &args.job {
             DeriveJob::Core(_) | DeriveJob::Daily(_) | DeriveJob::Lending { .. } => Tier::Core,
-            DeriveJob::Protocols(_) | DeriveJob::Swaps { .. } => Tier::Protocols,
+            DeriveJob::Protocols(_) | DeriveJob::ProtocolLanes { .. } | DeriveJob::Swaps { .. } => {
+                Tier::Protocols
+            }
         };
         let mut settings = Self::of(tier, args.job.args());
+        if let DeriveJob::ProtocolLanes { lanes, .. } = &args.job {
+            settings.lanes = Some(lanes.clone());
+        }
         if let DeriveJob::Lending { qualification, .. } = &args.job {
             settings.qualification = Some(qualification.clone());
         }
@@ -382,6 +409,7 @@ impl Settings {
             daily: false,
             qualification: None,
             swaps: None,
+            lanes: None,
             tier,
             source: args.source.clone(),
             output: args.output.clone(),
@@ -636,6 +664,15 @@ pub async fn run_with(settings: Settings, rt: Runtime<'_>, out: Box<dyn Write + 
             return 2;
         }
     };
+    if let Some(lanes) = &settings.lanes {
+        return lanes::execute(
+            &config,
+            lanes,
+            &log,
+            &run_id("protocol-lanes", rt.clock.now_micros()),
+        )
+        .await;
+    }
     if let Some((path, date)) = &settings.swaps {
         return swaps::execute(
             &config,

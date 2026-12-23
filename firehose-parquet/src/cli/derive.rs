@@ -108,6 +108,52 @@ pub enum DeriveJob {
         #[command(flatten)]
         args: JobArgs,
     },
+
+    /// Preview parallel historical dates with one ordered Protocols publisher
+    #[command(
+        mut_arg("max_seconds", |a| a.hide(true)),
+        mut_arg("max_dates", |a| a.hide(true)),
+        mut_arg("balances_endpoint", |a| a.hide(true)),
+        mut_arg("adopt_source", |a| a.hide(true)),
+        mut_arg("concurrency", |a| a.hide(true)),
+        after_long_help = "Use explicit --tables and trusted shared filesystem scratch. Drain the scheduled writer first. See docs/protocol-lanes.md."
+    )]
+    ProtocolLanes {
+        #[command(flatten)]
+        args: JobArgs,
+        #[command(flatten)]
+        lanes: LaneArgs,
+    },
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct LaneArgs {
+    /// Absolute scratch directory outside both roots, created by plan
+    #[arg(long, value_name = "DIR")]
+    pub workspace: std::path::PathBuf,
+    #[command(subcommand)]
+    pub action: LaneAction,
+}
+
+#[derive(Subcommand, Clone, Debug)]
+pub enum LaneAction {
+    /// Plan up to this many earlier closed source dates
+    Plan {
+        #[arg(long)]
+        dates: usize,
+    },
+    /// Decode one planned date into scratch, without committing to Delta
+    Stage {
+        #[arg(long)]
+        plan_id: String,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        date: String,
+    },
+    /// Validate the complete window and commit newest first, resuming interruptions
+    Publish {
+        #[arg(long)]
+        plan_id: String,
+    },
 }
 
 impl DeriveJob {
@@ -119,6 +165,7 @@ impl DeriveJob {
             DeriveJob::Core(_) => "core",
             DeriveJob::Daily(_) => "daily",
             DeriveJob::Protocols(_) => "protocols",
+            DeriveJob::ProtocolLanes { .. } => "protocol-lanes",
         }
     }
 
@@ -126,6 +173,7 @@ impl DeriveJob {
     pub const fn args(&self) -> &JobArgs {
         match self {
             DeriveJob::Lending { args, .. }
+            | DeriveJob::ProtocolLanes { args, .. }
             | DeriveJob::Swaps { args, .. }
             | DeriveJob::Core(args)
             | DeriveJob::Daily(args)

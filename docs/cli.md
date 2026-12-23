@@ -391,6 +391,9 @@ fireparq derive [OPTIONS] <JOB>
 fireparq derive core [OPTIONS]
 fireparq derive daily [OPTIONS]
 fireparq derive protocols [OPTIONS]
+fireparq derive protocol-lanes [OPTIONS] --tables LIST --workspace DIR plan --dates N
+fireparq derive protocol-lanes [OPTIONS] --tables LIST --workspace DIR stage --plan-id ID --date YYYY-MM-DD
+fireparq derive protocol-lanes [OPTIONS] --tables LIST --workspace DIR publish --plan-id ID
 fireparq derive swaps --source ROOT --output ROOT --factories FILE --date YYYY-MM-DD
 ```
 
@@ -445,6 +448,13 @@ limits concurrent commits to independent tables within one date. This
 setting is independent of `--concurrency`, which controls date decoding.
 Keep one writer. Measure completed dates per hour and storage latency
 before raising either limit. See [the Protocols job](derived-tables.md#the-protocols-job).
+
+The [`protocol-lanes` preview](protocol-lanes.md) stages closed dates in
+parallel on a shared filesystem for one ordered publisher. Use existing,
+aligned Protocols tables and the same explicit list and roots for all
+three actions. Drain the scheduled writer before planning. Leave date,
+time, adoption and decode concurrency options unset for these commands.
+The lane publisher also accepts `--commit-concurrency`.
 
 [Derived tables](derived-tables.md) has the tables, their progress and
 versions, the source contract, every setting and line, maintenance on a

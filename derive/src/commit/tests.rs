@@ -790,6 +790,46 @@ async fn an_error_on_a_version_another_writer_took_is_a_lost_attempt() {
 }
 
 #[tokio::test]
+async fn pinned_publication_never_rebases_over_an_unrelated_commit() {
+    let (_dir, root) = temp_root();
+    let (mut table, _) = started(&root).await;
+    let written = write(
+        &table,
+        day(20),
+        FileKind::Whole,
+        &rows(&SPEC, 100..=199, 2, "a"),
+    )
+    .await;
+    let taken = root.clone();
+    let lost = faulty(220, move |point, attempt| {
+        (point == Point::BeforeWrite && attempt == 1).then(|| {
+            foreign_entry(&taken, SPEC.name, 2);
+            "412 Precondition Failed".to_owned()
+        })
+    });
+    let step = Step::Backfill {
+        version: N,
+        low: day(21),
+        first: 200,
+        date: day(20),
+        from: 100,
+    };
+    let result = commit_pinned(&lost, &mut table, &step, &written)
+        .await
+        .unwrap();
+    assert!(matches!(
+        result,
+        Outcome::Conflict(Conflict { attempts: 1, .. })
+    ));
+    assert_eq!(table.version(), 2);
+    assert_eq!(Some(progress(&root, &SPEC).await), progress_of(N, 220, 21));
+    assert_eq!(
+        files_on_disk(&root, SPEC.name),
+        active(&open(&root, &SPEC).await)
+    );
+}
+
+#[tokio::test]
 async fn a_step_that_loses_its_version_sixteen_times_ends_without_a_commit() {
     let (_dir, root) = temp_root();
     let (mut table, first) = started(&root).await;
