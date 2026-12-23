@@ -1360,9 +1360,22 @@ fn in_writer_order(
     date: NaiveDate,
     mut files: Vec<SourceFile>,
 ) -> Result<Vec<SourceFile>, SourceError> {
-    let refused = |problem: Problem| SourceError::unsupported(table, Some(date), problem);
     in_block_order(&mut files);
+    check_writer_order(table, Some(date), &files)?;
+    Ok(files)
+}
+
+/// Check sorted active files. Solana pins the whole input across dates, so
+/// report the offending file's date when there is no single requested date.
+pub(crate) fn check_writer_order(
+    table: &str,
+    date: Option<NaiveDate>,
+    files: &[SourceFile],
+) -> Result<(), SourceError> {
     for (at, file) in files.iter().enumerate() {
+        let refused = |problem: Problem| {
+            SourceError::unsupported(table, Some(date.unwrap_or(file.date)), problem)
+        };
         if file.order == FileOrder::Unknown {
             return Err(refused(Problem::RowOrder { file: file.clone() }));
         }
@@ -1380,7 +1393,7 @@ fn in_writer_order(
             return Err(refused(Problem::SharedBlock { first, second }));
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1335,9 +1335,9 @@ async fn lacks_log(
         .with_context(|| format!("listing the Delta log of table `{name}`"))?)
 }
 
-/// The table must be exactly what [`create_table`] makes for this stream
+/// The table must be exactly what the Raw writer makes for this stream
 /// (its schema only when `columns` are given).
-fn validate(
+pub fn validate(
     table: &DeltaTable,
     name: &str,
     columns: Option<&[StructField]>,

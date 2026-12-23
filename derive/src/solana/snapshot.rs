@@ -6,8 +6,29 @@ use anyhow::{bail, ensure, Context, Result};
 use firehose_parquet::job::{log::Logger, root::Root};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 
 pub(super) const SVM: &str = "5cdf22aa83cb7c401ad592366be417f20db774c7";
+
+fn publish(stage: &Path, target: &Path) -> Result<()> {
+    // An empty directory can appear after the preflight check. A plain
+    // POSIX rename would silently replace it.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    {
+        use rustix::fs::{renameat_with, RenameFlags, CWD};
+        renameat_with(CWD, stage, CWD, target, RenameFlags::NOREPLACE)
+            .context("publishing new Solana snapshot")?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        ensure!(
+            !target.try_exists()? && target.symlink_metadata().is_err(),
+            "output already exists"
+        );
+        Ok(std::fs::rename(stage, target)?)
+    }
+}
 
 fn validate_ranges(pins: &mut [Pin]) -> Result<()> {
     pins.sort_by_key(|p| p.first);
@@ -148,13 +169,18 @@ async fn snapshot(
         stage.path().join("snapshot.json"),
         serde_json::to_vec_pretty(&manifest)?,
     )?;
-    ensure!(
-        !target.try_exists()? && target.symlink_metadata().is_err(),
-        "output already exists"
-    );
-    std::fs::rename(stage.path(), &target)?;
+    publish(stage.path(), &target)?;
     let _ = stage.keep();
     Ok(summary)
+}
+
+#[test]
+fn publishing_cannot_replace_an_empty_destination() {
+    let parent = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir_in(parent.path()).unwrap();
+    let target = tempfile::tempdir_in(parent.path()).unwrap();
+    assert!(publish(stage.path(), target.path()).is_err());
+    assert!(stage.path().is_dir() && target.path().is_dir());
 }
 
 pub(crate) async fn execute(

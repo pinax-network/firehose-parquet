@@ -132,6 +132,37 @@ Reconcile candidate counts by venue before any cutover.
 Require the accepted candidate keys to equal the keys in `swaps`. A missing
 creation in a sampled range says nothing about pool existence before that range.
 
+### Measuring pool coverage
+
+Keep the original set of finalized blocks fixed when adding earlier Raw roots.
+For disjoint windows, combine their original `blocks` queries with `UNION ALL`.
+Using only the first and last dates would include swaps from added roots.
+This DuckDB query counts venue legs and separates missing pool evidence from
+unverified execution or invalid amounts.
+
+```sql
+WITH sample AS (
+    SELECT slot, block_id FROM delta_scan('/data/solana-raw/blocks')
+), legs AS (
+    SELECT c.*, c.transaction_success AND c.verified_execution_context
+           AND c.invocation_outcome = 'Succeeded'
+           AND c.input_amount > 0 AND c.output_amount > 0 AS eligible
+    FROM delta_scan('/data/solana-protocols/swap_candidates') c
+    JOIN sample USING (slot, block_id)
+    WHERE c.kind = 'PoolExecution'
+)
+SELECT protocol, count(*) AS venue_legs,
+       count(*) FILTER (WHERE eligible) AS eligible_legs,
+       count(*) FILTER (WHERE exclusion_reason IS NULL) AS matched,
+       count(*) FILTER (WHERE exclusion_reason = 'no_creation_in_range') AS missing_creation,
+       round(100.0 * matched / nullif(eligible_legs, 0), 2) AS eligible_pct
+FROM legs GROUP BY protocol ORDER BY venue_legs DESC;
+```
+
+An empty eligible set has no match rate. Report it alongside the venue count.
+Measure `swaps` on the same block keys. Counting every row in a snapshot
+that also contains historical blocks inflates the numerator.
+
 ## Vote filtering
 
 The optional `vote_transactions` table contains conservatively recognized simple
@@ -274,6 +305,11 @@ querying reversible output; the ordering fields do not identify event delivery
 order or remove replay duplicates.
 
 ## Reward indices
+
+The Raw mapper records reward kinds outside its protobuf enum as `UNKNOWN`.
+This loses the original number. Core and Protocols map that marker to
+`Unspecified` in memory. Neither derives transfer or trade evidence from
+reward kinds. A reward-specific consumer would need the original value.
 
 `rewards.reward_index` is a zero-based index within one block envelope. Rewards
 from included transactions are numbered in transaction order and in each

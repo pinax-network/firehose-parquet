@@ -2,7 +2,7 @@
 //! Solo votes and skipped slots make both transaction and slot numbers sparse.
 use super::{replay, Job, RawBlock};
 use crate::{
-    source::{self, FileOrder, SourceFile},
+    source::{self, SourceFile},
     Config, Settings,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -11,7 +11,10 @@ use deltalake_core::logstore::ObjectStoreRef;
 use deltalake_core::parquet::arrow::async_reader::{
     ParquetRecordBatchStream, ParquetRecordBatchStreamBuilder,
 };
-use firehose_parquet::{delta::open_table, ingest::verify_solana_v1};
+use firehose_parquet::{
+    delta::{self, open_table, DeltaIdentity},
+    ingest::verify_solana_v1,
+};
 use fireparq_maintenance::compact::StoreReader;
 use futures::TryStreamExt;
 use serde_json::{json, Value};
@@ -26,6 +29,20 @@ pub(super) struct Pin {
     pub first: i64,
     pub last: i64,
     pub provenance: Value,
+}
+
+fn pin_files(files: &mut Vec<SourceFile>, name: &str, first: i64, last: i64) -> Result<()> {
+    // A child compaction can straddle the pinned blocks frontier. Check the
+    // entire retained set before a row past the frontier can hide an overlap.
+    files.retain(|file| file.first_block <= last);
+    source::check_writer_order(name, None, files)?;
+    for file in files {
+        ensure!(
+            file.rows.is_some() && file.first_block >= first,
+            "unverified range or row count in {name}"
+        );
+    }
+    Ok(())
 }
 
 impl Pin {
@@ -50,35 +67,24 @@ impl Pin {
             let snapshot = table.snapshot()?;
             let expected = job.columns.get(name).context("missing Raw v1 schema")?;
             ensure!(
-                *snapshot.schema()
-                    == deltalake_core::kernel::StructType::try_new(expected.clone())?,
-                "Solana Raw v1 schema mismatch in {name}"
-            );
-            let protocol = snapshot.protocol();
-            ensure!(
-                protocol.min_reader_version() == firehose_parquet::delta::MIN_READER_VERSION
-                    && protocol.min_writer_version() == firehose_parquet::delta::MIN_WRITER_VERSION
-                    && protocol.reader_features().is_none()
-                    && protocol.writer_features().is_none()
-                    && snapshot
-                        .log_data()
-                        .iter()
-                        .all(|f| f.deletion_vector_descriptor().is_none()),
-                "unsupported Delta features in {name}"
+                snapshot
+                    .log_data()
+                    .iter()
+                    .all(|f| f.deletion_vector_descriptor().is_none()),
+                "unsupported deletion vectors in {name}"
             );
             let metadata = snapshot.metadata();
             let props = metadata.configuration();
             let descriptor = props
-                .get("fireparq.descriptor")
+                .get(delta::DESCRIPTOR_PROPERTY)
                 .context("missing Raw descriptor")?;
-            ensure!(
-                props.get("fireparq.chain").map(String::as_str) == Some("solana-mainnet-beta")
-                    && props.get("fireparq.blockType").map(String::as_str) == Some("solana")
-                    && metadata.partition_columns() == ["date"]
-                    && snapshot.schema().field("fork_step").is_none()
-                    && snapshot.schema().field("stream_ordinal").is_none(),
-                "unexpected source profile for {name}"
-            );
+            let identity = DeltaIdentity {
+                descriptor: descriptor.clone(),
+                chain: "solana-mainnet-beta".into(),
+                block_type: "solana".into(),
+                lane: None,
+            };
+            delta::commit::validate(&table, name, Some(expected), &identity.configuration())?;
             let mut files = source::files_of(&table, name, None)?;
             source::in_block_order(&mut files);
             if name == "blocks" {
@@ -101,15 +107,7 @@ impl Pin {
                 name.to_owned(),
                 json!({"id":metadata.id(),"version":snapshot.version()}),
             );
-            files.retain(|file| file.first_block <= last);
-            for file in &files {
-                ensure!(
-                    file.order != FileOrder::Unknown
-                        && file.rows.is_some()
-                        && file.first_block >= first,
-                    "unverified order, range or row count in {name}"
-                );
-            }
+            pin_files(&mut files, name, first, last)?;
             tables.insert(
                 name.to_owned(),
                 Table {
@@ -267,11 +265,13 @@ impl Reader<'_> {
                 self.previous.as_ref().map(|p| p.0) == Some(self.last),
                 "incomplete block stream"
             );
-            for s in self.streams.values_mut() {
-                ensure!(
-                    s.peek().await?.is_none_or(|i| i > self.last),
-                    "orphan Raw row"
-                );
+            for (name, s) in &mut self.streams {
+                // Finish a crossing file to verify its recorded count and
+                // refuse any rows that return to the pinned slot range.
+                while let Some(i) = s.peek().await? {
+                    ensure!(i > self.last, "orphan Raw row in {name}");
+                    s.pos += 1;
+                }
             }
             return Ok(None);
         };
@@ -310,5 +310,32 @@ impl Reader<'_> {
         }
         self.previous = Some((n, b.block.blockhash.clone()));
         Ok(Some(b))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::FileOrder::{Part, Tagged};
+
+    #[test]
+    fn compaction_crossing_the_frontier_must_not_hide_other_in_range_rows() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        let file = |path, bounds, order| SourceFile::described(path, date, bounds, 20, order);
+        let check = |mut files: Vec<_>| -> Result<_> {
+            pin_files(&mut files, "instructions", 90, 110)?;
+            Ok(files)
+        };
+        let crossing = file("crossing", (100, 120), Tagged);
+        let hidden = file("hidden", (105, 110), Tagged);
+        assert!(check(vec![crossing.clone(), hidden]).is_err());
+        let whole = file("whole", (90, 100), Part);
+        assert!(check(vec![whole, crossing.clone()]).is_err());
+        let split = file("split", (90, 100), Tagged);
+        let future = file("future", (121, 125), Part);
+        assert_eq!(
+            check(vec![split.clone(), crossing.clone(), future]).unwrap(),
+            [split, crossing]
+        );
     }
 }

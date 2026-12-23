@@ -68,6 +68,10 @@ tokio.workspace = true
 # Publish a complete preview snapshot by renaming a private sibling directory.
 tempfile = "3"
 
+[target.'cfg(any(target_os = "linux", target_vendor = "apple"))'.dependencies]
+# Atomically publish a snapshot without replacing a concurrent writer's output.
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 # The object store of the source tests, which records every request and can
 # deny a prefix (`object_store::ObjectStore` is an `async_trait`).

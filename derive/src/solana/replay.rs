@@ -69,8 +69,12 @@ struct Group<'a> {
 }
 
 fn reward(r: &Value) -> Result<pb::Reward> {
-    let kind = pb::RewardType::from_proto_name(field(r, "reward_type")?)
-        .context("unknown Raw reward type")?;
+    // Raw v1 collapses newer enum values to the literal UNKNOWN. Neither
+    // transfer nor DEX projections consume this field. Do not guess a kind.
+    let kind = match field(r, "reward_type")? {
+        "UNKNOWN" => pb::RewardType::Unspecified,
+        name => pb::RewardType::from_proto_name(name).context("unknown Raw reward type")?,
+    };
     Ok(pb::Reward {
         pubkey: field(r, "pubkey")?,
         lamports: field(r, "lamports")?,
@@ -354,12 +358,20 @@ pub(super) fn reconstruct(rows: &BTreeMap<String, Vec<Value>>, date: &str) -> Re
     let [h] = rows.get("blocks").context("missing Raw block")?.as_slice() else {
         bail!("expected exactly one Raw block at a slot");
     };
+    let seconds = field::<Option<i64>>(h, "block_time")?;
+    let timestamp = seconds
+        .map(|s| s.checked_mul(1_000_000).context("block timestamp overflow"))
+        .transpose()?;
+    ensure!(
+        timestamp == field::<Option<i64>>(h, "timestamp")?,
+        "Raw block timestamp mismatch"
+    );
     let mut block = pb::Block {
         blockhash: field(h, "blockhash")?,
         previous_blockhash: field(h, "previous_blockhash")?,
         slot: field(h, "slot")?,
         parent_slot: field(h, "parent_slot")?,
-        block_time: field::<Option<i64>>(h, "block_time")?
+        block_time: seconds
             .map(|timestamp| pb::UnixTimestamp {
                 timestamp,
                 ..Default::default()
@@ -376,7 +388,8 @@ pub(super) fn reconstruct(rows: &BTreeMap<String, Vec<Value>>, date: &str) -> Re
     decode::<32>(&block.blockhash)?;
     decode::<32>(&block.previous_blockhash)?;
     ensure!(
-        block.blockhash == field::<&str>(h, "block_id")?,
+        block.blockhash == field::<&str>(h, "block_id")?
+            && block.previous_blockhash == field::<&str>(h, "parent_id")?,
         "Raw block id mismatch"
     );
     let total = field::<u32>(h, "num_transactions")?;
@@ -459,7 +472,7 @@ pub(super) fn reconstruct(rows: &BTreeMap<String, Vec<Value>>, date: &str) -> Re
         indices,
         raw_indices,
         block_num: field(h, "block_num")?,
-        timestamp: field(h, "timestamp")?,
+        timestamp,
         date: date.to_owned(),
     })
 }
@@ -609,8 +622,36 @@ mod tests {
     }
 
     #[test]
+    fn mapper_unknown_rewards_do_not_prevent_transfers_or_swaps() {
+        let mut input = slot();
+        input.get_mut("rewards").unwrap()[0]["reward_type"] = json!("UNKNOWN");
+        let replay = reconstruct(&input, "2026-12-20").unwrap();
+        assert_eq!(
+            replay.block.rewards[0].reward_type.as_known(),
+            Some(pb::RewardType::Unspecified)
+        );
+    }
+
+    #[test]
+    fn header_checks_apply_even_when_every_child_agrees() {
+        let mut input = slot();
+        input.get_mut("blocks").unwrap()[0]["block_time"] = json!(123);
+        assert!(reconstruct(&input, "1970-01-01").is_err());
+        for row in input.values_mut().flatten() {
+            row["timestamp"] = json!(123_000_000);
+        }
+        assert!(reconstruct(&input, "1970-01-01").is_ok());
+        for row in input.values_mut().flatten() {
+            row["parent_id"] = json!(bs58::encode([7; 32]).into_string());
+        }
+        assert!(reconstruct(&input, "1970-01-01").is_err());
+    }
+
+    #[test]
     fn malformed_rows_cannot_supply_invocation_evidence() {
         for (table, column, value) in [
+            ("blocks", "block_time", json!(i64::MAX)),
+            ("rewards", "reward_type", json!("corrupt")),
             ("messages", "block_id", json!("other")),
             ("messages", "transaction_index", json!(3)),
             ("transactions", "extra_signatures", json!([])),

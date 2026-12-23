@@ -3,7 +3,12 @@
 
 mod common;
 
+#[path = "../examples/bench_live_flush/s3.rs"]
+#[allow(dead_code)]
+mod s3;
+
 use arrow::array::{Array, BooleanArray, Decimal128Array, ListArray, RecordBatch, StringArray};
+use common::derive::{Bucket, Root};
 use common::{delta_batches, delta_counts, delta_read, delta_tables, int64, open_local};
 use firehose_parquet::encode::{decode_base58, encode_base58};
 use firehose_protos::{firehose, solana as sol};
@@ -240,13 +245,14 @@ macro_rules! service {
 service!(Info, "sf.firehose.v2.EndpointInfo", unary);
 service!(Stream, "sf.firehose.v2.Stream", server_streaming);
 
-async fn run(cwd: &Path, args: &[&str]) -> Output {
+async fn run(cwd: &Path, raw: &Root, args: &[&str]) -> Output {
     tokio::time::timeout(
         Duration::from_secs(90),
         Command::new(env!("CARGO_BIN_EXE_fireparq"))
             .kill_on_drop(true)
             .current_dir(cwd)
             .env_clear()
+            .envs(raw.env())
             .args(args)
             .output(),
     )
@@ -255,7 +261,7 @@ async fn run(cwd: &Path, args: &[&str]) -> Output {
     .unwrap()
 }
 
-async fn build(cwd: &Path, raw: &Path) {
+async fn build(cwd: &Path, raw: &Root) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let incoming = futures::stream::unfold(listener, |listener| async {
@@ -271,6 +277,7 @@ async fn build(cwd: &Path, raw: &Path) {
     });
     let result = run(
         cwd,
+        raw,
         &[
             "build",
             "--endpoint",
@@ -287,7 +294,7 @@ async fn build(cwd: &Path, raw: &Path) {
             "--include-failed-transactions",
             "--final-blocks-only=true",
             "--output",
-            raw.to_str().unwrap(),
+            &raw.url(),
         ],
     )
     .await;
@@ -313,17 +320,9 @@ fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> &'a T {
         .unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn derive_both_solana_tiers_offline_and_refuse_overwrites() {
-    let tmp = tempfile::tempdir().unwrap();
-    let cwd = tmp.path().canonicalize().unwrap();
-    let raw = cwd.join("raw");
+async fn derive_both(cwd: &Path, raw: &Root) {
     let core = cwd.join("core");
     let protocols = cwd.join("protocols");
-    build(&cwd, &raw).await;
-    assert_eq!(delta_tables(&raw).len(), 7);
-    assert!(!raw.join("vote_transactions").exists());
-    let raw_path = raw.to_str().unwrap();
     let mut digest = None;
     for (tier, output, expected) in [
         (
@@ -338,13 +337,14 @@ async fn derive_both_solana_tiers_offline_and_refuse_overwrites() {
         ),
     ] {
         let result = run(
-            &cwd,
+            cwd,
+            raw,
             &[
                 "derive",
                 "solana",
                 tier,
                 "--source",
-                raw_path,
+                &raw.url(),
                 "--output",
                 output.to_str().unwrap(),
             ],
@@ -395,10 +395,63 @@ async fn derive_both_solana_tiers_offline_and_refuse_overwrites() {
         column::<StringArray>(&candidate, "exclusion_reason").value(0),
         "unverified_context"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn derive_both_solana_tiers_from_read_only_s3() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().canonicalize().unwrap();
+    let server = s3::Server::start(
+        &cwd.join("tls"),
+        "solana-v1-datasets",
+        s3::Latency {
+            base_ms: 0,
+            slow_every: 0,
+            slow_ms: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let bucket = Bucket::new(&server.bucket(), &server.endpoint, &server.ca_file);
+    let raw = Root::s3(&bucket, "raw");
+    // Build at the original S3 location so descriptor validation exercises
+    // the service, bucket and prefix binding. Firehose stops before derive.
+    build(&cwd, &raw).await;
+    let before = server.objects("");
+    let mark = server.log().len();
+    derive_both(&cwd, &raw).await;
+    let requests = server.log().split_off(mark);
+    assert!(requests.iter().any(|r| s3::is_data_part(&r.key)));
+    for request in requests {
+        assert!(
+            matches!(request.method.as_str(), "GET" | "HEAD"),
+            "{request:?}"
+        );
+        let path = request.prefix.as_deref().unwrap_or(&request.key);
+        assert!(
+            path.starts_with("raw/") && (path.contains("/_delta_log") || s3::is_data_part(path)),
+            "unexpected read outside Raw Delta logs and parts: {path}"
+        );
+    }
+    assert_eq!(server.objects(""), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn derive_both_solana_tiers_offline_and_refuse_overwrites() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().canonicalize().unwrap();
+    let raw = Root::local(&cwd.join("raw"));
+    let core = cwd.join("core");
+    build(&cwd, &raw).await;
+    assert_eq!(delta_tables(raw.dir()).len(), 7);
+    assert!(!raw.dir().join("vote_transactions").exists());
+    derive_both(&cwd, &raw).await;
+    let raw_path = raw.dir().to_str().unwrap();
 
     let rejected = cwd.join("rejected");
     let overlap = run(
         &cwd,
+        &raw,
         &[
             "derive",
             "solana",
@@ -421,6 +474,7 @@ async fn derive_both_solana_tiers_offline_and_refuse_overwrites() {
     let before = std::fs::read(core.join("snapshot.json")).unwrap();
     let occupied = run(
         &cwd,
+        &raw,
         &[
             "derive",
             "solana",
