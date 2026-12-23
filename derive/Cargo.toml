@@ -15,12 +15,12 @@ test-support = ["firehose-parquet/test-support"]
 
 [dependencies]
 # Native, deterministic Solana projections. No Substreams endpoint or stores.
-native-token = { git = "https://github.com/pinax-network/substreams-svm", rev = "7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e", default-features = false }
-common = { git = "https://github.com/pinax-network/substreams-svm", rev = "7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e", default-features = false }
-dex-pools = { git = "https://github.com/pinax-network/substreams-svm", rev = "7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e", default-features = false }
-dex-swaps = { git = "https://github.com/pinax-network/substreams-svm", rev = "7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e", default-features = false }
-spl-transfers = { git = "https://github.com/pinax-network/substreams-svm", rev = "7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e", default-features = false }
-svm-proto = { package = "proto", git = "https://github.com/pinax-network/substreams-svm", rev = "7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e", default-features = false }
+native-token = { git = "https://github.com/pinax-network/substreams-svm", rev = "39e725c2ce09540e2230ddcdd9b82e3be3b43091", default-features = false }
+common = { git = "https://github.com/pinax-network/substreams-svm", rev = "39e725c2ce09540e2230ddcdd9b82e3be3b43091", default-features = false }
+dex-pools = { git = "https://github.com/pinax-network/substreams-svm", rev = "39e725c2ce09540e2230ddcdd9b82e3be3b43091", default-features = false }
+dex-swaps = { git = "https://github.com/pinax-network/substreams-svm", rev = "39e725c2ce09540e2230ddcdd9b82e3be3b43091", default-features = false }
+spl-transfers = { git = "https://github.com/pinax-network/substreams-svm", rev = "39e725c2ce09540e2230ddcdd9b82e3be3b43091", default-features = false }
+svm-proto = { package = "proto", git = "https://github.com/pinax-network/substreams-svm", rev = "39e725c2ce09540e2230ddcdd9b82e3be3b43091", default-features = false }
 buffa = { version = "=0.9.2", default-features = false, features = ["std"] }
 bs58 = "0.5.1"
 solana-program = "2.3.0"

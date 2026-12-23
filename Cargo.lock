@@ -1344,12 +1344,12 @@ dependencies = [
 [[package]]
 name = "common"
 version = "0.0.0"
-source = "git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e#7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e"
+source = "git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091#39e725c2ce09540e2230ddcdd9b82e3be3b43091"
 dependencies = [
  "base64 0.22.1",
  "buffa",
  "buffa-types",
- "proto 0.0.0 (git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e)",
+ "proto 0.0.0 (git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091)",
  "substreams-solana-core",
 ]
 
@@ -1736,7 +1736,7 @@ dependencies = [
 [[package]]
 name = "dex-pools"
 version = "0.0.0"
-source = "git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e#7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e"
+source = "git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091#39e725c2ce09540e2230ddcdd9b82e3be3b43091"
 dependencies = [
  "base64 0.22.1",
  "buffa",
@@ -1750,12 +1750,12 @@ dependencies = [
 [[package]]
 name = "dex-swaps"
 version = "0.0.0"
-source = "git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e#7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e"
+source = "git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091#39e725c2ce09540e2230ddcdd9b82e3be3b43091"
 dependencies = [
  "anyhow",
  "common",
  "log",
- "proto 0.0.0 (git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e)",
+ "proto 0.0.0 (git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091)",
  "spl-transfers",
  "substreams-solana-core",
  "substreams-solana-idls",
@@ -2044,7 +2044,7 @@ dependencies = [
  "object_store 0.13.2",
  "prost",
  "prost-types",
- "proto 0.0.0 (git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e)",
+ "proto 0.0.0 (git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091)",
  "proto 0.0.0 (git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75)",
  "rustix",
  "serde",
@@ -3152,11 +3152,11 @@ dependencies = [
 [[package]]
 name = "native-token"
 version = "0.0.0"
-source = "git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e#7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e"
+source = "git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091#39e725c2ce09540e2230ddcdd9b82e3be3b43091"
 dependencies = [
  "bincode 2.0.1",
  "common",
- "proto 0.0.0 (git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e)",
+ "proto 0.0.0 (git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091)",
  "solana-program",
  "spl-transfers",
  "substreams-solana-core",
@@ -3816,7 +3816,7 @@ dependencies = [
 [[package]]
 name = "proto"
 version = "0.0.0"
-source = "git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e#7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e"
+source = "git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091#39e725c2ce09540e2230ddcdd9b82e3be3b43091"
 dependencies = [
  "buffa",
  "buffa-types",
@@ -5451,7 +5451,7 @@ dependencies = [
 [[package]]
 name = "spl-transfers"
 version = "0.1.0"
-source = "git+https://github.com/pinax-network/substreams-svm?rev=7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e#7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e"
+source = "git+https://github.com/pinax-network/substreams-svm?rev=39e725c2ce09540e2230ddcdd9b82e3be3b43091#39e725c2ce09540e2230ddcdd9b82e3be3b43091"
 dependencies = [
  "bs58 0.5.1",
 ]
@@ -5651,7 +5651,7 @@ dependencies = [
 [[package]]
 name = "substreams-solana-idls"
 version = "2.0.0"
-source = "git+https://github.com/pinax-network/substreams-solana-idls?rev=8faee12889d0e50b6aeeeeb2f8fc860dcdc646e8#8faee12889d0e50b6aeeeeb2f8fc860dcdc646e8"
+source = "git+https://github.com/pinax-network/substreams-solana-idls?rev=883c678a7d86404034c82e704b46ebeb63ba2506#883c678a7d86404034c82e704b46ebeb63ba2506"
 dependencies = [
  "base64 0.22.1",
  "borsh 1.9.0",
