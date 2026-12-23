@@ -2609,6 +2609,54 @@ fn derive_core_states_its_region_default_and_no_other_command_changes() {
     assert_eq!(region.get_help_heading(), Some("AWS / S3"));
 }
 
+#[test]
+#[serial]
+fn solana_snapshots_require_a_tier_and_preserve_all_raw_sources() {
+    let _env = without_derive_env();
+    for tier in ["core", "protocols"] {
+        let cli = try_parse(&[
+            "test-cli",
+            "derive",
+            "solana",
+            tier,
+            "--source",
+            "/raw",
+            "--additional-source",
+            "/first",
+            "--additional-source",
+            "/second",
+            "--source-list",
+            "/windows.txt",
+            "--output",
+            "/snapshot",
+        ])
+        .unwrap();
+        let Some(Commands::Derive(derive::DeriveArgs { job })) = cli.command else {
+            panic!("expected derive");
+        };
+        assert_eq!(job.name(), "solana");
+        assert_eq!(job.args().source.as_deref(), Some("/raw"));
+        assert_eq!(job.args().output.as_deref(), Some("/snapshot"));
+        let derive::DeriveJob::Solana {
+            tier: parsed,
+            additional_source,
+            source_list,
+            ..
+        } = job
+        else {
+            panic!("expected solana");
+        };
+        assert!(matches!(
+            (tier, parsed),
+            ("core", derive::SolanaTier::Core) | ("protocols", derive::SolanaTier::Protocols)
+        ));
+        assert_eq!(additional_source, ["/first", "/second"]);
+        assert_eq!(source_list.unwrap(), std::path::Path::new("/windows.txt"));
+    }
+    assert!(try_parse(&["test-cli", "derive", "solana"]).is_err());
+    assert!(try_parse(&["test-cli", "derive", "solana", "daily"]).is_err());
+}
+
 /// Daily and protocols accept the same CLI options as the Core job.
 #[test]
 #[serial]
@@ -2620,7 +2668,10 @@ fn daily_and_protocols_share_the_options_of_derive_core() {
         .get_subcommands()
         .map(clap::Command::get_name)
         .collect();
-    assert_eq!(jobs, ["core", "daily", "protocols", "lending", "swaps"]);
+    assert_eq!(
+        jobs,
+        ["solana", "core", "daily", "protocols", "lending", "swaps"]
+    );
     let options = |job: &str| -> Vec<(String, Option<String>)> {
         derive
             .find_subcommand(job)
