@@ -104,8 +104,8 @@ the observation position across account closure and reuse.
 
 ### Protocols
 
-Use the [shared IDLs v2.0.0](https://github.com/pinax-network/substreams-solana-idls/releases/tag/v2.0.0)
-and the [reviewed SVM source](https://github.com/pinax-network/substreams-svm/tree/5cdf22aa83cb7c401ad592366be417f20db774c7)
+Use the [shared IDL readers](https://github.com/pinax-network/substreams-solana-idls/tree/8faee12889d0e50b6aeeeeb2f8fc860dcdc646e8)
+and the [reviewed SVM source](https://github.com/pinax-network/substreams-svm/tree/7098056eeb0aeb7a98c98e66e333ad9e6a6d6e5e)
 for the native projections. The
 [v0.2.0 pool package](https://github.com/pinax-network/substreams-svm/releases/tag/dex-swaps-pools-v0.2.0)
 emits store identities. Replay requires the native swap and pool projections

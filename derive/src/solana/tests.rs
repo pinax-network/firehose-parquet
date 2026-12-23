@@ -11,6 +11,20 @@ use super::tables;
 use crate::tables::Tier::{Core, Protocols};
 
 #[test]
+fn snapshot_records_the_locked_svm_revision() {
+    // Raw table versions can stay identical across a decoder upgrade. The
+    // snapshot must identify the code that actually admitted the pools.
+    let revisions: BTreeSet<_> = include_str!("../../../Cargo.lock")
+        .lines()
+        .filter(|line| {
+            line.starts_with("source = \"git+https://github.com/pinax-network/substreams-svm?")
+        })
+        .map(|line| line.rsplit_once('#').unwrap().1.trim_end_matches('"'))
+        .collect();
+    assert_eq!(revisions, BTreeSet::from([super::snapshot::SVM]));
+}
+
+#[test]
 fn stable_solana_dependency_policy() {
     // https://rustsec.org/advisories/RUSTSEC-2026-0620.html
     // The exception in deny.toml applies only to this library and stable Rust.
