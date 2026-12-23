@@ -38,6 +38,11 @@ non-final `fork_step` and `stream_ordinal` are not always the last columns,
 because later additions follow them on several Solana, Antelope and NEAR
 tables.
 
+The [Solana v1 design](docs/chains/solana.md#dataset-tiers) covers the existing
+Raw mapper and proposed [Core](docs/schemas/solana-core.md) and
+[Protocols](docs/schemas/solana-protocols.md) layouts. It includes a JSON export
+for reviewing Delta schemas before the Solana derivation jobs are available.
+
 ## Raw EVM v2
 
 **Starting with v2.3.0, every EVM build writes the same [23 raw tables](docs/schemas/evm.md).**

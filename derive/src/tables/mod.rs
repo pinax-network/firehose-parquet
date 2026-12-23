@@ -68,11 +68,13 @@ pub enum ColumnType {
     Decimal20,
     /// Raw EVM log topics in frame order.
     Strings,
+    /// Ordered identifiers with no missing elements.
+    NonNullStrings,
     /// Raw EVM SetCode gas ordinals with no null elements.
     Longs,
     /// `long`: a 64-bit signed integer.
     Long,
-    /// `string`. Byte values are `0x` and lowercase hex ([`hex`]).
+    /// `string`. EVM byte values are `0x` and lowercase hex ([`hex`]).
     String,
     /// `boolean`.
     Boolean,
@@ -99,6 +101,9 @@ impl ColumnType {
             ColumnType::Decimal20 => DataType::decimal(20, 0).expect("decimal(20,0)"),
             ColumnType::Strings => {
                 DataType::Array(Box::new(ArrayType::new(DataType::STRING, true)))
+            }
+            ColumnType::NonNullStrings => {
+                DataType::Array(Box::new(ArrayType::new(DataType::STRING, false)))
             }
             ColumnType::Longs => DataType::Array(Box::new(ArrayType::new(DataType::LONG, false))),
             ColumnType::String => DataType::STRING,
@@ -129,6 +134,9 @@ impl ColumnType {
             ColumnType::Decimal20 => ArrowType::Decimal128(20, 0),
             ColumnType::Strings => {
                 ArrowType::List(Arc::new(Field::new("element", ArrowType::Utf8, true)))
+            }
+            ColumnType::NonNullStrings => {
+                ArrowType::List(Arc::new(Field::new("element", ArrowType::Utf8, false)))
             }
             ColumnType::Longs => {
                 ArrowType::List(Arc::new(Field::new("element", ArrowType::Int64, false)))
@@ -216,6 +224,25 @@ pub struct Column {
 /// them as text: the same names `fireparq build` gives one in the raw
 /// tables. [`TableSpec::bloom_columns`] is a table's own list.
 pub const BLOOM_COLUMNS: [&str; 4] = ["tx_hash", "contract_address", "from", "to"];
+
+/// File columns followed by the Delta partition. A block without a timestamp
+/// still keeps the routing day assigned by its Raw writer.
+pub(crate) fn delta_fields(columns: &[Column]) -> Vec<StructField> {
+    columns
+        .iter()
+        .chain(std::iter::once(&PARTITION))
+        .map(|column| StructField::new(column.name, column.ty.delta(), column.nullable))
+        .collect()
+}
+
+pub(crate) fn file_schema(columns: &[Column]) -> SchemaRef {
+    Arc::new(Schema::new(
+        columns
+            .iter()
+            .map(|column| Field::new(column.name, column.ty.arrow(), column.nullable))
+            .collect::<Vec<_>>(),
+    ))
+}
 
 /// The name of every derived table's partition column.
 pub const PARTITION_COLUMN: &str = "date";
@@ -533,22 +560,13 @@ impl TableSpec {
     /// The fields of the Delta table: the data columns, then the partition
     /// column.
     pub fn delta_fields(&self) -> Vec<StructField> {
-        self.columns
-            .iter()
-            .chain(std::iter::once(&PARTITION))
-            .map(|column| StructField::new(column.name, column.ty.delta(), column.nullable))
-            .collect()
+        delta_fields(self.columns)
     }
 
     /// The Arrow schema of the table's data files: the data columns, without
     /// the partition column.
     pub fn file_schema(&self) -> SchemaRef {
-        Arc::new(Schema::new(
-            self.columns
-                .iter()
-                .map(|column| Field::new(column.name, column.ty.arrow(), column.nullable))
-                .collect::<Vec<_>>(),
-        ))
+        file_schema(self.columns)
     }
 
     /// The shape of the data columns: what an existing table's schema is

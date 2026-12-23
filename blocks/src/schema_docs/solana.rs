@@ -1,0 +1,322 @@
+//! Source checks and schema references for the proposed Solana tiers.
+//! No CLI command or active writer is implied by this inventory.
+
+use std::fmt::Write as _;
+
+use anyhow::{ensure, Context, Result};
+use arrow::datatypes::Schema;
+use fireparq_derive::{
+    solana::{tables, Table},
+    tables::{Tier, PARTITION},
+};
+
+use super::{
+    delta_type_name, escape_cell, generated_notice, source_schemas, typed, ChainKind, EncodeBytes,
+    SchemaDoc,
+};
+
+pub(super) fn raw_description(table: &str, column: &str) -> Option<&'static str> {
+    Some(match (table, column) {
+        (_, "slot") => "Solana slot. Skipped slots have no block.",
+        ("rewards", "transaction_index") => "Original transaction position for a transaction reward. Null for a block reward.",
+        (_, "transaction_index") => "Zero-based position in the original block, before vote or failure filtering.",
+        (_, "signature") => "First signature. Read the remaining signatures from `extra_signatures`.",
+        (_, "transaction_success" | "success") => "Outcome of the parent transaction. An inner call can still fail.",
+        (_, "fee") => "Fee in lamports.",
+        (_, "pre_balances" | "post_balances") => "Lamports in resolved account order. Simple votes have no corresponding message row.",
+        ("messages", "account_keys") => "Static keys in message order. Append loaded writable and then loaded read-only addresses to resolve indices.",
+        ("instructions", "instruction_index") => "Unique row number within the transaction. All outer instructions come first, then the inner groups.",
+        ("instructions", "parent_instruction_index" | "inner_index") => "Outer instruction containing this inner call. Null for outer instructions.",
+        ("instructions", "inner_instruction_index") => "Zero-based position in the outer instruction's inner group, including nested calls.",
+        ("instructions", "stack_height") => "Reported inner call depth, when available.",
+        ("instructions", "accounts") => "Account indices in program order, including repeated references.",
+        ("instructions", "data") => "Raw instruction bytes.",
+        ("token_balances", "account_index") => "Index in the resolved account list.",
+        ("token_balances", "balance_index") => "Position within the pre or post list. Each list starts at zero.",
+        ("token_balances", "amount") => "Exact base units as text. Empty when the token amount is absent.",
+        _ => return None,
+    })
+}
+
+const TIERS: [Tier; 2] = [Tier::Core, Tier::Protocols];
+
+pub(super) fn index(out: &mut String) {
+    out.push_str(
+        "\n## Solana v1 schema proposals\n\n\
+        The [Raw tables](solana.md) come from `fireparq build`. These additional schemas \
+        describe proposed outputs only. No Solana derive job is registered.\n\n\
+        | Namespace | Tables | Reference |\n|---|---:|---|\n",
+    );
+    for tier in TIERS {
+        let n = tables().filter(|table| table.tier == tier).count();
+        let label = tier.label();
+        let _ = writeln!(
+            out,
+            "| `solana_{label}` | {n} | [solana-{label}.md](solana-{label}.md) |"
+        );
+    }
+}
+
+// Check both the direct copies and the input fields that distinguish replayable
+// Raw from older layouts. The mapper and derive crates use different Arrow
+// versions. Compare the Delta names and nullability at their shared boundary.
+fn check_sources(schemas: &[(String, Schema)], specs: &[Table]) -> Result<()> {
+    ensure!(
+        ChainKind::Solana.default_bytes_encoding() == EncodeBytes::Base58,
+        "Solana projections require base58 identifiers"
+    );
+    let check = |source: &str, expected: &str, nullable: bool| -> Result<()> {
+        let (name, column) = source
+            .split_once('.')
+            .context("expected a Solana source column")?;
+        let (_, schema) = schemas
+            .iter()
+            .find(|(n, _)| n == name)
+            .with_context(|| format!("missing Raw table {name}"))?;
+        let field = schema
+            .field_with_name(column)
+            .with_context(|| format!("missing Raw column {source}"))?;
+        let actual = delta_type_name(field.data_type());
+        ensure!(
+            actual == expected && field.is_nullable() == nullable,
+            "Solana Raw {source} must be {}, found {}",
+            typed(expected, nullable),
+            typed(&actual, field.is_nullable())
+        );
+        Ok(())
+    };
+    for (source, ty, nullable) in [
+        ("transactions.num_signatures", "long", false),
+        ("transactions.err", "binary", true),
+        (
+            "transactions.extra_signatures",
+            "array<non-null binary>",
+            false,
+        ),
+        ("transactions.log_messages", "array<string>", true),
+        ("transactions.pre_balances", "array<decimal(20,0)>", true),
+        ("transactions.post_balances", "array<decimal(20,0)>", true),
+        ("messages.num_required_signatures", "long", false),
+        ("messages.num_readonly_signed_accounts", "long", false),
+        ("messages.num_readonly_unsigned_accounts", "long", false),
+        ("messages.version", "long", true),
+        ("messages.versioned", "boolean", false),
+        ("messages.transaction_config", "binary", true),
+        ("messages.account_keys", "array<string>", false),
+        ("messages.loaded_writable_addresses", "array<string>", true),
+        ("messages.loaded_readonly_addresses", "array<string>", true),
+        ("account_lookups.lookup_index", "long", false),
+        ("account_lookups.account_key", "string", false),
+        (
+            "account_lookups.writable_indexes",
+            "array<non-null short>",
+            false,
+        ),
+        (
+            "account_lookups.readonly_indexes",
+            "array<non-null short>",
+            false,
+        ),
+        ("instructions.accounts", "array<non-null short>", false),
+        ("instructions.program_id_index", "long", false),
+        ("instructions.parent_instruction_index", "long", true),
+        ("instructions.data", "binary", false),
+        ("token_balances.amount", "string", false),
+        ("token_balances.balance_type", "string", false),
+        ("token_balances.decimals", "long", false),
+        ("token_balances.owner", "string", false),
+        ("token_balances.program_id", "string", false),
+    ] {
+        check(source, ty, nullable)?;
+    }
+    for column in specs.iter().flat_map(|table| &table.columns) {
+        if !column.source.starts_with("Derived.") && !column.source.starts_with("SVM.") {
+            check(column.source, &column.ty.delta_name(), column.nullable)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn references() -> Result<Vec<SchemaDoc>> {
+    let specs: Vec<_> = tables().collect();
+    check_sources(&source_schemas(ChainKind::Solana)?, &specs)?;
+    let mut docs = Vec::new();
+    for tier in TIERS {
+        let label = tier.label();
+        let title = match tier {
+            Tier::Core => "Core",
+            Tier::Protocols => "Protocols",
+        };
+        let mut out = format!(
+            "{}\n# Solana {title} v1\n\n\
+            **Proposed schema.** These tables have no active Fireparq writer. See the \
+            [tier design](../chains/solana.md#dataset-tiers) and [Raw schema](solana.md).\n\n\
+            Use `solana_{label}` as the namespace. Addresses, hashes and signatures use base58. \
+            Keep raw amounts in base units. `SVM` identifies native Substreams projections, \
+            `Derived` identifies computed fields and other sources refer to Raw columns. \
+            The date partition follows Raw even if the timestamp is unknown.\n\n\
+            | Table | Row |\n|---|---|\n",
+            generated_notice()
+        );
+        let selected = || specs.iter().filter(|table| table.tier == tier);
+        for table in selected() {
+            let _ = writeln!(out, "| [`{0}`](#{0}) | {1} |", table.name, table.grain);
+        }
+        for table in selected() {
+            let _ = writeln!(
+                out,
+                "\n## `{}`\n\nThe row key is `({})`.\n",
+                table.name,
+                table.key.join(", ")
+            );
+            for rule in table.rules {
+                let _ = writeln!(out, "- {rule}");
+            }
+            out.push_str(
+                "\n| Column | Delta type | Nullable | Source | Meaning |\n|---|---|---|---|---|\n",
+            );
+            for column in &table.columns {
+                let _ = writeln!(
+                    out,
+                    "| `{}` | `{}` | {} | `{}` | {} |",
+                    column.name,
+                    column.ty.delta_name(),
+                    if column.nullable { "yes" } else { "no" },
+                    column.source,
+                    escape_cell(column.description)
+                );
+            }
+            let _ = writeln!(
+                out,
+                "| `{}` | `{}` (partition) | no | Raw partition | Routing date in the Delta log. |",
+                PARTITION.name,
+                PARTITION.ty.delta_name()
+            );
+        }
+        docs.push(SchemaDoc {
+            file_name: format!("solana-{label}.md"),
+            contents: out,
+        });
+    }
+    Ok(docs)
+}
+
+/// Finalized Solana layouts in Delta schema JSON, including the partition
+/// field. These schemas describe data, not live catalog registrations.
+pub fn solana_v1_json() -> Result<serde_json::Value> {
+    use firehose_parquet::delta::delta_columns;
+    use serde_json::json;
+
+    let raw = source_schemas(ChainKind::Solana)?;
+    let specs: Vec<_> = tables().collect();
+    check_sources(&raw, &specs)?;
+    let mut catalog = serde_json::Map::new();
+    for (name, schema) in raw {
+        let key: &[&str] = match name.as_str() {
+            "blocks" => &["block_id"],
+            "transactions" | "vote_transactions" | "messages" => &["block_id", "transaction_index"],
+            "instructions" => &["block_id", "transaction_index", "instruction_index"],
+            "token_balances" => &[
+                "block_id",
+                "transaction_index",
+                "balance_type",
+                "balance_index",
+            ],
+            "account_lookups" => &["block_id", "transaction_index", "lookup_index"],
+            "rewards" => &["block_id", "reward_index"],
+            _ => anyhow::bail!("No Solana Raw key for {name}"),
+        };
+        catalog.insert(
+            format!("solana.{name}"),
+            json!({
+                "tier": "raw",
+                "status": "mapper",
+                "optional": name == "vote_transactions",
+                "key": key,
+                "schema": {"type":"struct", "fields":delta_columns(&schema)?}
+            }),
+        );
+    }
+    for spec in specs {
+        let tier = spec.tier.label();
+        let name = format!("solana_{tier}.{}", spec.name);
+        let previous = catalog.insert(
+            name.clone(),
+            json!({
+                "tier": tier, "status": "proposed", "key": spec.key, "grain": spec.grain,
+                "schema": {"type":"struct", "fields":spec.delta_fields()}
+            }),
+        );
+        ensure!(previous.is_none(), "duplicate Solana table {name}");
+    }
+    Ok(json!({
+        "dataset_version": "v1", "final_blocks_only": true, "encoding": "base58",
+        "partition_columns": ["date"], "tables": catalog
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_has_only_finalized_fields_and_valid_delta_keys() {
+        use deltalake_core::kernel::StructType;
+        let export = solana_v1_json().unwrap();
+        let catalog = export["tables"].as_object().unwrap();
+        assert_eq!(catalog.len(), 17);
+        assert_eq!(catalog["solana.vote_transactions"]["optional"], true);
+        assert_eq!(catalog["solana_core.native_balances"]["status"], "proposed");
+        assert_eq!(catalog["solana_protocols.pools"]["status"], "proposed");
+        for (name, table) in catalog {
+            let schema: StructType = serde_json::from_value(table["schema"].clone()).unwrap();
+            let field = |key: &str| schema.fields().find(|f| f.name() == key);
+            for key in table["key"].as_array().unwrap() {
+                assert!(
+                    !field(key.as_str().unwrap()).unwrap().is_nullable(),
+                    "{name}.{key}"
+                );
+            }
+            assert!(field("stream_ordinal").is_none() && field("fork_step").is_none());
+            assert_eq!(schema.fields().last().unwrap().name(), "date");
+        }
+    }
+
+    #[test]
+    fn reject_older_raw_and_incompatible_copied_fields() {
+        let mut specs: Vec<_> = tables().collect();
+        let schemas = source_schemas(ChainKind::Solana).unwrap();
+        check_sources(&schemas, &specs).unwrap();
+        for (table, name) in [
+            ("transactions", "num_signatures"),
+            ("messages", "num_required_signatures"),
+            ("messages", "transaction_config"),
+            ("account_lookups", "writable_indexes"),
+        ] {
+            let mut old = schemas.clone();
+            let (_, source) = old.iter_mut().find(|(n, _)| n == table).unwrap();
+            *source = Schema::new(
+                source
+                    .fields()
+                    .iter()
+                    .filter(|f| f.name() != name)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            assert!(check_sources(&old, &specs)
+                .unwrap_err()
+                .to_string()
+                .contains(&format!("{table}.{name}")));
+        }
+        let field = specs[0]
+            .columns
+            .iter_mut()
+            .find(|c| c.source == "transactions.timestamp")
+            .unwrap();
+        field.nullable = false;
+        assert!(check_sources(&schemas, &specs)
+            .unwrap_err()
+            .to_string()
+            .contains("transactions.timestamp"));
+    }
+}

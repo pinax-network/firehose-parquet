@@ -35,7 +35,7 @@ Generated from the `solana` mapper; do not edit by hand. Regenerate with `cargo 
 | `lib_num` | `long` | no | Last irreversible block number reported with the block. |
 | `timestamp` | `timestamp` | yes | Block time, UTC, millisecond precision (stored in microseconds). |
 | `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `slot` | `long` | no | |
+| `slot` | `long` | no | Solana slot. Skipped slots have no block. |
 | `parent_slot` | `long` | no | |
 | `block_height` | `long` | yes | |
 | `blockhash` | `string` (base58) | no | |
@@ -57,17 +57,17 @@ Generated from the `solana` mapper; do not edit by hand. Regenerate with `cargo 
 | `lib_num` | `long` | no | Last irreversible block number reported with the block. |
 | `timestamp` | `timestamp` | yes | Block time, UTC, millisecond precision (stored in microseconds). |
 | `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `slot` | `long` | no | |
-| `transaction_index` | `long` | no | |
-| `signature` | `string` (base58) | no | |
+| `slot` | `long` | no | Solana slot. Skipped slots have no block. |
+| `transaction_index` | `long` | no | Zero-based position in the original block, before vote or failure filtering. |
+| `signature` | `string` (base58) | no | First signature. Read the remaining signatures from `extra_signatures`. |
 | `num_signatures` | `long` | no | |
-| `fee` | `decimal(20,0)` | no | |
+| `fee` | `decimal(20,0)` | no | Fee in lamports. |
 | `err` | `binary` | yes | |
-| `success` | `boolean` | no | |
+| `success` | `boolean` | no | Outcome of the parent transaction. An inner call can still fail. |
 | `compute_units_consumed` | `long` | yes | |
 | `log_messages` | `array<string>` | yes | |
-| `pre_balances` | `array<decimal(20,0)>` | yes | |
-| `post_balances` | `array<decimal(20,0)>` | yes | |
+| `pre_balances` | `array<decimal(20,0)>` | yes | Lamports in resolved account order. Simple votes have no corresponding message row. |
+| `post_balances` | `array<decimal(20,0)>` | yes | Lamports in resolved account order. Simple votes have no corresponding message row. |
 | `cost_units` | `long` | yes | |
 | `return_data_program_id` | `string` (base58) | yes | |
 | `return_data` | `binary` | yes | |
@@ -90,17 +90,17 @@ Same columns as `transactions`.
 | `lib_num` | `long` | no | Last irreversible block number reported with the block. |
 | `timestamp` | `timestamp` | yes | Block time, UTC, millisecond precision (stored in microseconds). |
 | `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `slot` | `long` | no | |
-| `transaction_index` | `long` | no | |
-| `signature` | `string` (base58) | no | |
+| `slot` | `long` | no | Solana slot. Skipped slots have no block. |
+| `transaction_index` | `long` | no | Zero-based position in the original block, before vote or failure filtering. |
+| `signature` | `string` (base58) | no | First signature. Read the remaining signatures from `extra_signatures`. |
 | `num_signatures` | `long` | no | |
-| `fee` | `decimal(20,0)` | no | |
+| `fee` | `decimal(20,0)` | no | Fee in lamports. |
 | `err` | `binary` | yes | |
-| `success` | `boolean` | no | |
+| `success` | `boolean` | no | Outcome of the parent transaction. An inner call can still fail. |
 | `compute_units_consumed` | `long` | yes | |
 | `log_messages` | `array<string>` | yes | |
-| `pre_balances` | `array<decimal(20,0)>` | yes | |
-| `post_balances` | `array<decimal(20,0)>` | yes | |
+| `pre_balances` | `array<decimal(20,0)>` | yes | Lamports in resolved account order. Simple votes have no corresponding message row. |
+| `post_balances` | `array<decimal(20,0)>` | yes | Lamports in resolved account order. Simple votes have no corresponding message row. |
 | `cost_units` | `long` | yes | |
 | `return_data_program_id` | `string` (base58) | yes | |
 | `return_data` | `binary` | yes | |
@@ -119,20 +119,20 @@ Same columns as `transactions`.
 | `lib_num` | `long` | no | Last irreversible block number reported with the block. |
 | `timestamp` | `timestamp` | yes | Block time, UTC, millisecond precision (stored in microseconds). |
 | `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `slot` | `long` | no | |
-| `transaction_index` | `long` | no | |
+| `slot` | `long` | no | Solana slot. Skipped slots have no block. |
+| `transaction_index` | `long` | no | Zero-based position in the original block, before vote or failure filtering. |
 | `message_index` | `long` | no | |
 | `num_required_signatures` | `long` | no | |
 | `num_readonly_signed_accounts` | `long` | no | |
 | `num_readonly_unsigned_accounts` | `long` | no | |
 | `recent_blockhash` | `string` (base58) | no | |
 | `versioned` | `boolean` | no | |
-| `account_keys` | `array<string>` (base58) | no | |
+| `account_keys` | `array<string>` (base58) | no | Static keys in message order. Append loaded writable and then loaded read-only addresses to resolve indices. |
 | `loaded_writable_addresses` | `array<string>` (base58) | yes | |
 | `loaded_readonly_addresses` | `array<string>` (base58) | yes | |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
-| `transaction_success` | `boolean` | no | |
+| `transaction_success` | `boolean` | no | Outcome of the parent transaction. An inner call can still fail. |
 | `version` | `long` | yes | Explicit wire version, including zero. Null when absent, even if `versioned` is true. |
 | `transaction_config` | `binary` | yes | Re-encoded `TransactionConfig` protobuf from `proto/solana.proto`. Null when absent, zero bytes when present and empty. |
 
@@ -147,20 +147,20 @@ Same columns as `transactions`.
 | `lib_num` | `long` | no | Last irreversible block number reported with the block. |
 | `timestamp` | `timestamp` | yes | Block time, UTC, millisecond precision (stored in microseconds). |
 | `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `slot` | `long` | no | |
-| `transaction_index` | `long` | no | |
-| `instruction_index` | `long` | no | |
+| `slot` | `long` | no | Solana slot. Skipped slots have no block. |
+| `transaction_index` | `long` | no | Zero-based position in the original block, before vote or failure filtering. |
+| `instruction_index` | `long` | no | Unique row number within the transaction. All outer instructions come first, then the inner groups. |
 | `program_id_index` | `long` | no | |
-| `accounts` | `array<non-null short>` | no | |
-| `data` | `binary` | no | |
+| `accounts` | `array<non-null short>` | no | Account indices in program order, including repeated references. |
+| `data` | `binary` | no | Raw instruction bytes. |
 | `is_inner` | `boolean` | no | |
-| `inner_index` | `long` | yes | |
-| `stack_height` | `long` | yes | |
-| `parent_instruction_index` | `long` | yes | |
-| `inner_instruction_index` | `long` | yes | |
+| `inner_index` | `long` | yes | Outer instruction containing this inner call. Null for outer instructions. |
+| `stack_height` | `long` | yes | Reported inner call depth, when available. |
+| `parent_instruction_index` | `long` | yes | Outer instruction containing this inner call. Null for outer instructions. |
+| `inner_instruction_index` | `long` | yes | Zero-based position in the outer instruction's inner group, including nested calls. |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
-| `transaction_success` | `boolean` | no | |
+| `transaction_success` | `boolean` | no | Outcome of the parent transaction. An inner call can still fail. |
 
 ## `rewards`
 
@@ -173,7 +173,7 @@ Same columns as `transactions`.
 | `lib_num` | `long` | no | Last irreversible block number reported with the block. |
 | `timestamp` | `timestamp` | yes | Block time, UTC, millisecond precision (stored in microseconds). |
 | `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `slot` | `long` | no | |
+| `slot` | `long` | no | Solana slot. Skipped slots have no block. |
 | `reward_index` | `long` | no | |
 | `pubkey` | `string` | no | |
 | `lamports` | `long` | no | |
@@ -181,10 +181,10 @@ Same columns as `transactions`.
 | `reward_type` | `string` | no | |
 | `commission` | `string` | yes | |
 | `source` | `string` | no | `block` for block-level rewards, `transaction` for per-transaction rewards. |
-| `transaction_index` | `long` | yes | |
+| `transaction_index` | `long` | yes | Original transaction position for a transaction reward. Null for a block reward. |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
-| `transaction_success` | `boolean` | yes | |
+| `transaction_success` | `boolean` | yes | Outcome of the parent transaction. An inner call can still fail. |
 
 ## `token_balances`
 
@@ -199,21 +199,21 @@ Token balance snapshots (pre/post) per transaction.
 | `lib_num` | `long` | no | Last irreversible block number reported with the block. |
 | `timestamp` | `timestamp` | yes | Block time, UTC, millisecond precision (stored in microseconds). |
 | `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `slot` | `long` | no | |
-| `transaction_index` | `long` | no | |
-| `balance_index` | `long` | no | |
+| `slot` | `long` | no | Solana slot. Skipped slots have no block. |
+| `transaction_index` | `long` | no | Zero-based position in the original block, before vote or failure filtering. |
+| `balance_index` | `long` | no | Position within the pre or post list. Each list starts at zero. |
 | `balance_type` | `string` | no | `pre` or `post`. |
-| `account_index` | `long` | no | |
+| `account_index` | `long` | no | Index in the resolved account list. |
 | `mint` | `string` | no | |
 | `owner` | `string` | no | |
 | `program_id` | `string` | no | |
-| `amount` | `string` | no | |
+| `amount` | `string` | no | Exact base units as text. Empty when the token amount is absent. |
 | `ui_amount` | `double` | yes | |
 | `decimals` | `long` | no | |
 | `ui_amount_string` | `string` | no | |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
-| `transaction_success` | `boolean` | no | |
+| `transaction_success` | `boolean` | no | Outcome of the parent transaction. An inner call can still fail. |
 
 ## `account_lookups`
 
@@ -228,15 +228,15 @@ Address table lookups from versioned transactions.
 | `lib_num` | `long` | no | Last irreversible block number reported with the block. |
 | `timestamp` | `timestamp` | yes | Block time, UTC, millisecond precision (stored in microseconds). |
 | `date` | `date` (partition) | no | Partition column: the UTC date of the block time, stored in the Delta log (`partitionValues.date`) and the `date=YYYY-MM-DD` directory, not in the data files. |
-| `slot` | `long` | no | |
-| `transaction_index` | `long` | no | |
+| `slot` | `long` | no | Solana slot. Skipped slots have no block. |
+| `transaction_index` | `long` | no | Zero-based position in the original block, before vote or failure filtering. |
 | `lookup_index` | `long` | no | |
 | `account_key` | `string` (base58) | no | |
 | `writable_indexes` | `array<non-null short>` | no | |
 | `readonly_indexes` | `array<non-null short>` | no | |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |
-| `transaction_success` | `boolean` | no | |
+| `transaction_success` | `boolean` | no | Outcome of the parent transaction. An inner call can still fail. |
 
 ## Delta type mapping
 

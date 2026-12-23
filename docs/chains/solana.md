@@ -2,6 +2,88 @@
 
 Semantics of the Solana tables beyond their columns, which the [Solana schema reference](../schemas/solana.md) lists. The failed-transaction flags are in [Failed transaction filtering](failed-transactions.md).
 
+## Dataset tiers
+
+Solana starts at **dataset v1**. The version describes the first published
+history and its schema. A Fireparq binary release, a DEX program revision
+and a dataset generation have independent versions. The
+[Datasets naming guide](https://github.com/pinax-network/k8s-s3-datasets/blob/52bc241cf9f2f4279b4ebb7c733f437a624f451b/docs/bucket-layout.md#bucket-names)
+places the generation in the bucket name. Keep table names and namespaces
+stable across reader cutovers.
+
+| Tier | Planned bucket | Namespace | Status |
+|---|---|---|---|
+| [Raw (base)](../schemas/solana.md) | `solana-v1-datasets` | `solana` | Existing mapper, seven tables plus optional `vote_transactions` |
+| [Core](../schemas/solana-core.md) | `solana-core-v1-datasets` | `solana_core` | Proposed transfers and transaction balance observations |
+| [Protocols](../schemas/solana-protocols.md) | `solana-protocols-v1-datasets` | `solana_protocols` | Proposed venue observations, pool assets, accepted pools and swap legs |
+
+These names describe the intended layout. Only Raw has a Solana writer.
+The existing `derive` commands still consume EVM data. This schema work
+does not provision buckets, change access or publish catalog entries.
+
+To export all three tiers as JSON from the workspace root, run
+
+```sh
+cargo run --locked -p blocks --example dump_schemas -- --solana-v1-json > solana-v1.json
+```
+
+Each `tables["namespace.table"]` entry includes the row key, status and a
+Delta `schema` object with field order, types and nullability. The last field
+is the `date` partition, stored in the Delta log. The export describes
+finalized blocks with base58 identifiers. Retain failed transactions in Raw
+for fee and balance analysis. Read the finalized source through its Delta log,
+keep the original transaction positions and use the source routing date
+when block time is absent. If replay compacts the transaction list after
+filtering votes or failures, map each SVM transaction index back to its Raw
+position before forming any key or comparing creations with trades.
+See [transaction replay](#transaction-replay)
+before choosing a source root.
+
+### Core
+
+Use `native_transfers` for System Program candidates and `spl_transfers` for
+SPL Token and Token-2022 candidates. Count only `transfer_success = true`.
+Keep unknown outcomes for reconciliation. A token account, its owner,
+the instruction authority and the fee payer can all differ. Resolve the
+two endpoints at the instruction. A later associated token account (ATA)
+owner cannot establish ownership at an earlier swap.
+
+`native_balances` and `spl_balances` retain transaction snapshots, including
+zero balances. A missing observation stays null. Simple votes have no
+account-key rows. Balance coverage therefore excludes those transactions.
+A local account index can be rebuilt from observed data. It must preserve
+the observation position across account closure and reuse.
+
+### Protocols
+
+Use the [shared IDLs v2.0.0](https://github.com/pinax-network/substreams-solana-idls/releases/tag/v2.0.0)
+and the [reviewed SVM source](https://github.com/pinax-network/substreams-svm/tree/5cdf22aa83cb7c401ad592366be417f20db774c7)
+as the reference for implementing the projections. The
+[v0.2.0 pool package](https://github.com/pinax-network/substreams-svm/releases/tag/dex-swaps-pools-v0.2.0)
+emits store identities. Replay requires the native swap and pool projections
+with their invocation and creation evidence.
+
+1. Keep decoded venue rows by `protocol` and `program_id` in
+   `swap_candidates` and `pool_creations`. Preserve the underlying instruction
+   bytes and transaction logs in Raw. Use an explicit mapping between
+   the two projectors' protocol names. Their enum numbers differ.
+2. Keep all assets in creation order, including multi-asset pools.
+   Join `pool_assets` on `(block_id, transaction_index, raw_instruction_index, pool)`
+   and order by `asset_index`. Check `is_native` to distinguish native
+   SOL from wrapped SOL. Store only the first trusted creation in `pools`.
+   Leave `initiator` unknown unless the initializer identifies it.
+3. Use the same pinned coverage range for the registry, candidate decisions
+   and `swaps`. Recompute them together when historical evidence changes.
+   An earlier inner index alone cannot prove a call had finished before
+   the swap. Route summaries and unverified or unmatched legs remain
+   inspectable in `swap_candidates`. Only accepted venue legs reach
+   `swaps`. Never sum both tables. These amounts measure raw units,
+   with no USD conversion.
+
+For a future writer, reconcile candidate counts by venue before any cutover.
+Require the accepted candidate keys to equal the keys in `swaps`. A missing
+creation in a sampled range says nothing about pool existence before that range.
+
 ## Vote filtering
 
 The optional `vote_transactions` table contains conservatively recognized simple

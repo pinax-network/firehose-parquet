@@ -19,7 +19,11 @@
 //! (`fireparq_derive::tables`) and the daily balance writer's schema
 //! (`fireparq_derive::daily`).
 //! Generation fails when a specification reads a source column the mapper
-//! does not write in that Delta type and nullability.
+//! does not write in that Delta type and nullability. Proposed Solana
+//! layouts are listed separately from the registered derive jobs.
+
+mod solana;
+pub use solana::solana_v1_json;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -92,6 +96,7 @@ pub fn render_all() -> Result<Vec<SchemaDoc>> {
         file_name: reference.file_name(),
         contents: render_derived(reference),
     }));
+    docs.extend(solana::references()?);
     Ok(docs)
 }
 
@@ -1742,6 +1747,7 @@ fn column_description(kind: ChainKind, table: &str, column: &str) -> Option<&'st
         .or_else(|| canonical_description(column))
         .or_else(|| match kind {
             ChainKind::Evm => evm_column_description(table, column),
+            ChainKind::Solana => solana::raw_description(table, column),
             _ => None,
         })
         .or_else(|| {
@@ -2444,6 +2450,7 @@ fn render_index(references: &[ChainReference], derived: &[DerivedReference]) -> 
         );
     }
     render_derived_index(derived, &mut out);
+    solana::index(&mut out);
     out.push_str(
         "\n## Conventions\n\n\
          The conventions of the tables `fireparq build` writes, which the per-chain \
@@ -3521,11 +3528,13 @@ mod tests {
                 DataType::Int64,
                 false,
             ))),
-            ColumnType::Strings => DataType::List(std::sync::Arc::new(Field::new(
-                "element",
-                DataType::Utf8,
-                true,
-            ))),
+            ColumnType::Strings | ColumnType::NonNullStrings => {
+                DataType::List(std::sync::Arc::new(Field::new(
+                    "element",
+                    DataType::Utf8,
+                    ty == ColumnType::Strings,
+                )))
+            }
             ColumnType::String => DataType::Utf8,
             ColumnType::Boolean => DataType::Boolean,
             ColumnType::Timestamp => firehose_parquet::traits::timestamp_micros_utc_type(),

@@ -54,6 +54,7 @@ mod lending;
 pub mod plan;
 mod run;
 pub mod scan;
+pub mod solana;
 pub mod source;
 mod swaps;
 pub mod table;

@@ -22,6 +22,11 @@ empty when the release is cut.
 
 ## New features
 
+- Export the [Solana v1 schemas](../chains/solana.md#dataset-tiers) with
+  `cargo run --locked -p blocks --example dump_schemas -- --solana-v1-json`.
+  Core and Protocols are proposed layouts. The export leaves Raw writes and
+  the existing EVM derive jobs unchanged.
+
 ## Fixes
 
 ## Performance
