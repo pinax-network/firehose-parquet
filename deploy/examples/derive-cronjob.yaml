@@ -42,7 +42,7 @@
 # CronJobs for the protocols tier: `args: ["derive", "protocols"]`, a root of
 # its own (`eth-protocols-v1-datasets`), its tables in the maintenance
 # jobs' LAKE_TABLES, and a policy that allows every table before the first run
-# (106 on the pinned 2.7.0 image).
+# (106 on the pinned 2.8.0 image).
 # The job creates every table. Start with DERIVE_CONCURRENCY=1 and measure
 # memory and time on the target lake before raising it (docs/derived-tables.md,
 # "The protocols job").
@@ -160,7 +160,7 @@ spec:
             - name: derive
               # `fireparq` is the ENTRYPOINT. Pin the digest of the release's
               # image in production.
-              image: ghcr.io/pinax-network/firehose-parquet:2.7.0
+              image: ghcr.io/pinax-network/firehose-parquet:2.8.0
               args: ["derive", "core"]
               envFrom:
                 - configMapRef:
@@ -257,7 +257,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: maintenance
-              image: ghcr.io/pinax-network/firehose-parquet:2.7.0
+              image: ghcr.io/pinax-network/firehose-parquet:2.8.0
               args: ["maintenance"]
               envFrom:
                 - configMapRef:
@@ -319,7 +319,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: maintenance
-              image: ghcr.io/pinax-network/firehose-parquet:2.7.0
+              image: ghcr.io/pinax-network/firehose-parquet:2.8.0
               args: ["maintenance"]
               env:
                 - name: FULL_VACUUM

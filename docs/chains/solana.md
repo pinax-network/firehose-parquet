@@ -2,6 +2,200 @@
 
 Semantics of the Solana tables beyond their columns, which the [Solana schema reference](../schemas/solana.md) lists. The failed-transaction flags are in [Failed transaction filtering](failed-transactions.md).
 
+## Dataset tiers
+
+Solana starts at **dataset v1**. The version describes the first published
+history and its schema. A Fireparq binary release, a DEX program revision
+and a dataset generation have independent versions. The
+[Datasets naming guide](https://github.com/pinax-network/k8s-s3-datasets/blob/52bc241cf9f2f4279b4ebb7c733f437a624f451b/docs/bucket-layout.md#bucket-names)
+places the generation in the bucket name. Keep table names and namespaces
+stable across reader cutovers.
+
+| Tier | Planned bucket | Namespace | Status |
+|---|---|---|---|
+| [Raw (base)](../schemas/solana.md) | `solana-v1-datasets` | `solana` | Existing mapper, seven tables with standalone votes excluded |
+| [Core](../schemas/solana-core.md) | `solana-core-v1-datasets` | `solana_core` | Local snapshot of transfers and transaction balance observations |
+| [Protocols](../schemas/solana-protocols.md) | `solana-protocols-v1-datasets` | `solana_protocols` | Local snapshot of venue observations, pool assets, accepted pools and swap legs |
+
+The bucket and namespace names describe the intended layout. Running a
+snapshot creates no buckets, grants no access and publishes no catalog entries.
+
+Use Firehose only for Raw. Set `--final-blocks-only=true --without-votes
+--include-failed-transactions` from the first write to a fresh root. Keep
+`--exclude-failed-transactions` off. Both derived tiers read committed Raw
+Delta versions directly and can replay independently without Firehose or RPC.
+Pin the source range, table versions and decoder revision. Rebuild account
+history and the pool registry from earlier Raw partitions before joining a
+later date. Keep gaps explicit when that history is unavailable.
+
+The v1 profile omits `vote_transactions`. The generic mapper reference still
+lists this optional table. [Vote filtering](#vote-filtering) keeps mixed
+transactions and administrative calls. Fees and balance observations exclude
+standalone votes, so they cannot establish network-wide totals.
+`blocks.num_transactions` counts all source transactions before filtering.
+Preserve sparse indices. Gaps alone cannot distinguish omitted votes from
+missing source metadata.
+
+To export all three tiers as JSON from the workspace root, run
+
+```sh
+cargo run --locked -p blocks --example dump_schemas -- --solana-v1-json > solana-v1.json
+```
+
+Each `tables["namespace.table"]` entry includes the row key, status and a
+Delta `schema` object with field order, types and nullability. The last field
+is the `date` partition, stored in the Delta log. The export describes
+finalized blocks with base58 identifiers. Retain failed transactions in Raw
+for fee and balance analysis. Read the finalized source through its Delta log,
+keep the original transaction positions and use the source routing date
+when block time is absent. If replay compacts the transaction list after
+filtering votes or failures, map each SVM transaction index back to its Raw
+position before forming any key or comparing creations with trades.
+See [transaction replay](#transaction-replay)
+before choosing a source root.
+
+### Bounded historical ingestion
+
+Use a single protected writer. Parallel backfill lanes require every height.
+For finalized `solana-mainnet-beta`, ingestion checks the parent slot and ID
+against the last accepted event, including after a restart. The first
+produced slot may follow the requested start if its parent predates that
+start. Starting at zero requires genesis. Only finalized events qualify.
+A skipped slot contributes no synthetic row.
+
+Choose an exclusive bound one past an observed finalized slot. Keep the
+original start and location when extending it. For example, after confirming
+slot 2047 is available, run
+
+```sh
+fireparq build --network solana-mainnet-beta --block-type solana \
+  --start-block 0 --stop-block 2048 --final-blocks-only=true \
+  --without-votes --include-failed-transactions --output /data/solana-raw
+```
+
+Repeating the same completed bound is a no-op. A missing final slot leaves a
+durable prefix and an unsuccessful command. See [resume semantics](../cursor-and-resume.md#start-and-stop-blocks).
+Before the first observed time, the genesis fallback routes rows to
+`date=2020-03-16`. The actual timestamp remains null. An early range
+containing only standalone votes can legitimately leave all transaction
+tables empty.
+
+### Writing a snapshot
+
+Start with a finalized Solana mainnet Raw v1 root on disk or S3. Give each
+tier a new directory under an existing local parent.
+
+```sh
+fireparq derive solana core --source /data/solana-raw --output /data/solana-core
+fireparq derive solana protocols --source /data/solana-raw --output /data/solana-protocols
+```
+
+For a multi-window replay, add `--additional-source /data/earlier-raw`
+for each extra Raw root, or use `--source-list FILE` with one additional
+absolute path or S3 URI per line. Every root contributes rows to the result.
+Use the same slot filter on candidates and accepted swaps when comparing
+coverage across different histories.
+
+The reader pins the blocks log first and follows active Delta files only.
+It checks all seven schemas and the stream descriptor for the original
+location, default or disabled cursor and first produced slot as start.
+Custom cursor paths and starts before the first produced slot are unsupported.
+Each input must be internally linked and have a disjoint slot range.
+`snapshot.json` records gaps between ranges, source table IDs and versions,
+decoder revision and output row counts. A prior creation across a gap
+cannot prove uninterrupted pool lifetime.
+
+Protocols scans the same pinned inputs twice. It registers pool creations
+and quarantines conflicting identities before evaluating executions. Core
+uses a single pass. Each job stages every table, including empty ones, under
+the output parent and renames the directory only after all commits succeed.
+Read the published tables through Delta. For a changed decoder or longer
+history, write a fresh snapshot. These jobs do not append to or resume an
+existing output.
+
+### Core
+
+Use `native_transfers` for System Program candidates and `spl_transfers` for
+SPL Token and Token-2022 candidates. Count only `transfer_success = true`.
+Keep unknown outcomes for reconciliation. A token account, its owner,
+the instruction authority and the fee payer can all differ. Resolve the
+two endpoints at the instruction. A later associated token account (ATA)
+owner cannot establish ownership at an earlier swap.
+
+`native_balances` and `spl_balances` retain transaction snapshots, including
+zero balances. A missing observation stays null. Keep failed transactions
+for their fee and balance changes.
+A local account index can be rebuilt from observed data. It must preserve
+the observation position across account closure and reuse.
+
+### Protocols
+
+Use the [shared IDL readers](https://github.com/pinax-network/substreams-solana-idls/tree/5fe48e81c80fbcaa4385c654e8da7c67e173dfa0)
+and the [reviewed SVM source](https://github.com/pinax-network/substreams-svm/tree/1a558ef242b0723cd68abe7dee53d67022325a94)
+for the native projections. The
+[v0.3.0 pool package](https://github.com/pinax-network/substreams-svm/releases/tag/dex-swaps-pools-v0.3.0)
+emits store identities. Replay requires the native swap and pool projections
+with their invocation and creation evidence.
+
+1. Keep decoded venue rows by `protocol` and `program_id` in
+   `swap_candidates` and `pool_creations`. Preserve the underlying instruction
+   bytes and transaction logs in Raw. Use an explicit mapping between
+   the two projectors' protocol names. Their enum numbers differ.
+2. Keep all assets in creation order, including multi-asset pools.
+   Join `pool_assets` on `(block_id, transaction_index, raw_instruction_index, pool)`
+   and order by `asset_index`. Check `is_native` to distinguish native
+   SOL from wrapped SOL. Store only the first trusted creation in `pools`.
+   `initiator` records a signed, venue-specific role in a verified outer
+   instruction. A CPI, a funder alone or an unsupported role leaves it null.
+   The fee payer is a separate field.
+3. Use the same pinned coverage range for the registry, candidate decisions
+   and `swaps`. Recompute them together when historical evidence changes.
+   An earlier inner index alone cannot prove a call had finished before
+   the swap. Route summaries and unverified or unmatched legs remain
+   inspectable in `swap_candidates`. Only accepted venue legs reach
+   `swaps`. Never sum both tables. These amounts measure raw units,
+   with no USD conversion.
+4. For each direction, use the matching `input_decimals` or `output_decimals`
+   only when present. The corresponding source records native SOL, wrapped
+   SOL, a scale at creation or a matching SPL mint and program observed in
+   this transaction. Conflicts and unavailable evidence leave the scale null.
+   Later swaps never fill earlier creation metadata.
+
+Reconcile candidate counts by venue before any cutover.
+Require the accepted candidate keys to equal the keys in `swaps`. A missing
+creation in a sampled range says nothing about pool existence before that range.
+
+### Measuring pool coverage
+
+Keep the original set of finalized blocks fixed when adding earlier Raw roots.
+For disjoint windows, combine their original `blocks` queries with `UNION ALL`.
+Using only the first and last dates would include swaps from added roots.
+This DuckDB query counts venue legs and separates missing pool evidence from
+unverified execution or invalid amounts.
+
+```sql
+WITH sample AS (
+    SELECT slot, block_id FROM delta_scan('/data/solana-raw/blocks')
+), legs AS (
+    SELECT c.*, c.transaction_success AND c.verified_execution_context
+           AND c.invocation_outcome = 'Succeeded'
+           AND c.input_amount > 0 AND c.output_amount > 0 AS eligible
+    FROM delta_scan('/data/solana-protocols/swap_candidates') c
+    JOIN sample USING (slot, block_id)
+    WHERE c.kind = 'PoolExecution'
+)
+SELECT protocol, count(*) AS venue_legs,
+       count(*) FILTER (WHERE eligible) AS eligible_legs,
+       count(*) FILTER (WHERE exclusion_reason IS NULL) AS matched,
+       count(*) FILTER (WHERE exclusion_reason = 'no_creation_in_range') AS missing_creation,
+       round(100.0 * matched / nullif(eligible_legs, 0), 2) AS eligible_pct
+FROM legs GROUP BY protocol ORDER BY venue_legs DESC;
+```
+
+An empty eligible set has no match rate. Report it alongside the venue count.
+Measure `swaps` on the same block keys. Counting every row in a snapshot
+that also contains historical blocks inflates the numerator.
+
 ## Vote filtering
 
 The optional `vote_transactions` table contains conservatively recognized simple
@@ -77,8 +271,20 @@ configuration outside v1, and lookups in v1. Check message support and
 signature counts before projecting a transaction. Never invent missing
 signatures or infer v0 from the version bit alone.
 
-Older roots lack the replay fields. Rebuild from Firehose into a fresh
-output root. The protected writer refuses to resume an older schema.
+Older roots lack the replay fields. This includes pilot roots that already
+have ordered signatures but lack producer time or numeric reward codes.
+Rebuild from the original source into a fresh output root. Keep all inputs
+for a snapshot on the same schema. The writer refuses to resume older roots
+and the snapshot reader rejects them.
+
+## Producer time
+
+`blocks.block_producer_time_nanos` holds the optional unsigned Unix time in
+nanoseconds from the [Solana block footer](https://github.com/streamingfast/firehose-solana/blob/ff8be827e15984597792401b8650e6aaca0843ea/proto/sf/solana/type/v1/type.proto).
+Delta stores it as `decimal(20,0)`. Zero is a reported value. A block without
+a footer has null here. Keep using `block_time` for the chain timestamp and
+the original routing date for partitions. The current SVM adapter has no
+producer time field, so this value is available in Raw only.
 
 ## Payloads and account indices
 
@@ -144,6 +350,15 @@ querying reversible output; the ordering fields do not identify event delivery
 order or remove replay duplicates.
 
 ## Reward indices
+
+`rewards.reward_type_code` retains the original signed protobuf number for
+both transaction and block rewards. `reward_type` displays the name, including
+`DeactivatedStake` (5), `VATDebit` (6) and `BlockRevenueSharing` (7).
+Unrecognized numbers keep the label `UNKNOWN` and remain distinct from
+`Unspecified` (0). Core and Protocols check the label against the number
+and pass the number through even when SVM cannot name it. Neither uses
+reward kinds as evidence for transfers or swaps. An old `UNKNOWN` label
+alone cannot establish the original number.
 
 `rewards.reward_index` is a zero-based index within one block envelope. Rewards
 from included transactions are numbered in transaction order and in each

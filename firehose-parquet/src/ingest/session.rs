@@ -578,6 +578,44 @@ impl<'a> IngestionSession<'a> {
             family == self.authority().descriptor.family,
             "received payload family differs from the authoritative mapper"
         );
+        let stream = &self.authority().descriptor;
+        if family == BlockFamily::Solana
+            && stream.final_blocks_only
+            && stream.chain == "solana-mainnet-beta"
+        {
+            // Finalized Solana uses last-known-time routing, never lookahead.
+            // The last accepted event is also the resume anchor after recovery.
+            let start = stream.origin_start;
+            let previous = self
+                .frontier
+                .last_accepted()
+                .filter(|p| p.block_num >= start);
+            ensure!(step == 3, "expected a finalized Solana block");
+            ensure!(
+                self.frontier.unresolved_events() == 0,
+                "unresolved prior Solana slot"
+            );
+            if let Some(prev) = previous {
+                ensure!(
+                    identity.block_num > prev.block_num
+                        && identity.parent_num == prev.block_num
+                        && identity.parent_id == prev.block_id,
+                    "Solana slot {} does not extend the accepted slot {}",
+                    identity.block_num,
+                    prev.block_num
+                );
+            } else if identity.block_num >= start {
+                // A later first produced slot is valid only if its parent
+                // predates the range. At genesis the parent is slot zero.
+                ensure!(
+                    (identity.block_num == 0 && identity.parent_num == 0)
+                        || identity.parent_num < start,
+                    "Solana slot {} has an unobserved parent {} inside the requested range",
+                    identity.block_num,
+                    identity.parent_num
+                );
+            }
+        }
         let ordinal = self.frontier.receive(EventIdentity {
             cursor: OpaqueCursor::new(cursor)?,
             block_num: identity.block_num,

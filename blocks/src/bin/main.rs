@@ -1653,7 +1653,31 @@ async fn main() -> Result<()> {
             Commands::Derive(args) => {
                 // Likewise: JSON lines on stdout, and the job's exit status.
                 let env = |name: &str| std::env::var(name).ok();
-                let status = fireparq_derive::run(args, &env, Box::new(std::io::stdout())).await;
+                let mut settings = fireparq_derive::Settings::from(args);
+                if let Some(job) = &mut settings.solana {
+                    let kind = ChainKind::Solana;
+                    let mut mapper = kind.create_mapper(MapperOptions {
+                        with_votes: false,
+                        include_failed_transactions: true,
+                        include_fork_step: false,
+                        synthetic_partition_routing: false,
+                        encode_bytes: kind.default_bytes_encoding(),
+                    });
+                    let batches = mapper.flush()?;
+                    let names = mapper.table_names();
+                    let types = kind.profile().delta_types();
+                    job.inventory = declare_inventory(&batches, &names, &types)?;
+                    for (name, schema) in declare_data_schemas(&batches, &names, &types)? {
+                        job.columns
+                            .insert(name, firehose_parquet::delta::delta_columns(&schema)?);
+                    }
+                }
+                let status = fireparq_derive::run_with(
+                    settings,
+                    fireparq_derive::Runtime::system(&env),
+                    Box::new(std::io::stdout()),
+                )
+                .await;
                 std::process::exit(status);
             }
             Commands::Inspect {

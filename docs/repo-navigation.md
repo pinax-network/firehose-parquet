@@ -4,6 +4,7 @@ This document is a tool-agnostic map of the `firehose-parquet` workspace: where 
 
 Related docs:
 
+- [Solana v1 tiers](chains/solana.md#dataset-tiers) covers the Raw mapper and the Core and Protocols snapshot writers. `derive/src/solana/` pins the seven Delta sources, reconstructs blocks, calls native SVM projections and writes each tier. `blocks/src/schema_docs/solana.rs` checks the Raw columns and exports all three tiers.
 - `README.md`: the front page (what fireparq does, supported chains, install, quick start, the recommended deployment in brief) and a table of every page below.
 - `docs/getting-started.md`: install (release archives, Docker image, from source), every `build` example of the quick start, and reading a first run with DuckDB.
 - `docs/authentication.md`: provider-scoped Firehose credentials and explicit credential selectors.

@@ -238,6 +238,7 @@ fn solana_block(slot: u64, id: u8) -> Vec<u8> {
         blockhash: hash(id),
         previous_blockhash: hash(0x02),
         block_height: Some(solana::BlockHeight { block_height: slot }),
+        block_producer_time_nanos: Some(u64::MAX),
         block_time: Some(solana::UnixTimestamp {
             timestamp: seconds(slot),
         }),
@@ -495,6 +496,11 @@ fn datasets() -> Vec<Dataset> {
             events: final_events,
             tables: vec![
                 Table {
+                    name: "blocks",
+                    columns: vec![("block_producer_time_nanos", "DECIMAL(20,0)", DELTA_DECIMAL)],
+                    minimums: vec![("block_producer_time_nanos", "18446744073709551615")],
+                },
+                Table {
                     name: "transactions",
                     columns: vec![
                         ("transaction_index", "BIGINT", "Int64"),
@@ -542,9 +548,10 @@ fn datasets() -> Vec<Dataset> {
                     name: "rewards",
                     columns: vec![
                         ("reward_type", "VARCHAR", "Utf8"),
+                        ("reward_type_code", "INTEGER", "Int32"),
                         ("post_balance", "DECIMAL(20,0)", DELTA_DECIMAL),
                     ],
-                    minimums: vec![("post_balance", "999")],
+                    minimums: vec![("post_balance", "999"), ("reward_type_code", "1")],
                 },
             ],
         },
