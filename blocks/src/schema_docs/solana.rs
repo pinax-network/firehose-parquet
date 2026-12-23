@@ -11,12 +11,24 @@ use fireparq_derive::{
 };
 
 use super::{
-    delta_type_name, escape_cell, generated_notice, source_schemas, typed, ChainKind, EncodeBytes,
-    SchemaDoc,
+    delta_type_name, escape_cell, generated_notice, source_schemas_with_toggles, typed, ChainKind,
+    EncodeBytes, SchemaDoc, Toggles,
 };
+
+// The generic schema reference still lists every optional mapper table.
+const V1: Toggles = Toggles {
+    with_votes: false,
+    include_failed_transactions: true,
+    synthetic_partition_routing: false,
+};
+
+fn raw_schemas() -> Result<Vec<(String, Schema)>> {
+    source_schemas_with_toggles(ChainKind::Solana, V1)
+}
 
 pub(super) fn raw_description(table: &str, column: &str) -> Option<&'static str> {
     Some(match (table, column) {
+        ("blocks", "num_transactions") => "Full source count before filtering. Retained transaction indices can have gaps.",
         (_, "slot") => "Solana slot. Skipped slots have no block.",
         ("rewards", "transaction_index") => "Original transaction position for a transaction reward. Null for a block reward.",
         (_, "transaction_index") => "Zero-based position in the original block, before vote or failure filtering.",
@@ -43,9 +55,15 @@ const TIERS: [Tier; 2] = [Tier::Core, Tier::Protocols];
 pub(super) fn index(out: &mut String) {
     out.push_str(
         "\n## Solana v1 schema proposals\n\n\
-        The [Raw tables](solana.md) come from `fireparq build`. These additional schemas \
-        describe proposed outputs only. No Solana derive job is registered.\n\n\
+        The [v1 profile](../chains/solana.md#dataset-tiers) uses finalized Raw with \
+        `--without-votes --include-failed-transactions`. Core and Protocols each read Raw. \
+        Both derived tiers are proposals. No Solana derive job is registered.\n\n\
         | Namespace | Tables | Reference |\n|---|---:|---|\n",
+    );
+    let _ = writeln!(
+        out,
+        "| `solana` | {} | [solana.md](solana.md) excluding `vote_transactions` |",
+        crate::solana::schema::BASE_TABLE_NAMES.len()
     );
     for tier in TIERS {
         let n = tables().filter(|table| table.tier == tier).count();
@@ -139,7 +157,7 @@ fn check_sources(schemas: &[(String, Schema)], specs: &[Table]) -> Result<()> {
 
 pub(super) fn references() -> Result<Vec<SchemaDoc>> {
     let specs: Vec<_> = tables().collect();
-    check_sources(&source_schemas(ChainKind::Solana)?, &specs)?;
+    check_sources(&raw_schemas()?, &specs)?;
     let mut docs = Vec::new();
     for tier in TIERS {
         let label = tier.label();
@@ -207,14 +225,14 @@ pub fn solana_v1_json() -> Result<serde_json::Value> {
     use firehose_parquet::delta::delta_columns;
     use serde_json::json;
 
-    let raw = source_schemas(ChainKind::Solana)?;
+    let raw = raw_schemas()?;
     let specs: Vec<_> = tables().collect();
     check_sources(&raw, &specs)?;
     let mut catalog = serde_json::Map::new();
     for (name, schema) in raw {
         let key: &[&str] = match name.as_str() {
             "blocks" => &["block_id"],
-            "transactions" | "vote_transactions" | "messages" => &["block_id", "transaction_index"],
+            "transactions" | "messages" => &["block_id", "transaction_index"],
             "instructions" => &["block_id", "transaction_index", "instruction_index"],
             "token_balances" => &[
                 "block_id",
@@ -231,7 +249,7 @@ pub fn solana_v1_json() -> Result<serde_json::Value> {
             json!({
                 "tier": "raw",
                 "status": "mapper",
-                "optional": name == "vote_transactions",
+                "optional": false,
                 "key": key,
                 "schema": {"type":"struct", "fields":delta_columns(&schema)?}
             }),
@@ -251,6 +269,7 @@ pub fn solana_v1_json() -> Result<serde_json::Value> {
     }
     Ok(json!({
         "dataset_version": "v1", "final_blocks_only": true, "encoding": "base58",
+        "with_votes": V1.with_votes, "include_failed_transactions": V1.include_failed_transactions,
         "partition_columns": ["date"], "tables": catalog
     }))
 }
@@ -264,8 +283,14 @@ mod tests {
         use deltalake_core::kernel::StructType;
         let export = solana_v1_json().unwrap();
         let catalog = export["tables"].as_object().unwrap();
-        assert_eq!(catalog.len(), 17);
-        assert_eq!(catalog["solana.vote_transactions"]["optional"], true);
+        assert_eq!(export["final_blocks_only"], true);
+        assert_eq!(export["with_votes"], false);
+        assert_eq!(export["include_failed_transactions"], true);
+        assert_eq!(catalog.len(), 16);
+        assert!(!catalog.contains_key("solana.vote_transactions"));
+        for name in crate::solana::schema::BASE_TABLE_NAMES {
+            assert_eq!(catalog[&format!("solana.{name}")]["tier"], "raw");
+        }
         assert_eq!(catalog["solana_core.native_balances"]["status"], "proposed");
         assert_eq!(catalog["solana_protocols.pools"]["status"], "proposed");
         for (name, table) in catalog {
@@ -285,7 +310,7 @@ mod tests {
     #[test]
     fn reject_older_raw_and_incompatible_copied_fields() {
         let mut specs: Vec<_> = tables().collect();
-        let schemas = source_schemas(ChainKind::Solana).unwrap();
+        let schemas = raw_schemas().unwrap();
         check_sources(&schemas, &specs).unwrap();
         for (table, name) in [
             ("transactions", "num_signatures"),

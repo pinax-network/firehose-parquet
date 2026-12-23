@@ -91,7 +91,7 @@ The row key is `(block_id, transaction_index, raw_instruction_index)`.
 
 The row key is `(block_id, transaction_index, account_index)`.
 
-- Keep observations from failed transactions when Raw includes them. Failed transactions can still pay fees. Simple votes lack message rows, so their accounts cannot be resolved here.
+- Keep observations from failed transactions because they can still pay fees. Raw v1 excludes recognized standalone votes, including their fees and balances.
 - Resolve each zero-based account index against message keys followed by loaded writable and then loaded read-only addresses. Reject out-of-range indices.
 - Pair transactions.pre_balances and transactions.post_balances by array position. Omit indices absent from both.
 - Keep observed zeros and unchanged amounts. A missing side is null. These observations do not establish a continuous balance history.
@@ -115,7 +115,7 @@ The row key is `(block_id, transaction_index, account_index)`.
 
 The row key is `(block_id, transaction_index, account_index, mint)`.
 
-- Keep observations from failed transactions when Raw includes them. Failed transactions can still pay fees. Simple votes lack message rows, so their accounts cannot be resolved here.
+- Keep observations from failed transactions because they can still pay fees. Raw v1 excludes recognized standalone votes, including their fees and balances.
 - Resolve each zero-based account index against message keys followed by loaded writable and then loaded read-only addresses. Reject out-of-range indices.
 - Pair token_balances rows by account index and mint within the transaction. The balance index restarts on each side. Reject duplicate observations for the same key and side.
 - Preserve separate rows if an account changes mint. Keep each side's owner and program independently, treating empty identifiers as unknown.

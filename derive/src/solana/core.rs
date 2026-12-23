@@ -15,7 +15,7 @@ pub(super) fn tables() -> [Table; 4] {
 const TRANSFER_KEY: &[&str] = &["block_id", "transaction_index", "raw_instruction_index"];
 const TRANSFER_STATUS: &str = "Only successful non-vote transactions supply candidates. Count a transfer only when `transfer_success` is true. A successful transaction can contain a failed inner call.";
 const TRANSFER_ORDER: &str = "Within a transaction, order by `instruction_index` then `inner_instruction_index` with nulls first. Raw numbers all outer instructions before all inner calls.";
-const BALANCE_SCOPE: &str = "Keep observations from failed transactions when Raw includes them. Failed transactions can still pay fees. Simple votes lack message rows, so their accounts cannot be resolved here.";
+const BALANCE_SCOPE: &str = "Keep observations from failed transactions because they can still pay fees. Raw v1 excludes recognized standalone votes, including their fees and balances.";
 const ACCOUNT_KEYS: &str = "Resolve each zero-based account index against message keys followed by loaded writable and then loaded read-only addresses. Reject out-of-range indices.";
 const BALANCE_AMOUNTS: &str = "Keep observed zeros and unchanged amounts. A missing side is null. These observations do not establish a continuous balance history.";
 

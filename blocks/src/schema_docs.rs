@@ -2211,9 +2211,15 @@ fn derived_references() -> Result<Vec<DerivedReference>> {
 /// The Delta data file schema of every table `kind`'s mapper writes on a
 /// final-only stream with every table enabled: what a derivation reads.
 fn source_schemas(kind: ChainKind) -> Result<Vec<(String, arrow::datatypes::Schema)>> {
+    source_schemas_with_toggles(kind, Toggles::defaults(kind))
+}
+
+fn source_schemas_with_toggles(
+    kind: ChainKind,
+    toggles: Toggles,
+) -> Result<Vec<(String, arrow::datatypes::Schema)>> {
     let encoding = kind.default_bytes_encoding();
     let types = kind.profile().delta_types();
-    let toggles = Toggles::defaults(kind);
     mapper_tables(kind, toggles.options(false, &encoding))?
         .into_iter()
         .map(|(name, schema)| {

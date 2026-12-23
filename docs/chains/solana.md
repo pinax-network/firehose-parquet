@@ -13,13 +13,29 @@ stable across reader cutovers.
 
 | Tier | Planned bucket | Namespace | Status |
 |---|---|---|---|
-| [Raw (base)](../schemas/solana.md) | `solana-v1-datasets` | `solana` | Existing mapper, seven tables plus optional `vote_transactions` |
+| [Raw (base)](../schemas/solana.md) | `solana-v1-datasets` | `solana` | Existing mapper, seven tables with standalone votes excluded |
 | [Core](../schemas/solana-core.md) | `solana-core-v1-datasets` | `solana_core` | Proposed transfers and transaction balance observations |
 | [Protocols](../schemas/solana-protocols.md) | `solana-protocols-v1-datasets` | `solana_protocols` | Proposed venue observations, pool assets, accepted pools and swap legs |
 
 These names describe the intended layout. Only Raw has a Solana writer.
 The existing `derive` commands still consume EVM data. This schema work
 does not provision buckets, change access or publish catalog entries.
+
+Use Firehose only for Raw. Set `--final-blocks-only=true --without-votes
+--include-failed-transactions` from the first write to a fresh root. Keep
+`--exclude-failed-transactions` off. Both derived tiers read committed Raw
+Delta versions directly and can replay independently without Firehose or RPC.
+Pin the source range, table versions and decoder revision. Rebuild account
+history and the pool registry from earlier Raw partitions before joining a
+later date. Keep gaps explicit when that history is unavailable.
+
+The v1 profile omits `vote_transactions`. The generic mapper reference still
+lists this optional table. [Vote filtering](#vote-filtering) keeps mixed
+transactions and administrative calls. Fees and balance observations exclude
+standalone votes, so they cannot establish network-wide totals.
+`blocks.num_transactions` counts all source transactions before filtering.
+Preserve sparse indices. Gaps alone cannot distinguish omitted votes from
+missing source metadata.
 
 To export all three tiers as JSON from the workspace root, run
 
@@ -49,8 +65,8 @@ two endpoints at the instruction. A later associated token account (ATA)
 owner cannot establish ownership at an earlier swap.
 
 `native_balances` and `spl_balances` retain transaction snapshots, including
-zero balances. A missing observation stays null. Simple votes have no
-account-key rows. Balance coverage therefore excludes those transactions.
+zero balances. A missing observation stays null. Keep failed transactions
+for their fee and balance changes.
 A local account index can be rebuilt from observed data. It must preserve
 the observation position across account closure and reuse.
 

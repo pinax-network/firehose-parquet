@@ -41,7 +41,7 @@ Generated from the `solana` mapper; do not edit by hand. Regenerate with `cargo 
 | `blockhash` | `string` (base58) | no | |
 | `previous_blockhash` | `string` (base58) | no | |
 | `block_time` | `long` | yes | |
-| `num_transactions` | `long` | no | |
+| `num_transactions` | `long` | no | Full source count before filtering. Retained transaction indices can have gaps. |
 | `num_rewards` | `long` | no | |
 | `fork_step` | `string` | no | **Non-final streams only** (`--final-blocks-only=false`): the Firehose fork step of the block, `NEW`, `UNDO` or `FINAL`. |
 | `stream_ordinal` | `long` | no | **Non-final streams only** (`--final-blocks-only=false`): accepted-event ordinal of the stream event (`NEW`, `UNDO` or `FINAL`) that produced the row. Strictly increasing in delivery order and durable across reconnects and restarts; every row of one event, in every table, has the same value. |

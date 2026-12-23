@@ -30,10 +30,11 @@ A derived table is a Delta table like the others, one directory directly below i
 
 ## Solana v1 schema proposals
 
-The [Raw tables](solana.md) come from `fireparq build`. These additional schemas describe proposed outputs only. No Solana derive job is registered.
+The [v1 profile](../chains/solana.md#dataset-tiers) uses finalized Raw with `--without-votes --include-failed-transactions`. Core and Protocols each read Raw. Both derived tiers are proposals. No Solana derive job is registered.
 
 | Namespace | Tables | Reference |
 |---|---:|---|
+| `solana` | 7 | [solana.md](solana.md) excluding `vote_transactions` |
 | `solana_core` | 4 | [solana-core.md](solana-core.md) |
 | `solana_protocols` | 5 | [solana-protocols.md](solana-protocols.md) |
 
