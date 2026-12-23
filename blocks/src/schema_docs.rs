@@ -19,8 +19,8 @@
 //! (`fireparq_derive::tables`) and the daily balance writer's schema
 //! (`fireparq_derive::daily`).
 //! Generation fails when a specification reads a source column the mapper
-//! does not write in that Delta type and nullability. Proposed Solana
-//! layouts are listed separately from the registered derive jobs.
+//! does not write in that Delta type and nullability. Solana snapshots
+//! have their own registry.
 
 mod solana;
 pub use solana::solana_v1_json;

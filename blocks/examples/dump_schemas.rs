@@ -4,7 +4,7 @@ use clap::Parser;
 
 #[derive(Parser)]
 struct Options {
-    /// Print Solana v1 Raw and proposed derived Delta schemas without writing files.
+    /// Print Solana v1 Raw and derived Delta schemas without writing files.
     #[arg(long)]
     solana_v1_json: bool,
 }

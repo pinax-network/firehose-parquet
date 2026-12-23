@@ -25,8 +25,9 @@ empty when the release is cut.
 - Export the [Solana v1 schemas](../chains/solana.md#dataset-tiers) with
   `cargo run --locked -p blocks --example dump_schemas -- --solana-v1-json`.
   The profile selects seven finalized Raw tables with `--without-votes`
-  and `--include-failed-transactions`. Core and Protocols are proposed
-  layouts derived from Raw. The export leaves CLI defaults and EVM jobs unchanged.
+  and `--include-failed-transactions`. Run `fireparq derive solana core` or
+  `fireparq derive solana protocols` to write a new local Delta snapshot from
+  those tables. CLI defaults and EVM jobs are unchanged.
 
 ## Fixes
 

@@ -38,9 +38,40 @@ pub struct DeriveArgs {
     pub job: DeriveJob,
 }
 
+#[derive(clap::ValueEnum, Clone, Debug, Copy)]
+pub enum SolanaTier {
+    Core,
+    Protocols,
+}
+
 /// The tier of tables to derive.
 #[derive(Subcommand, Clone, Debug)]
 pub enum DeriveJob {
+    /// Write a Solana Core or Protocols Delta snapshot from finalized Raw v1
+    #[command(
+        mut_arg("tables", |a| a.hide(true)),
+        mut_arg("balances_endpoint", |a| a.hide(true)),
+        mut_arg("max_seconds", |a| a.hide(true)),
+        mut_arg("max_dates", |a| a.hide(true)),
+        mut_arg("file_rows", |a| a.hide(true)),
+        mut_arg("concurrency", |a| a.hide(true)),
+        mut_arg("commit_concurrency", |a| a.hide(true)),
+        mut_arg("adopt_source", |a| a.hide(true)),
+        mut_arg("output", |a| a.help("New absolute local directory for the complete tier")),
+        after_long_help = "Reads seven finalized Delta tables with failed transactions retained and standalone votes excluded. Additional roots must cover disjoint ranges on the same network. No RPC, Firehose or external registry. See docs/chains/solana.md."
+    )]
+    Solana {
+        #[arg(value_enum)]
+        tier: SolanaTier,
+        /// Additional Raw v1 root, for example an earlier capture of pool creations. Repeat for each range.
+        #[arg(long, value_name = "ROOT")]
+        additional_source: Vec<String>,
+        /// File listing additional Raw v1 roots, one absolute directory or S3 URI per line.
+        #[arg(long, value_name = "FILE")]
+        source_list: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        args: JobArgs,
+    },
     /// EVM transfers from the lake and optional balances from Extended blocks
     #[command(
         after_long_help = SETTINGS_HELP,
@@ -114,6 +145,7 @@ impl DeriveJob {
     /// The job's name on the command line.
     pub const fn name(&self) -> &'static str {
         match self {
+            DeriveJob::Solana { .. } => "solana",
             DeriveJob::Lending { .. } => "lending",
             DeriveJob::Swaps { .. } => "swaps",
             DeriveJob::Core(_) => "core",
@@ -125,7 +157,8 @@ impl DeriveJob {
     /// The job's options, which every job takes alike.
     pub const fn args(&self) -> &JobArgs {
         match self {
-            DeriveJob::Lending { args, .. }
+            DeriveJob::Solana { args, .. }
+            | DeriveJob::Lending { args, .. }
             | DeriveJob::Swaps { args, .. }
             | DeriveJob::Core(args)
             | DeriveJob::Daily(args)

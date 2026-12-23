@@ -14,12 +14,11 @@ stable across reader cutovers.
 | Tier | Planned bucket | Namespace | Status |
 |---|---|---|---|
 | [Raw (base)](../schemas/solana.md) | `solana-v1-datasets` | `solana` | Existing mapper, seven tables with standalone votes excluded |
-| [Core](../schemas/solana-core.md) | `solana-core-v1-datasets` | `solana_core` | Proposed transfers and transaction balance observations |
-| [Protocols](../schemas/solana-protocols.md) | `solana-protocols-v1-datasets` | `solana_protocols` | Proposed venue observations, pool assets, accepted pools and swap legs |
+| [Core](../schemas/solana-core.md) | `solana-core-v1-datasets` | `solana_core` | Local snapshot of transfers and transaction balance observations |
+| [Protocols](../schemas/solana-protocols.md) | `solana-protocols-v1-datasets` | `solana_protocols` | Local snapshot of venue observations, pool assets, accepted pools and swap legs |
 
-These names describe the intended layout. Only Raw has a Solana writer.
-The existing `derive` commands still consume EVM data. This schema work
-does not provision buckets, change access or publish catalog entries.
+The bucket and namespace names describe the intended layout. Running a
+snapshot creates no buckets, grants no access and publishes no catalog entries.
 
 Use Firehose only for Raw. Set `--final-blocks-only=true --without-votes
 --include-failed-transactions` from the first write to a fresh root. Keep
@@ -55,6 +54,39 @@ position before forming any key or comparing creations with trades.
 See [transaction replay](#transaction-replay)
 before choosing a source root.
 
+### Writing a snapshot
+
+Start with a finalized Solana mainnet Raw v1 root on disk or S3. Give each
+tier a new directory under an existing local parent.
+
+```sh
+fireparq derive solana core --source /data/solana-raw --output /data/solana-core
+fireparq derive solana protocols --source /data/solana-raw --output /data/solana-protocols
+```
+
+For a multi-window replay, add `--additional-source /data/earlier-raw`
+for each extra Raw root, or use `--source-list FILE` with one additional
+absolute path or S3 URI per line. Every root contributes rows to the result.
+Use the same slot filter on candidates and accepted swaps when comparing
+coverage across different histories.
+
+The reader pins the blocks log first and follows active Delta files only.
+It checks all seven schemas and the stream descriptor for the original
+location, default or disabled cursor and first produced slot as start.
+Custom cursor paths and starts before the first produced slot are unsupported.
+Each input must be internally linked and have a disjoint slot range.
+`snapshot.json` records gaps between ranges, source table IDs and versions,
+decoder revision and output row counts. A prior creation across a gap
+cannot prove uninterrupted pool lifetime.
+
+Protocols scans the same pinned inputs twice. It registers pool creations
+and quarantines conflicting identities before evaluating executions. Core
+uses a single pass. Each job stages every table, including empty ones, under
+the output parent and renames the directory only after all commits succeed.
+Read the published tables through Delta. For a changed decoder or longer
+history, write a fresh snapshot. These jobs do not append to or resume an
+existing output.
+
 ### Core
 
 Use `native_transfers` for System Program candidates and `spl_transfers` for
@@ -74,7 +106,7 @@ the observation position across account closure and reuse.
 
 Use the [shared IDLs v2.0.0](https://github.com/pinax-network/substreams-solana-idls/releases/tag/v2.0.0)
 and the [reviewed SVM source](https://github.com/pinax-network/substreams-svm/tree/5cdf22aa83cb7c401ad592366be417f20db774c7)
-as the reference for implementing the projections. The
+for the native projections. The
 [v0.2.0 pool package](https://github.com/pinax-network/substreams-svm/releases/tag/dex-swaps-pools-v0.2.0)
 emits store identities. Replay requires the native swap and pool projections
 with their invocation and creation evidence.
@@ -96,7 +128,7 @@ with their invocation and creation evidence.
    `swaps`. Never sum both tables. These amounts measure raw units,
    with no USD conversion.
 
-For a future writer, reconcile candidate counts by venue before any cutover.
+Reconcile candidate counts by venue before any cutover.
 Require the accepted candidate keys to equal the keys in `swaps`. A missing
 creation in a sampled range says nothing about pool existence before that range.
 

@@ -2,7 +2,7 @@
 
 # Solana Protocols v1
 
-**Proposed schema.** These tables have no active Fireparq writer. See the [tier design](../chains/solana.md#dataset-tiers) and [Raw schema](solana.md).
+Write a local snapshot with `fireparq derive solana protocols`. See the [tier design](../chains/solana.md#dataset-tiers) and [Raw schema](solana.md).
 
 Use `solana_protocols` as the namespace. Addresses, hashes and signatures use base58. Keep raw amounts in base units. `SVM` identifies native Substreams projections, `Derived` identifies computed fields and other sources refer to Raw columns. The date partition follows Raw even if the timestamp is unknown.
 

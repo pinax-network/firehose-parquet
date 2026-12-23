@@ -1219,7 +1219,7 @@ fn pin(blocks: &DeltaTable, families: &[Family]) -> Result<Pinned, SourceError> 
 /// The active files of `table`, of `date` alone when one is given, as the
 /// handle's snapshot lists them. Never a directory listing: a date's
 /// directory also holds the files a compaction replaced.
-fn files_of(
+pub(crate) fn files_of(
     table: &DeltaTable,
     name: &str,
     date: Option<NaiveDate>,
@@ -1294,7 +1294,7 @@ fn files_of(
 }
 
 /// The order every rule reads a table's files in.
-fn in_block_order(files: &mut [SourceFile]) {
+pub(crate) fn in_block_order(files: &mut [SourceFile]) {
     files.sort_by(|a, b| {
         (a.first_block, a.last_block, &a.path).cmp(&(b.first_block, b.last_block, &b.path))
     });

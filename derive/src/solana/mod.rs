@@ -1,5 +1,5 @@
-//! Proposed Solana v1 table layouts. Keep them separate from the executable
-//! EVM registry until the SVM replay and writer are available.
+//! Solana v1 snapshots from finalized Raw Delta logs. Keep these tables
+//! separate from the incremental EVM registry.
 
 mod core;
 mod protocols;
@@ -30,7 +30,7 @@ impl Table {
     }
 }
 
-/// Schema inventory only. This does not register derive jobs or decoders.
+/// The complete snapshot inventory, shared with the schema exporter.
 pub fn tables() -> impl Iterator<Item = Table> {
     core::tables().into_iter().chain(protocols::tables())
 }
@@ -110,3 +110,34 @@ fn transaction() -> Vec<Column> {
         ),
     ]
 }
+
+mod core_rows;
+mod input;
+mod output;
+mod protocol_rows;
+mod replay;
+mod snapshot;
+pub(crate) use snapshot::execute;
+
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Additional captured ranges and the schema fingerprints from the Raw mapper.
+#[derive(Clone, Default)]
+pub struct Job {
+    pub additional: Vec<String>,
+    pub source_list: Option<std::path::PathBuf>,
+    pub inventory: BTreeMap<String, firehose_parquet::ingest::Digest>,
+    pub columns: BTreeMap<String, Vec<deltalake_core::kernel::StructField>>,
+}
+
+struct RawBlock {
+    block: dex_pools::Block,
+    indices: Vec<u32>,
+    raw_indices: Vec<BTreeMap<(u32, Option<u32>), u32>>,
+    block_num: i64,
+    timestamp: Option<i64>,
+    date: String,
+}
+
+type Rows = BTreeMap<&'static str, Vec<Value>>;

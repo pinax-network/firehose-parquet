@@ -386,6 +386,12 @@ and `swaps` there. Supply `--factories FILE` and one closed UTC day with `--date
 Leave table selection, balance, tuning and adoption options unset. The
 [local example](swaps.md#local-example) uses synthetic factories.
 
+[Solana v1 snapshots](chains/solana.md#writing-a-snapshot) use
+`fireparq derive solana core` and `fireparq derive solana protocols`.
+Both read Raw directly. Set `--source` and a new absolute local `--output`.
+Include disjoint ranges with repeated `--additional-source` or `--source-list FILE`.
+Leave the EVM selection, balance, adoption and tuning options unset.
+
 ```
 fireparq derive [OPTIONS] <JOB>
 fireparq derive core [OPTIONS]

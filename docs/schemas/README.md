@@ -28,9 +28,9 @@ The reference for each chain family lists every table `fireparq build` writes an
 
 A derived table is a Delta table like the others, one directory directly below its root (`<output>/<table>/`), read through its log. The daily balance tables are unpartitioned and ordered by account. The others are partitioned by `date`. Its types are Delta types, and its byte values are text in the source lake's byte encoding. It does not start with the canonical block identity columns, has no `fork_step` or `stream_ordinal` (it is derived from final blocks only), and is not append-only. See [Derived tables](../derived-tables.md).
 
-## Solana v1 schema proposals
+## Solana v1 snapshots
 
-The [v1 profile](../chains/solana.md#dataset-tiers) uses finalized Raw with `--without-votes --include-failed-transactions`. Core and Protocols each read Raw. Both derived tiers are proposals. No Solana derive job is registered.
+The [v1 profile](../chains/solana.md#dataset-tiers) uses finalized Raw with `--without-votes --include-failed-transactions`. Core and Protocols each read Raw. Use `fireparq derive solana core` or `fireparq derive solana protocols` with a new local output.
 
 | Namespace | Tables | Reference |
 |---|---:|---|

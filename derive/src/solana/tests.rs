@@ -11,6 +11,35 @@ use super::tables;
 use crate::tables::Tier::{Core, Protocols};
 
 #[test]
+fn stable_solana_dependency_policy() {
+    // https://rustsec.org/advisories/RUSTSEC-2026-0620.html
+    // The exception in deny.toml applies only to this library and stable Rust.
+    let lock = include_str!("../../../Cargo.lock");
+    let versions: Vec<_> = lock
+        .split("[[package]]")
+        .filter_map(|entry| {
+            entry
+                .trim_start()
+                .strip_prefix("name = \"curve25519-dalek\"\n")?
+                .lines()
+                .next()
+        })
+        .collect();
+    assert_eq!(
+        versions,
+        ["version = \"4.1.3\""],
+        "review the Solana advisory in deny.toml"
+    );
+    let channel = include_str!("../../../rust-toolchain.toml")
+        .lines()
+        .find_map(|line| line.strip_prefix("channel = "))
+        .unwrap()
+        .trim_matches('"');
+    assert!(channel.split('.').all(|s| s.parse::<u32>().is_ok()));
+    assert!(include_str!("../../../Dockerfile").contains(&format!("FROM rust:{channel}-")));
+}
+
+#[test]
 fn solana_tiers_are_separate_from_the_evm_registry() {
     let actual: Vec<_> = tables().map(|t| (t.name, t.tier)).collect();
     assert_eq!(

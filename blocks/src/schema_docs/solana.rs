@@ -1,5 +1,4 @@
-//! Source checks and schema references for the proposed Solana tiers.
-//! No CLI command or active writer is implied by this inventory.
+//! Source checks and schema references for Solana v1 snapshots.
 
 use std::fmt::Write as _;
 
@@ -54,10 +53,10 @@ const TIERS: [Tier; 2] = [Tier::Core, Tier::Protocols];
 
 pub(super) fn index(out: &mut String) {
     out.push_str(
-        "\n## Solana v1 schema proposals\n\n\
+        "\n## Solana v1 snapshots\n\n\
         The [v1 profile](../chains/solana.md#dataset-tiers) uses finalized Raw with \
         `--without-votes --include-failed-transactions`. Core and Protocols each read Raw. \
-        Both derived tiers are proposals. No Solana derive job is registered.\n\n\
+        Use `fireparq derive solana core` or `fireparq derive solana protocols` with a new local output.\n\n\
         | Namespace | Tables | Reference |\n|---|---:|---|\n",
     );
     let _ = writeln!(
@@ -167,7 +166,7 @@ pub(super) fn references() -> Result<Vec<SchemaDoc>> {
         };
         let mut out = format!(
             "{}\n# Solana {title} v1\n\n\
-            **Proposed schema.** These tables have no active Fireparq writer. See the \
+            Write a local snapshot with `fireparq derive solana {label}`. See the \
             [tier design](../chains/solana.md#dataset-tiers) and [Raw schema](solana.md).\n\n\
             Use `solana_{label}` as the namespace. Addresses, hashes and signatures use base58. \
             Keep raw amounts in base units. `SVM` identifies native Substreams projections, \
@@ -261,7 +260,7 @@ pub fn solana_v1_json() -> Result<serde_json::Value> {
         let previous = catalog.insert(
             name.clone(),
             json!({
-                "tier": tier, "status": "proposed", "key": spec.key, "grain": spec.grain,
+                "tier": tier, "status": "snapshot", "key": spec.key, "grain": spec.grain,
                 "schema": {"type":"struct", "fields":spec.delta_fields()}
             }),
         );
@@ -291,8 +290,8 @@ mod tests {
         for name in crate::solana::schema::BASE_TABLE_NAMES {
             assert_eq!(catalog[&format!("solana.{name}")]["tier"], "raw");
         }
-        assert_eq!(catalog["solana_core.native_balances"]["status"], "proposed");
-        assert_eq!(catalog["solana_protocols.pools"]["status"], "proposed");
+        assert_eq!(catalog["solana_core.native_balances"]["status"], "snapshot");
+        assert_eq!(catalog["solana_protocols.pools"]["status"], "snapshot");
         for (name, table) in catalog {
             let schema: StructType = serde_json::from_value(table["schema"].clone()).unwrap();
             let field = |key: &str| schema.fields().find(|f| f.name() == key);

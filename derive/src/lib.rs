@@ -97,6 +97,8 @@ const OUTPUT: &str = "--output or DERIVE_OUTPUT";
 /// it holds the AWS credentials.
 #[derive(Clone)]
 pub struct Settings {
+    /// Solana snapshots use the inventory declared by the shared Raw mapper.
+    pub solana: Option<solana::Job>,
     /// Roll up existing Core balances instead of decoding source blocks.
     pub daily: bool,
     /// A bounded, isolated lending replay. No default market or window.
@@ -138,6 +140,7 @@ impl Settings {
     /// settings.
     pub fn new() -> Self {
         Self {
+            solana: None,
             daily: false,
             qualification: None,
             swaps: None,
@@ -213,6 +216,22 @@ impl Settings {
         let source = Root::parse(settings.source.as_deref().unwrap_or_default(), SOURCE)?;
         let output = Root::parse(settings.output.as_deref().unwrap_or_default(), OUTPUT)?;
         apart(&output, &source)?;
+        if settings.solana.is_some()
+            && (settings.daily
+                || settings.qualification.is_some()
+                || settings.swaps.is_some()
+                || output.is_s3()
+                || settings.adopt_source
+                || settings.tables.is_some()
+                || settings.balances_endpoint.is_some()
+                || settings.max_dates.is_some()
+                || settings.max_seconds != MAX_SECONDS
+                || settings.concurrency != CONCURRENCY as usize
+                || settings.commit_concurrency != COMMIT_CONCURRENCY
+                || settings.file_rows != FILE_ROWS)
+        {
+            return Err(ConfigError("Solana needs a fresh local output, Raw v1 source roots and optional S3 read settings only".into()));
+        }
         if settings.swaps.is_some()
             && (settings.tier != Tier::Protocols
                 || settings.daily
@@ -265,7 +284,9 @@ impl Settings {
             guards.check(&settings.aws, env)?;
             verbatim(&settings.aws)?;
         }
-        let mut tables = if settings.daily {
+        let mut tables = if settings.solana.is_some() {
+            Vec::new()
+        } else if settings.daily {
             if settings.tier != Tier::Core || settings.adopt_source {
                 return Err(ConfigError(
                     "daily requires the original Core source and cannot adopt another lake".into(),
@@ -358,10 +379,26 @@ impl From<&DeriveArgs> for Settings {
     /// empty environment value through).
     fn from(args: &DeriveArgs) -> Self {
         let tier = match &args.job {
+            DeriveJob::Solana { tier, .. } => match tier {
+                firehose_parquet::cli::derive::SolanaTier::Core => Tier::Core,
+                firehose_parquet::cli::derive::SolanaTier::Protocols => Tier::Protocols,
+            },
             DeriveJob::Core(_) | DeriveJob::Daily(_) | DeriveJob::Lending { .. } => Tier::Core,
             DeriveJob::Protocols(_) | DeriveJob::Swaps { .. } => Tier::Protocols,
         };
         let mut settings = Self::of(tier, args.job.args());
+        if let DeriveJob::Solana {
+            additional_source,
+            source_list,
+            ..
+        } = &args.job
+        {
+            settings.solana = Some(solana::Job {
+                additional: additional_source.clone(),
+                source_list: source_list.clone(),
+                ..Default::default()
+            });
+        }
         if let DeriveJob::Lending { qualification, .. } = &args.job {
             settings.qualification = Some(qualification.clone());
         }
@@ -380,6 +417,7 @@ impl Settings {
     /// The settings of the job of `tier` with these options.
     fn of(tier: Tier, args: &JobArgs) -> Self {
         Self {
+            solana: None,
             daily: false,
             qualification: None,
             swaps: None,
@@ -637,6 +675,9 @@ pub async fn run_with(settings: Settings, rt: Runtime<'_>, out: Box<dyn Write + 
             return 2;
         }
     };
+    if let Some(job) = &settings.solana {
+        return solana::execute(job, &settings, config, rt.env, &log).await;
+    }
     if let Some((path, date)) = &settings.swaps {
         return swaps::execute(
             &config,

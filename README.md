@@ -40,8 +40,8 @@ tables.
 
 The [Solana v1 design](docs/chains/solana.md#dataset-tiers) selects seven
 finalized Raw tables with `--without-votes --include-failed-transactions`.
-The proposed [Core](docs/schemas/solana-core.md) and
-[Protocols](docs/schemas/solana-protocols.md) jobs each read Raw directly.
+The [Core](docs/schemas/solana-core.md) and
+[Protocols](docs/schemas/solana-protocols.md) snapshot jobs each read Raw directly.
 The JSON export covers all three tiers.
 
 ## Raw EVM v2
