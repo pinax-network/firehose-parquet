@@ -2,13 +2,17 @@
 //! projector can supply a creation. Never seed the registry from swaps.
 use super::{RawBlock, Rows};
 use anyhow::{ensure, Context, Result};
-use dex_pools::{EvidencePosition, Pool, Protocol as Venue, Token, NATIVE_SOL_MINT};
+use dex_pools::{EvidencePosition, Protocol as Venue, Token, NATIVE_SOL_MINT};
 use dex_swaps::{
     InstructionPosition, InvocationOutcome, ProjectedSwap, Protocol, Provenance, SwapKind,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+mod record;
+use record::Asset;
+pub(super) use record::Record;
 
 fn address(bytes: impl AsRef<[u8]>) -> String {
     bs58::encode(bytes).into_string()
@@ -199,51 +203,53 @@ impl<'a> Transaction<'a> {
     }
 
     fn base(&self, protocol: &str, program: &[u8]) -> Value {
-        json!({
-            "block_num": self.input.block_num,
-            "block_id": self.input.block.blockhash,
-            "slot": self.input.block.slot,
-            "timestamp": self.input.timestamp,
-            "transaction_index": self.index,
-            "signature": address(self.signature),
-            "transaction_success": true,
-            "protocol": protocol,
-            "version": version(protocol),
-            "program_id": address(program),
-            "fee_payer": address(self.payer),
-        })
+        base(
+            (
+                self.input.block_num,
+                &self.input.block.blockhash,
+                self.input.timestamp,
+            ),
+            self.index,
+            self.signature,
+            self.payer,
+            protocol,
+            program,
+        )
     }
 }
 
-// Keep only sparse creation observations between passes. Store original
-// transaction indices alongside the compact positions returned by SVM.
-struct Observation {
-    pool: Pool,
+fn base(
+    (slot, blockhash, timestamp): (i64, &str, Option<i64>),
     index: u32,
-}
-
-impl Observation {
-    fn position(&self) -> (u64, u32, InstructionPosition) {
-        let c = &self.pool.creation;
-        (c.slot, self.index, c.instruction)
-    }
-
-    fn same_identity(&self, other: &Self) -> bool {
-        self.pool.protocol == other.pool.protocol
-            && self.pool.program_id == other.pool.program_id
-            && self.pool.tokens == other.pool.tokens
-    }
+    signature: &[u8],
+    payer: &[u8],
+    protocol: &str,
+    program: &[u8],
+) -> Value {
+    json!({
+        "block_num": slot,
+        "block_id": blockhash,
+        "slot": slot,
+        "timestamp": timestamp,
+        "transaction_index": index,
+        "signature": address(signature),
+        "transaction_success": true,
+        "protocol": protocol,
+        "version": version(protocol),
+        "program_id": address(program),
+        "fee_payer": address(payer),
+    })
 }
 
 #[derive(Default)]
 pub(super) struct Registry {
-    by_slot: BTreeMap<u64, Vec<Arc<Observation>>>,
+    by_slot: BTreeMap<u64, Vec<Arc<Record>>>,
     // None quarantines a conflicting address across the entire pinned range.
-    first: BTreeMap<[u8; 32], Option<Arc<Observation>>>,
+    first: BTreeMap<[u8; 32], Option<Arc<Record>>>,
 }
 
 struct Match<'a> {
-    creation: &'a Observation,
+    creation: &'a Record,
     input: &'a Token,
     output: &'a Token,
 }
@@ -252,26 +258,17 @@ impl Registry {
     pub(super) fn observe(&mut self, input: &RawBlock) -> Result<()> {
         // The pinned dex-pools adapters check program IDs against the shared
         // IDLs, validate ordered token metadata and prove initializer ancestry.
-        let projection = dex_pools::project(&input.block).context("project Solana pools")?;
-        for pool in projection.pools {
-            let tx = Transaction::new(input, pool.creation.transaction_index)?;
-            ensure!(
-                pool.creation.signature.as_slice() == tx.signature,
-                "pool creation signature mismatch"
-            );
-            self.insert(Observation {
-                pool,
-                index: tx.index,
-            });
+        for record in Record::project(input)? {
+            self.insert(record);
         }
         Ok(())
     }
 
-    fn insert(&mut self, observation: Observation) {
+    fn insert(&mut self, observation: Record) {
         let current = Arc::new(observation);
         let first = self
             .first
-            .entry(current.pool.address)
+            .entry(current.address)
             .or_insert_with(|| Some(current.clone()));
         if let Some(earlier) = first {
             if !current.same_identity(earlier) {
@@ -280,23 +277,78 @@ impl Registry {
                 *earlier = current.clone();
             }
         }
-        self.by_slot
-            .entry(current.pool.creation.slot)
-            .or_default()
-            .push(current);
+        self.by_slot.entry(current.slot).or_default().push(current);
     }
 
     pub(super) fn project(&self, input: &RawBlock) -> Result<Rows> {
         let mut rows = Rows::new();
         if let Some(observations) = self.by_slot.get(&input.block.slot) {
             for obs in observations {
-                let tx = Transaction::new(input, obs.pool.creation.transaction_index)?;
-                let accepted = self.first[&obs.pool.address]
+                let tx = Transaction::new(input, obs.compact)?;
+                ensure!(
+                    obs.index == tx.index
+                        && obs.signature == tx.signature
+                        && obs.blockhash == input.block.blockhash
+                        && obs.payer.as_slice() == tx.payer
+                        && obs.timestamp == input.timestamp
+                        && obs.date == input.date
+                        && obs.raw_index == tx.raw_index(obs.instruction)?,
+                    "pool source changed between passes"
+                );
+                let accepted = self.first[&obs.address]
                     .as_ref()
                     .is_some_and(|first| Arc::ptr_eq(first, obs));
-                emit_pool(&mut rows, &tx, obs, accepted)?;
+                emit_pool(&mut rows, obs, accepted)?;
             }
         }
+        Self::swaps(input, |tx, events| self.emit_swaps(&mut rows, tx, events))?;
+        Ok(rows)
+    }
+
+    /// Load only swap addresses in this block. Keep a missing address
+    /// distinct from a known, quarantined identity.
+    pub(super) fn project_indexed(
+        input: &RawBlock,
+        mut lookup: impl FnMut(&[u8; 32]) -> Result<Option<Option<Record>>>,
+    ) -> Result<Rows> {
+        let mut rows = Rows::new();
+        let mut registry = Self::default();
+        let mut seen = BTreeSet::new();
+        Self::swaps(input, |tx, events| {
+            registry.load(events, &mut seen, &mut lookup)?;
+            registry.emit_swaps(&mut rows, tx, events)
+        })?;
+        Ok(rows)
+    }
+
+    fn load(
+        &mut self,
+        events: &[ProjectedSwap],
+        seen: &mut BTreeSet<[u8; 32]>,
+        mut lookup: impl FnMut(&[u8; 32]) -> Result<Option<Option<Record>>>,
+    ) -> Result<()> {
+        for event in events {
+            let Ok(key) = <[u8; 32]>::try_from(event.swap.amm_pool.as_slice()) else {
+                continue;
+            };
+            if !seen.insert(key) {
+                continue;
+            }
+            if let Some(entry) = lookup(&key)? {
+                ensure!(
+                    entry.as_ref().is_none_or(|r| r.address == key),
+                    "pool lookup key mismatch"
+                );
+                self.first.insert(key, entry.map(Arc::new));
+            }
+        }
+        Ok(())
+    }
+
+    fn swaps(
+        input: &RawBlock,
+        mut emit: impl FnMut(&Transaction<'_>, &[ProjectedSwap]) -> Result<()>,
+    ) -> Result<()> {
         for projected in dex_swaps::project(&input.block)
             .context("project Solana swaps")?
             .transactions
@@ -306,9 +358,9 @@ impl Registry {
                 projected.signature == tx.signature && projected.fee_payer == tx.payer,
                 "swap identity mismatch"
             );
-            self.emit_swaps(&mut rows, &tx, &projected.swaps)?;
+            emit(&tx, &projected.swaps)?;
         }
-        Ok(rows)
+        Ok(())
     }
 
     fn qualify<'a>(
@@ -341,24 +393,22 @@ impl Registry {
             return Err("no_creation_in_range");
         };
         let first = observation.as_deref().ok_or("conflicting_creation")?;
-        let pool = &first.pool;
-        if venue(pool.protocol) != protocol {
+        if venue(first.protocol) != protocol {
             return Err("wrong_protocol");
         }
-        if swap.program_id != pool.program_id {
+        if swap.program_id != first.program_id {
             return Err("wrong_program");
         }
-        let c = &pool.creation;
-        if c.slot == tx.input.block.slot {
-            if c.blockhash != tx.input.block.blockhash {
+        if first.slot == tx.input.block.slot {
+            if first.blockhash != tx.input.block.blockhash {
                 return Err("fork_mismatch");
             }
-            if first.index == tx.index && c.signature.as_slice() != tx.signature {
+            if first.index == tx.index && first.signature.as_slice() != tx.signature {
                 return Err("signature_mismatch");
             }
         }
         // An earlier CPI in the same outer call may still be on the stack.
-        if (c.slot, first.index, c.instruction.instruction_index)
+        if (first.slot, first.index, first.instruction.instruction_index)
             >= (tx.input.block.slot, tx.index, context.instruction_index)
         {
             return Err("creation_not_proven_earlier");
@@ -367,8 +417,10 @@ impl Registry {
             return Err("asset_mismatch");
         }
         let asset = |mint: &[u8]| {
-            pool.tokens
+            first
+                .tokens
                 .iter()
+                .map(|Asset(t)| t)
                 .find(|t| t.mint.as_slice() == mint)
                 .ok_or("asset_mismatch")
         };
@@ -456,9 +508,9 @@ impl Registry {
                     base[format!("{side}_decimals")] = decimals.into();
                     base[format!("{side}_decimals_source")] = source.into();
                 }
-                let c = &leg.creation.pool.creation;
+                let c = leg.creation;
                 base["creation_slot"] = json!(c.slot);
-                base["creation_tx_hash"] = json!(address(c.signature));
+                base["creation_tx_hash"] = json!(address(&c.signature));
                 rows.entry("swaps").or_default().push(base);
             }
             rows.entry("swap_candidates").or_default().push(candidate);
@@ -473,27 +525,21 @@ fn write_position(row: &mut Value, prefix: &str, p: Option<InstructionPosition>)
         json!(p.and_then(|p| p.inner_instruction_index));
 }
 
-fn emit_pool(
-    rows: &mut Rows,
-    tx: &Transaction<'_>,
-    obs: &Observation,
-    accepted: bool,
-) -> Result<()> {
-    let pool = &obs.pool;
-    let c = &pool.creation;
-    ensure!(
-        obs.index == tx.index
-            && c.signature.as_slice() == tx.signature
-            && c.blockhash == tx.input.block.blockhash,
-        "pool source changed between passes"
+fn emit_pool(rows: &mut Rows, c: &Record, accepted: bool) -> Result<()> {
+    let mut base = base(
+        (c.slot.try_into()?, &c.blockhash, c.timestamp),
+        c.index,
+        &c.signature,
+        &c.payer,
+        venue(c.protocol),
+        &c.program_id,
     );
-    let mut base = tx.base(venue(pool.protocol), &pool.program_id);
-    base["pool"] = json!(address(pool.address));
-    base["raw_instruction_index"] = json!(tx.raw_index(c.instruction)?);
+    base["pool"] = json!(address(c.address));
+    base["raw_instruction_index"] = json!(c.raw_index);
     base["instruction_index"] = json!(c.instruction.instruction_index);
     base["inner_instruction_index"] = json!(c.instruction.inner_instruction_index);
-    let mut assets = Vec::with_capacity(pool.tokens.len());
-    for (index, token) in pool.tokens.iter().enumerate() {
+    let mut assets = Vec::with_capacity(c.tokens.len());
+    for (index, Asset(token)) in c.tokens.iter().enumerate() {
         let mut row = base.clone();
         let mint = address(token.mint);
         row["asset_index"] = json!(index);
@@ -517,8 +563,8 @@ fn emit_pool(
     base["initiator"] = json!(c.initiator.map(address));
     if accepted {
         let mut row = base.clone();
-        row["created_at"] = json!(tx.input.timestamp);
-        row["creation_tx_hash"] = json!(address(c.signature));
+        row["created_at"] = json!(c.timestamp);
+        row["creation_tx_hash"] = json!(address(&c.signature));
         rows.entry("pools").or_default().push(row);
     }
     rows.entry("pool_creations").or_default().push(base);

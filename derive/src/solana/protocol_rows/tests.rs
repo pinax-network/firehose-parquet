@@ -1,5 +1,5 @@
 use super::*;
-use dex_pools::{solana::pb::sf::solana::r#type::v1 as pb, Creation};
+use dex_pools::solana::pb::sf::solana::r#type::v1 as pb;
 
 fn pos(index: u32, inner: Option<u32>) -> InstructionPosition {
     InstructionPosition {
@@ -43,31 +43,33 @@ fn input() -> RawBlock {
     }
 }
 
-fn observation(slot: u64) -> Observation {
-    let token = |mint, native| Token {
-        mint,
-        is_native: native,
-        decimals: native.then_some(9),
-        vault: None,
-        token_program: None,
+fn observation(slot: u64) -> Record {
+    let token = |mint, native| {
+        Asset(Token {
+            mint,
+            is_native: native,
+            decimals: native.then_some(9),
+            vault: None,
+            token_program: None,
+        })
     };
-    Observation {
-        pool: Pool {
-            address: [4; 32],
-            program_id: [5; 32],
-            protocol: Venue::PumpfunBondingCurve,
-            tokens: vec![token([6; 32], false), token(NATIVE_SOL_MINT, true)],
-            creation: Creation {
-                slot,
-                blockhash: address([3; 32]),
-                transaction_index: 0,
-                signature: [1; 64],
-                instruction: pos(0, Some(1)),
-                evidence: EvidencePosition::Log { log_index: 3 },
-                initiator: None,
-            },
-        },
+    Record {
+        address: [4; 32],
+        program_id: [5; 32],
+        protocol: Venue::PumpfunBondingCurve,
+        tokens: vec![token([6; 32], false), token(NATIVE_SOL_MINT, true)],
+        slot,
+        blockhash: address([3; 32]),
+        timestamp: Some(1234567890),
+        date: "1970-01-01".into(),
+        compact: 0,
         index: 11,
+        signature: vec![1; 64],
+        payer: [2; 32],
+        raw_index: 3,
+        instruction: pos(0, Some(1)),
+        evidence: EvidencePosition::Log { log_index: 3 },
+        initiator: None,
     }
 }
 
@@ -171,9 +173,9 @@ fn first_observation_by_chain_order_and_conflicts_across_dates() {
     registry.insert(observation(121));
     registry.insert(observation(122));
     let matched = registry.qualify(&tx, &trade, "pumpfun").unwrap();
-    assert_eq!(matched.creation.pool.creation.slot, 121);
+    assert_eq!(matched.creation.slot, 121);
     let mut changed = observation(124);
-    changed.pool.tokens.reverse();
+    changed.tokens.reverse();
     registry.insert(changed);
     registry.insert(observation(120));
     assert_eq!(
@@ -183,6 +185,100 @@ fn first_observation_by_chain_order_and_conflicts_across_dates() {
     let rows = registry.project(&raw).unwrap();
     assert_eq!(rows["pool_creations"].len(), 1);
     assert!(!rows.contains_key("pools"));
+}
+
+#[test]
+fn creation_order_is_independent_of_evidence_and_identity_includes_all_token_metadata() {
+    let mut outer = observation(123);
+    outer.instruction = pos(0, None);
+    let mut inner = observation(123);
+    inner.evidence = EvidencePosition::Initialization;
+    let mut later_tx = observation(123);
+    later_tx.index += 1;
+    later_tx.instruction = pos(0, None);
+    assert!(outer.position() < inner.position() && inner.position() < later_tx.position());
+    assert!(outer.same_identity(&inner));
+    assert!(inner.same_identity(&later_tx));
+    inner.tokens[0].0.decimals = Some(0);
+    assert!(!outer.same_identity(&inner));
+    later_tx.tokens[0].0.vault = Some([9; 32]);
+    assert!(!outer.same_identity(&later_tx));
+    let mut changed = observation(123);
+    changed.protocol = Venue::PumpfunAmm;
+    assert!(!outer.same_identity(&changed));
+    changed.protocol = outer.protocol;
+    changed.program_id = [8; 32];
+    assert!(!outer.same_identity(&changed));
+}
+
+#[test]
+fn indexed_lookups_preserve_matches_and_distinguish_absent_from_conflicting() {
+    let raw = input();
+    let tx = Transaction::new(&raw, 0).unwrap();
+    let events = [trade()];
+    let mut original = Registry::default();
+    original.insert(observation(123));
+    let mut expected = Rows::new();
+    original.emit_swaps(&mut expected, &tx, &events).unwrap();
+    assert_eq!(expected["swaps"].len(), 1);
+    let bytes = observation(123).encode().unwrap();
+    for (claim, reason) in [
+        (Some(Some(Record::decode(&bytes).unwrap())), None),
+        (None, Some("no_creation_in_range")),
+        (Some(None), Some("conflicting_creation")),
+    ] {
+        let mut seen = BTreeSet::new();
+        let mut indexed = Registry::default();
+        let mut response = Some(claim);
+        indexed
+            .load(&events, &mut seen, |address| {
+                assert_eq!(address, &[4; 32]);
+                Ok(response.take().unwrap())
+            })
+            .unwrap();
+        assert!(response.is_none());
+        indexed
+            .load(&events, &mut seen, |_| panic!("duplicate lookup"))
+            .unwrap();
+        let mut rows = Rows::new();
+        indexed.emit_swaps(&mut rows, &tx, &events).unwrap();
+        if let Some(reason) = reason {
+            assert_eq!(rows["swap_candidates"][0]["exclusion_reason"], reason);
+            assert!(!rows.contains_key("swaps"));
+        } else {
+            assert_eq!(rows, expected);
+        }
+    }
+    let mut wrong_key = observation(123);
+    wrong_key.address = [7; 32];
+    let mut response = Some(wrong_key);
+    assert!(Registry::default()
+        .load(&events, &mut BTreeSet::new(), |_| Ok(Some(response.take())))
+        .is_err());
+}
+
+#[test]
+fn record_preserves_evidence_order_and_nullable_fields_and_rejects_corruption() {
+    let mut record = observation(123);
+    record.timestamp = None;
+    for evidence in [
+        EvidencePosition::Initialization,
+        EvidencePosition::Instruction(pos(0, Some(2))),
+        EvidencePosition::Log { log_index: 18 },
+    ] {
+        record.evidence = evidence;
+        let decoded = Record::decode(&record.encode().unwrap()).unwrap();
+        assert_eq!(decoded, record);
+        assert_eq!(decoded.rows(true).unwrap(), record.rows(true).unwrap());
+    }
+    let encoded = String::from_utf8(record.encode().unwrap()).unwrap();
+    let missing = encoded.replace("\"timestamp\":null,", "");
+    assert!(Record::decode(missing.as_bytes()).is_err());
+    record.tokens[1].0.decimals = Some(6);
+    assert!(Record::decode(&record.encode().unwrap()).is_err());
+    record.tokens[1].0.decimals = Some(9);
+    record.tokens[0].0.mint = NATIVE_SOL_MINT;
+    assert!(Record::decode(&record.encode().unwrap()).is_err());
 }
 
 #[test]
@@ -300,6 +396,7 @@ fn raw_initializer_requires_an_actual_committed_invocation() {
     let mut registry = Registry::default();
     registry.observe(&raw).unwrap();
     assert!(registry.first.is_empty());
+    assert!(Record::project(&raw).unwrap().is_empty());
     raw.block.transactions[0]
         .meta
         .as_option_mut()
@@ -308,6 +405,14 @@ fn raw_initializer_requires_an_actual_committed_invocation() {
         .push(format!("Program {program} success"));
     registry.observe(&raw).unwrap();
     let rows = registry.project(&raw).unwrap();
+    let records = Record::project(&raw).unwrap();
+    assert_eq!(records.len(), 1);
+    let saved = Record::decode(&records[0].encode().unwrap()).unwrap();
+    let mut expected = rows.clone();
+    expected.retain(|&k, _| matches!(k, "pool_creations" | "pool_assets" | "pools"));
+    assert_eq!(saved.rows(true).unwrap(), expected);
+    expected.remove("pools");
+    assert_eq!(saved.rows(false).unwrap(), expected);
     let pool = &rows["pools"][0];
     assert_eq!(pool["protocol"], "raydium_amm_v4");
     assert_eq!(pool["program_id"], program);
@@ -331,7 +436,10 @@ fn raw_initializer_requires_an_actual_committed_invocation() {
     let mut registry = Registry::default();
     registry.observe(&raw).unwrap();
     let rows = registry.project(&raw).unwrap();
+    let saved = Record::decode(&Record::project(&raw).unwrap()[0].encode().unwrap()).unwrap();
+    let restored = saved.rows(true).unwrap();
     for table in ["pool_creations", "pools"] {
+        assert_eq!(restored[table], rows[table]);
         assert_eq!(rows[table][0]["initiator"], address([19; 32]));
         assert_eq!(rows[table][0]["fee_payer"], address([2; 32]));
     }
@@ -359,7 +467,7 @@ fn swap_scale_follows_mint_direction_without_rewriting_the_pool() {
     meta.pre_token_balances = vec![balance([6; 32], program, 0)];
     meta.post_token_balances = meta.pre_token_balances.clone();
     let mut first = observation(123);
-    first.pool.tokens[0].token_program = Some(program);
+    first.tokens[0].0.token_program = Some(program);
     let mut registry = Registry::default();
     registry.insert(first);
     let tx = Transaction::new(&raw, 0).unwrap();
@@ -411,7 +519,7 @@ fn conflicting_amounts_or_programs_never_fill_swap_decimals() {
         meta.pre_token_balances = vec![matching.clone()];
         meta.post_token_balances = vec![bad];
         let mut first = observation(122);
-        first.pool.tokens[0].token_program = Some(program);
+        first.tokens[0].0.token_program = Some(program);
         let mut registry = Registry::default();
         registry.insert(first);
         let mut rows = Rows::new();
@@ -437,7 +545,7 @@ fn only_canonical_wrapped_sol_has_a_fixed_spl_scale() {
     let meta = raw.block.transactions[0].meta.as_option_mut().unwrap();
     meta.pre_token_balances = vec![absent, balance([7; 32], program, 8)];
     let tx = Transaction::new(&raw, 0).unwrap();
-    let mut asset = observation(122).pool.tokens[0].clone();
+    let mut asset = observation(122).tokens[0].0.clone();
     let get = |t: &Token| tx.decimals(t, &address(t.mint));
     asset.token_program = Some(program);
     assert_eq!(get(&asset), (None, "unavailable"));

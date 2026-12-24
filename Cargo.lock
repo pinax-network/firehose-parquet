@@ -2046,6 +2046,7 @@ dependencies = [
  "prost-types",
  "proto 0.0.0 (git+https://github.com/pinax-network/substreams-svm?rev=1a558ef242b0723cd68abe7dee53d67022325a94)",
  "proto 0.0.0 (git+https://github.com/pinax-network/substreams-evm-balances?rev=93db9eb6a4a748e37b6bb520d384cd50b52e4d75)",
+ "redb",
  "rustix",
  "serde",
  "serde_json",
@@ -4086,6 +4087,15 @@ checksum = "76009fbe0614077fc1a2ce255e3a1881a2e3a3527097d5dc6d8212c585e7e38b"
 dependencies = [
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "redb"
+version = "4.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "096b1dd5ec053c9c2a5a26a93aafeadf73ebcb710ea54dc3151f17a8e20535ef"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! A complete, independently rebuildable tier. Both passes use the same Delta
 //! Add actions. If VACUUM removes a pinned file, abandon the staged snapshot.
-use super::{core_rows, input::Pin, output::Output, protocol_rows::Registry, Job, Tier};
+use super::{core_rows, index, input::Pin, output::Output, protocol_rows::Registry, Job, Tier};
 use crate::{Config, Env, Settings};
 use anyhow::{bail, ensure, Context, Result};
 use firehose_parquet::job::{log::Logger, root::Root};
@@ -10,7 +10,7 @@ use std::path::Path;
 
 pub(super) const SVM: &str = "1a558ef242b0723cd68abe7dee53d67022325a94";
 
-fn publish(stage: &Path, target: &Path) -> Result<()> {
+pub(super) fn publish(stage: &Path, target: &Path) -> Result<()> {
     // An empty directory can appear after the preflight check. A plain
     // POSIX rename would silently replace it.
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
@@ -58,10 +58,21 @@ async fn snapshot(
         .canonicalize()?;
     let target = parent.join(target.file_name().context("missing output name")?);
     ensure!(
-        !target.try_exists()? && target.symlink_metadata().is_err(),
+        job.build_index || (!target.try_exists()? && target.symlink_metadata().is_err()),
         "output already exists"
     );
     let output = Root::Local(target.clone());
+    let cache = job
+        .pool_index
+        .as_ref()
+        .map(|dir| dir.canonicalize().map(Root::Local))
+        .transpose()?;
+    if let Some(cache) = &cache {
+        ensure!(
+            cache.overlap(&output).is_none(),
+            "pool index overlaps output"
+        );
+    }
     let mut configs = vec![config];
     let mut additional = job.additional.clone();
     if let Some(list) = &job.source_list {
@@ -75,8 +86,10 @@ async fn snapshot(
     }
     for c in &configs {
         if let Root::Local(raw) = &c.source {
+            let source = Root::Local(raw.canonicalize()?);
             ensure!(
-                output.overlap(&Root::Local(raw.canonicalize()?)).is_none(),
+                output.overlap(&source).is_none()
+                    && cache.as_ref().is_none_or(|r| r.overlap(&source).is_none()),
                 "overlapping input and output"
             );
         }
@@ -91,14 +104,26 @@ async fn snapshot(
         );
     }
     validate_ranges(&mut pins)?;
+    if job.build_index {
+        return index::advance(&target, job, &pins, log).await;
+    }
+    let index = match &job.pool_index {
+        Some(dir) => Some(index::View::open(dir, &pins).await?),
+        None => None,
+    };
+    let pool_index = index.as_ref().map(index::View::summary).transpose()?;
     let sources: Vec<_> = pins.iter().map(|pin| &pin.provenance).collect();
-    let digest = hex::encode(Sha256::digest(serde_json::to_vec(&sources)?));
+    let identity = match &pool_index {
+        Some(state) => serde_json::to_vec(&json!({"sources":sources,"pool_index":state}))?,
+        None => serde_json::to_vec(&sources)?,
+    };
+    let digest = hex::encode(Sha256::digest(identity));
     log.emit(
         "pinned",
         json!({"roots":pins.len(),"sources_sha256":digest}),
     );
     let mut registry = Registry::default();
-    if tier == Tier::Protocols {
+    if tier == Tier::Protocols && index.is_none() {
         let mut indexed = 0u64;
         for pin in &pins {
             let mut reader = pin.reader();
@@ -121,6 +146,9 @@ async fn snapshot(
         .prefix(".solana-")
         .tempdir_in(&parent)?;
     let mut output = Output::new(stage.path(), tier, &digest).await?;
+    if let Some(index) = &index {
+        index.export(&mut output).await?;
+    }
     let mut blocks = 0u64;
     let mut previous = None;
     let mut gaps = 0;
@@ -147,7 +175,10 @@ async fn snapshot(
             previous = Some((block.slot, block.blockhash.clone()));
             let rows = match tier {
                 Tier::Core => core_rows::project(&input),
-                Tier::Protocols => registry.project(&input),
+                Tier::Protocols => match &index {
+                    Some(index) => index.project(&input),
+                    None => registry.project(&input),
+                },
             }
             .with_context(|| format!("projecting slot {}", block.slot))?;
             output
@@ -161,8 +192,11 @@ async fn snapshot(
         }
     }
     let counts = output.finish().await?;
-    let summary = json!({"mode":"solana","tier":tier.label(),"chain":"solana-mainnet-beta","dataset_version":"v1",
+    let mut summary = json!({"mode":"solana","tier":tier.label(),"chain":"solana-mainnet-beta","dataset_version":"v1",
         "svm":SVM,"sources_sha256":digest,"roots":pins.len(),"blocks":blocks,"ancestry_gaps":gaps,"rows":counts});
+    if let Some(state) = pool_index {
+        summary["pool_index"] = state;
+    }
     let mut manifest = summary.clone();
     manifest["sources"] = serde_json::to_value(sources)?;
     std::fs::write(
@@ -190,7 +224,12 @@ pub(crate) async fn execute(
     env: Env<'_>,
     log: &Logger,
 ) -> i32 {
-    log.emit("start", json!({"mode":"solana","tier":config.tier.label()}));
+    let label = if job.build_index {
+        "pool-index"
+    } else {
+        config.tier.label()
+    };
+    log.emit("start", json!({"mode":"solana","tier":label}));
     match snapshot(job, settings, config, env, log).await {
         Ok(summary) => {
             log.emit("done", summary);

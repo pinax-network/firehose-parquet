@@ -42,12 +42,14 @@ pub struct DeriveArgs {
 pub enum SolanaTier {
     Core,
     Protocols,
+    /// Advance a local, persistent pool creation registry in finalized block order.
+    PoolIndex,
 }
 
 /// The tier of tables to derive.
 #[derive(Subcommand, Clone, Debug)]
 pub enum DeriveJob {
-    /// Write a Solana Core or Protocols Delta snapshot from finalized Raw v1
+    /// Index Solana pools or write a Core or Protocols snapshot from finalized Raw v1
     #[command(
         mut_arg("tables", |a| a.hide(true)),
         mut_arg("balances_endpoint", |a| a.hide(true)),
@@ -57,12 +59,21 @@ pub enum DeriveJob {
         mut_arg("concurrency", |a| a.hide(true)),
         mut_arg("commit_concurrency", |a| a.hide(true)),
         mut_arg("adopt_source", |a| a.hide(true)),
-        mut_arg("output", |a| a.help("New absolute local directory for the complete tier")),
-        after_long_help = "Reads seven finalized Delta tables with failed transactions retained and standalone votes excluded. Additional roots must cover disjoint ranges on the same network. No RPC, Firehose or external registry. See docs/chains/solana.md."
+        mut_arg("output", |a| a.help("Absolute local directory (new snapshot or resumable pool-index)")),
+        after_long_help = "Reads seven finalized Delta tables with failed transactions retained and standalone votes excluded. Additional roots must cover disjoint ranges on the same network. pool-index resumes from its local output directory. protocols can reuse that index for already indexed Raw roots. No RPC or Firehose. See docs/chains/solana.md."
     )]
     Solana {
         #[arg(value_enum)]
         tier: SolanaTier,
+        /// Protocols only. Read a completed local pool index for these trade roots.
+        #[arg(long, value_name = "DIRECTORY")]
+        pool_index: Option<std::path::PathBuf>,
+        /// Pool-index only. Stop after this many additional produced blocks.
+        #[arg(long, value_name = "N")]
+        max_blocks: Option<std::num::NonZeroU64>,
+        /// Pool-index only. Accept disconnected captures for a sparse pilot.
+        #[arg(long)]
+        allow_gaps: bool,
         /// Additional Raw v1 root, for example an earlier capture of pool creations. Repeat for each range.
         #[arg(long, value_name = "ROOT")]
         additional_source: Vec<String>,

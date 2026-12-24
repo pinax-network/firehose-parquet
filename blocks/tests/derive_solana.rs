@@ -3,6 +3,9 @@
 
 mod common;
 
+#[path = "derive_solana/pool_index.rs"]
+mod pool_index;
+
 #[path = "../examples/bench_live_flush/s3.rs"]
 #[allow(dead_code)]
 mod s3;
@@ -12,7 +15,7 @@ use arrow::array::{
 };
 use common::derive::{Bucket, Root};
 use common::{delta_batches, delta_counts, delta_read, delta_tables, int64, open_local};
-use firehose_parquet::encode::{decode_base58, encode_base58};
+use firehose_parquet::encode::{decode_base58, encode_base58, encode_hex_no_prefix};
 use firehose_protos::{firehose, solana as sol};
 use prost::Message;
 use serde_json::{json, Value};
@@ -175,7 +178,7 @@ fn block() -> sol::Block {
 }
 
 // The shared derive mock constructs Ethereum block metadata. Here the
-// loopback endpoint serves one finalized sf.solana.type.v1.Block.
+// loopback endpoint serves finalized sf.solana.type.v1.Block fixtures.
 #[derive(Clone)]
 struct Info;
 impl tonic::server::UnaryService<firehose::InfoRequest> for Info {
@@ -193,37 +196,48 @@ impl tonic::server::UnaryService<firehose::InfoRequest> for Info {
 }
 
 #[derive(Clone)]
-struct Stream;
+struct Stream(Vec<sol::Block>);
+
+fn response(block: &sol::Block) -> firehose::Response {
+    firehose::Response {
+        step: 3,
+        cursor: format!("final-{}", block.slot),
+        metadata: Some(firehose::BlockMetadata {
+            num: block.slot,
+            parent_num: block.parent_slot,
+            lib_num: block.slot,
+            id: encode_hex_no_prefix(&decode_base58(&block.blockhash).unwrap()),
+            parent_id: encode_hex_no_prefix(&decode_base58(&block.previous_blockhash).unwrap()),
+            time: Some(prost_types::Timestamp {
+                seconds: block.block_time.as_ref().unwrap().timestamp,
+                nanos: 0,
+            }),
+            ..Default::default()
+        }),
+        block: Some(prost_types::Any {
+            type_url: "type.googleapis.com/sf.solana.type.v1.Block".into(),
+            value: block.encode_to_vec(),
+        }),
+    }
+}
+
 impl tonic::server::ServerStreamingService<firehose::Request> for Stream {
     type Response = firehose::Response;
     type ResponseStream =
-        futures::stream::Iter<std::array::IntoIter<Result<Self::Response, tonic::Status>, 1>>;
+        futures::stream::Iter<std::vec::IntoIter<Result<Self::Response, tonic::Status>>>;
     type Future = BoxFuture<tonic::Response<Self::ResponseStream>, tonic::Status>;
     fn call(&mut self, request: tonic::Request<firehose::Request>) -> Self::Future {
         let request = request.into_inner();
         assert!(request.final_blocks_only);
-        assert_eq!((request.start_block_num, request.stop_block_num), (42, 42));
-        let response = firehose::Response {
-            step: 3,
-            cursor: "final-42".into(),
-            metadata: Some(firehose::BlockMetadata {
-                num: 42,
-                parent_num: 41,
-                lib_num: 42,
-                id: "2a".repeat(32),
-                parent_id: "29".repeat(32),
-                time: Some(prost_types::Timestamp {
-                    seconds: TIME,
-                    nanos: 0,
-                }),
-                ..Default::default()
-            }),
-            block: Some(prost_types::Any {
-                type_url: "type.googleapis.com/sf.solana.type.v1.Block".into(),
-                value: block().encode_to_vec(),
-            }),
-        };
-        Box::pin(async move { Ok(tonic::Response::new(futures::stream::iter([Ok(response)]))) })
+        let first = self.0.first().unwrap();
+        if request.cursor.is_empty() {
+            assert_eq!(request.start_block_num, first.slot as i64);
+        } else {
+            assert_eq!(request.cursor, format!("final-{}", first.parent_slot));
+        }
+        assert_eq!(request.stop_block_num, self.0.last().unwrap().slot);
+        let responses = self.0.iter().map(|b| Ok(response(b))).collect::<Vec<_>>();
+        Box::pin(async move { Ok(tonic::Response::new(futures::stream::iter(responses))) })
     }
 }
 
@@ -272,6 +286,11 @@ async fn run(cwd: &Path, raw: &Root, args: &[&str]) -> Output {
 }
 
 async fn build(cwd: &Path, raw: &Root) {
+    build_range(cwd, raw, 42, vec![block()]).await;
+}
+
+async fn build_range(cwd: &Path, raw: &Root, origin: u64, blocks: Vec<sol::Block>) {
+    let stop = blocks.last().unwrap().slot + 1;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let incoming = futures::stream::unfold(listener, |listener| async {
@@ -280,7 +299,7 @@ async fn build(cwd: &Path, raw: &Root) {
     let server = tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_service(Info)
-            .add_service(Stream)
+            .add_service(Stream(blocks))
             .serve_with_incoming(incoming)
             .await
             .unwrap();
@@ -297,9 +316,9 @@ async fn build(cwd: &Path, raw: &Root) {
             "--block-type",
             "solana",
             "--start-block",
-            "42",
+            &origin.to_string(),
             "--stop-block",
-            "43",
+            &stop.to_string(),
             "--without-votes",
             "--include-failed-transactions",
             "--final-blocks-only=true",
@@ -436,6 +455,7 @@ async fn derive_both_solana_tiers_from_read_only_s3() {
     let before = server.objects("");
     let mark = server.log().len();
     derive_both(&cwd, &raw).await;
+    pool_index::check_s3(&cwd, &raw).await;
     let requests = server.log().split_off(mark);
     assert!(requests.iter().any(|r| s3::is_data_part(&r.key)));
     for request in requests {

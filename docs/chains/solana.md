@@ -105,13 +105,79 @@ Each input must be internally linked and have a disjoint slot range.
 decoder revision and output row counts. A prior creation across a gap
 cannot prove uninterrupted pool lifetime.
 
-Protocols scans the same pinned inputs twice. It registers pool creations
+By default, Protocols scans the same pinned inputs twice. It registers pool creations
 and quarantines conflicting identities before evaluating executions. Core
 uses a single pass. Each job stages every table, including empty ones, under
 the output parent and renames the directory only after all commits succeed.
 Read the published tables through Delta. For a changed decoder or longer
 history, write a fresh snapshot. These jobs do not append to or resume an
 existing output.
+
+### Maintaining a pool index
+
+Use a local redb index to scan historical creation events once. This is a
+rebuildable cache of the seven finalized Raw v1 tables. It reads the same
+native SVM projection as the two-pass writer. It needs no Firehose connection,
+RPC lookups, account database or list of pool addresses.
+
+Start at the earliest available finalized block. For a single growing Raw
+root, schedule the first command repeatedly with one writer. Each invocation
+pins the current Delta versions, processes up to the requested number of new
+produced blocks, then exits. Run Protocols after catching up.
+
+```sh
+fireparq derive solana pool-index --source /data/solana-raw \
+  --output /cache/solana-pools --max-blocks 10000
+fireparq derive solana protocols --source /data/solana-raw \
+  --pool-index /cache/solana-pools --output /data/protocols-run-001
+```
+
+* Use a dedicated local directory under an existing parent. Keep it separate
+  from Raw and every snapshot. A read-only S3 Raw source works too. Serialize
+  updates and exports. The index stays private and has no Delta tables.
+* Read the final JSON event. `indexed_blocks` counts new blocks in this run.
+  `blocks`, `last_slot`, `last_hash`, `observations`, `pools`, `conflicts` and
+  `gaps` are cumulative. When `more` is true, repeat with the same source list.
+  A non-null `incomplete` identifies the unfinished root by its first slot.
+  An unchanged input produces zero new blocks. Omit `--max-blocks` to drain
+  the pinned inputs. The cap limits indexing work after Delta metadata checks.
+* The writer saves creations, per-address decisions, slot hashes, source
+  versions and the checkpoint together every 128 produced blocks and at a
+  clean stop. After an interruption, repeat the same command. The writer
+  reopens the last committed state and rechecks the boundary block when a
+  range advances. A skipped slot is valid when the parent slot and hash link.
+* For consecutive Raw roots, use `--additional-source` or `--source-list`.
+  The writer sorts by first slot. After a root finishes you can supply just
+  the new roots. Only the newest root may grow. To add earlier history, build
+  a fresh index from the earliest root and regenerate affected snapshots.
+  Keep the original Raw inventory with the run so it can be reproduced.
+* Use `--allow-gaps` on **every** index update only for a separate sparse
+  experiment. This choice is fixed at creation. It permits missing ancestry
+  between roots. Overlaps, broken links inside a root and contradictions at a
+  known parent still fail. Report gaps and keep independent tests separate
+  from runs that selected historical blocks using the test swaps.
+* Treat historical inputs as immutable. With a previously indexed root
+  supplied, Fireparq checks its binding, table IDs and Delta versions.
+  Appends beyond the checkpoint and pure compactions are supported.
+  Rebuild after source repairs, missing intervening commits, incompatible
+  decoder or cache changes, or loss of the local state. Omitted roots are
+  not rechecked. Use only trusted local storage.
+
+Indexed Protocols exports all creation and asset observations and the
+canonical `pools` from one index generation. It reads only the specified
+trade roots to produce `swap_candidates` and `swaps`, once per block. Each
+trade root must already be indexed through its current last block. If Raw
+advanced, update the index and retry. Each run writes a complete new
+snapshot. A growing single trade root still incurs a scan of all its trades.
+
+The first matching creation in execution order supplies the pool identity.
+A conflicting program, venue or ordered asset identity quarantines that
+address across the generation. Historical evidence never comes from swap
+amounts. A later creation cannot justify an earlier swap. Rebuild affected
+snapshots if a later conflict changes a decision. In `snapshot.json`,
+`sources`, `blocks` and `ancestry_gaps` describe trade inputs. `pool_index`
+records the wider registry checkpoint and its gap policy. The snapshot
+source digest includes both the trade pins and the index summary.
 
 ### Core
 
@@ -148,8 +214,9 @@ with their invocation and creation evidence.
    `initiator` records a signed, venue-specific role in a verified outer
    instruction. A CPI, a funder alone or an unsupported role leaves it null.
    The fee payer is a separate field.
-3. Use the same pinned coverage range for the registry, candidate decisions
-   and `swaps`. Recompute them together when historical evidence changes.
+3. Use one pinned registry for candidate decisions and `swaps`. It can
+   include more history than the trade sample. Recompute both tables when
+   historical evidence changes.
    An earlier inner index alone cannot prove a call had finished before
    the swap. Route summaries and unverified or unmatched legs remain
    inspectable in `swap_candidates`. Only accepted venue legs reach
@@ -179,6 +246,8 @@ WITH sample AS (
 ), legs AS (
     SELECT c.*, c.transaction_success AND c.verified_execution_context
            AND c.invocation_outcome = 'Succeeded'
+           AND c.invocation_instruction_index IS NOT NULL
+           AND c.execution_ordinal IS NOT NULL
            AND c.input_amount > 0 AND c.output_amount > 0 AS eligible
     FROM delta_scan('/data/solana-protocols/swap_candidates') c
     JOIN sample USING (slot, block_id)
