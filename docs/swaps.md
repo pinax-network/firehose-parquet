@@ -40,6 +40,10 @@ A later swap in the same transaction has its own log index.
 
 ### Adding a protocol
 
+First follow [Adding DEX coverage](development.md#adding-dex-coverage)
+to check the shared ABI, identify which event tables can be reused and
+compare receipt fixtures with Substreams EVM DEX.
+
 The manifest accepts an optional `"release": "2.1"` for a compatible
 coverage change. Use two decimal integers without leading zeros. The
 writer records the supplied label as the `fireparq.swaps.release` Delta
