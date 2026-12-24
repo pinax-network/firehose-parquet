@@ -216,6 +216,29 @@ impl Settings {
         let source = Root::parse(settings.source.as_deref().unwrap_or_default(), SOURCE)?;
         let output = Root::parse(settings.output.as_deref().unwrap_or_default(), OUTPUT)?;
         apart(&output, &source)?;
+        if let Some(job) = &settings.solana {
+            if (job.max_blocks.is_some() || job.allow_gaps) && !job.build_index {
+                return Err(ConfigError(
+                    "--max-blocks and --allow-gaps require solana pool-index".into(),
+                ));
+            }
+            if (job.pool_index.is_some() && job.build_index)
+                || ((job.pool_index.is_some() || job.build_index)
+                    && settings.tier != Tier::Protocols)
+            {
+                return Err(ConfigError("--pool-index requires solana protocols".into()));
+            }
+            if let Some(path) = &job.pool_index {
+                let root = Root::parse(path.to_str().unwrap_or_default(), "--pool-index")?;
+                if root.is_s3() {
+                    return Err(ConfigError(
+                        "--pool-index must be an absolute local directory".into(),
+                    ));
+                }
+                apart(&output, &root)?;
+                apart(&root, &source)?;
+            }
+        }
         if settings.solana.is_some()
             && (settings.daily
                 || settings.qualification.is_some()
@@ -381,19 +404,28 @@ impl From<&DeriveArgs> for Settings {
         let tier = match &args.job {
             DeriveJob::Solana { tier, .. } => match tier {
                 firehose_parquet::cli::derive::SolanaTier::Core => Tier::Core,
-                firehose_parquet::cli::derive::SolanaTier::Protocols => Tier::Protocols,
+                firehose_parquet::cli::derive::SolanaTier::Protocols
+                | firehose_parquet::cli::derive::SolanaTier::PoolIndex => Tier::Protocols,
             },
             DeriveJob::Core(_) | DeriveJob::Daily(_) | DeriveJob::Lending { .. } => Tier::Core,
             DeriveJob::Protocols(_) | DeriveJob::Swaps { .. } => Tier::Protocols,
         };
         let mut settings = Self::of(tier, args.job.args());
         if let DeriveJob::Solana {
+            tier,
+            pool_index,
+            max_blocks,
+            allow_gaps,
             additional_source,
             source_list,
             ..
         } = &args.job
         {
             settings.solana = Some(solana::Job {
+                build_index: matches!(tier, firehose_parquet::cli::derive::SolanaTier::PoolIndex),
+                pool_index: pool_index.clone(),
+                max_blocks: *max_blocks,
+                allow_gaps: *allow_gaps,
                 additional: additional_source.clone(),
                 source_list: source_list.clone(),
                 ..Default::default()

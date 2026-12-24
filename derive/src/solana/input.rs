@@ -12,7 +12,7 @@ use deltalake_core::parquet::arrow::async_reader::{
     ParquetRecordBatchStream, ParquetRecordBatchStreamBuilder,
 };
 use firehose_parquet::{
-    delta::{self, open_table, DeltaIdentity},
+    delta::{self, open_table, store::DeltaStore, DeltaIdentity},
     ingest::verify_solana_v1,
 };
 use fireparq_maintenance::compact::StoreReader;
@@ -25,6 +25,7 @@ struct Table {
     files: Vec<SourceFile>,
 }
 pub(super) struct Pin {
+    source: DeltaStore,
     tables: BTreeMap<String, Table>,
     pub first: i64,
     pub last: i64,
@@ -45,7 +46,66 @@ fn pin_files(files: &mut Vec<SourceFile>, name: &str, first: i64, last: i64) -> 
     Ok(())
 }
 
+// Finalized history must be immutable. A new Delta version can be a pure
+// compaction or a writer append. The same block ID cannot by itself rule
+// out a repair to an older instruction or token balance.
+fn check_changes(entry: &[u8], through: i64) -> Result<()> {
+    for line in entry
+        .split(|b| *b == b'\n')
+        .filter(|s| !s.iter().all(u8::is_ascii_whitespace))
+    {
+        let action: Value = serde_json::from_slice(line)?;
+        if let Some(remove) = action.get("remove") {
+            ensure!(
+                remove["dataChange"] == false,
+                "Raw data removed, rebuild the pool index"
+            );
+        }
+        if let Some(add) = action.get("add") {
+            if add["dataChange"] != false {
+                let stats: Value = serde_json::from_str(
+                    add["stats"].as_str().context("missing append statistics")?,
+                )?;
+                ensure!(
+                    stats["minValues"]["block_num"]
+                        .as_i64()
+                        .is_some_and(|n| n > through),
+                    "Raw history changed at or before slot {through}, rebuild the pool index"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Pin {
+    pub async fn check_versions(&self, prior: &Value, through: i64) -> Result<()> {
+        for (name, table) in self.provenance["tables"]
+            .as_object()
+            .context("missing table pins")?
+        {
+            let old = &prior["tables"][name];
+            let start = old["version"].as_u64().context("missing index version")?;
+            let end = table["version"].as_u64().context("missing Raw version")?;
+            ensure!(
+                old["id"] == table["id"] && start <= end,
+                "Raw {name} replaced or rewound at {}",
+                self.first
+            );
+            if start < end {
+                let log = self.source.log_store(name)?;
+                for version in start + 1..=end {
+                    let commit = log.read_commit_entry(version).await?.with_context(|| {
+                        format!("missing Raw {name} commit {version}, rebuild the pool index")
+                    })?;
+                    check_changes(&commit, through)
+                        .with_context(|| format!("checking Raw {name} commit {version}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn open(config: &Config, settings: &Settings, job: &Job) -> Result<Self> {
         let mut tables = BTreeMap::new();
         let mut versions = BTreeMap::new();
@@ -117,11 +177,35 @@ impl Pin {
             );
         }
         Ok(Self {
+            source: config.source_store.clone(),
             first,
             last,
             tables,
             provenance: json!({"descriptor":binding,"first":first,"last":last,"tables":versions}),
         })
+    }
+
+    // Re-read the checkpoint block on an advancing pin. Keep crossing files
+    // whole for row-count checks, including compactions spanning the boundary.
+    pub async fn reader_from(&self, first: i64) -> Result<Reader<'_>> {
+        ensure!(
+            (self.first..=self.last).contains(&first),
+            "checkpoint outside Raw range"
+        );
+        let mut reader = self.reader();
+        if first != self.first {
+            reader.first = first;
+            for stream in reader.streams.values_mut() {
+                stream.file = stream
+                    .table
+                    .files
+                    .partition_point(|file| file.last_block < first);
+                while stream.peek().await?.is_some_and(|n| n < first) {
+                    stream.pos += 1;
+                }
+            }
+        }
+        Ok(reader)
     }
 
     pub fn reader(&self) -> Reader<'_> {
@@ -318,6 +402,22 @@ impl Reader<'_> {
 mod tests {
     use super::*;
     use crate::source::FileOrder::{Part, Tagged};
+
+    #[test]
+    fn only_compaction_and_new_blocks_can_follow_a_checkpoint() {
+        let append = |n| {
+            serde_json::to_vec(&json!({"add":{"dataChange":true,
+            "stats":json!({"minValues":{"block_num":n}}).to_string()}}))
+            .unwrap()
+        };
+        let optimize = br#"{"remove":{"dataChange":false}}
+{"add":{"dataChange":false}}"#;
+        assert!(check_changes(optimize, 42).is_ok());
+        assert!(check_changes(&append(43), 42).is_ok());
+        assert!(check_changes(&append(42), 42).is_err());
+        assert!(check_changes(br#"{"add":{"dataChange":true}}"#, 42).is_err());
+        assert!(check_changes(br#"{"remove":{"dataChange":true}}"#, 42).is_err());
+    }
 
     #[test]
     fn signed_reward_codes_and_optional_producer_nanos_are_lossless() {

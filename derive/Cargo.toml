@@ -67,6 +67,7 @@ futures = "0.3"
 tokio.workspace = true
 # Publish a complete preview snapshot by renaming a private sibling directory.
 tempfile = "3"
+redb = "4.6.0"
 
 [target.'cfg(any(target_os = "linux", target_vendor = "apple"))'.dependencies]
 # Atomically publish a snapshot without replacing a concurrent writer's output.

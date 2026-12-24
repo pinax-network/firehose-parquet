@@ -392,6 +392,13 @@ Both read Raw directly. Set `--source` and a new absolute local `--output`.
 Include disjoint ranges with repeated `--additional-source` or `--source-list FILE`.
 Leave the EVM selection, balance, adoption and tuning options unset.
 
+[Solana pool indexing](chains/solana.md#maintaining-a-pool-index) uses
+`fireparq derive solana pool-index --source ROOT --output DIRECTORY`.
+Repeat to process new finalized blocks. Optional `--max-blocks N` bounds each
+run to a positive number of new blocks. Reserve `--allow-gaps` for a separate
+sparse pilot. Pass `--pool-index DIRECTORY` to `derive solana protocols` to
+reuse this local history for indexed trade roots.
+
 ```
 fireparq derive [OPTIONS] <JOB>
 fireparq derive core [OPTIONS]

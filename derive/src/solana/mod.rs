@@ -112,6 +112,7 @@ fn transaction() -> Vec<Column> {
 }
 
 mod core_rows;
+mod index;
 mod input;
 mod output;
 mod protocol_rows;
@@ -125,6 +126,10 @@ use std::collections::BTreeMap;
 /// Additional captured ranges and the schema fingerprints from the Raw mapper.
 #[derive(Clone, Default)]
 pub struct Job {
+    pub build_index: bool,
+    pub pool_index: Option<std::path::PathBuf>,
+    pub max_blocks: Option<std::num::NonZeroU64>,
+    pub allow_gaps: bool,
     pub additional: Vec<String>,
     pub source_list: Option<std::path::PathBuf>,
     pub inventory: BTreeMap<String, firehose_parquet::ingest::Digest>,
