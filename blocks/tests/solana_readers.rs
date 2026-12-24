@@ -56,7 +56,6 @@ fn response(slot: u64, parent: u64, time: Option<i64>, broken: bool) -> firehose
             parent_id: encode_hex_no_prefix(&parent_id),
             lib_num: slot,
             time: time.map(|seconds| prost_types::Timestamp { seconds, nanos: 0 }),
-            ..Default::default()
         }),
         block: Some(prost_types::Any {
             type_url: "type.googleapis.com/sf.solana.type.v1.Block".into(),
@@ -182,6 +181,7 @@ enum Mode {
     #[default]
     Single,
     Parallel,
+    Sixteen,
     ParallelBadParent,
     OmitSlot,
     Disconnect,
@@ -228,7 +228,9 @@ async fn build(root: &Path, stop: u64, mode: Mode) -> Result<Vec<firehose::Reque
             "--output",
         ])
         .arg(root);
-    if !matches!(mode, Mode::Single) {
+    if matches!(mode, Mode::Sixteen) {
+        cmd.args(["--solana-readers", "16", "--solana-reader-slots", "1"]);
+    } else if !matches!(mode, Mode::Single) {
         cmd.args(["--solana-readers", "2", "--solana-reader-slots", "4"]);
     }
     let out = tokio::time::timeout(Duration::from_secs(90), cmd.output())
@@ -382,5 +384,22 @@ async fn conventional_writer_can_extend_a_parallel_prefix() {
     let calls = build(&root, 58, Mode::Single).await.unwrap();
     assert_eq!(calls[0].cursor, "final-52");
     assert_eq!(checkpoint(&root)["ordinal"], BLOCKS.len());
+    assert_eq!(rows(&root).await.len(), BLOCKS.len());
+}
+
+#[tokio::test]
+async fn sixteen_single_slot_requests_commit_only_produced_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("raw");
+    let calls = build(&root, 58, Mode::Sixteen).await.unwrap();
+    let mut ranges = calls
+        .iter()
+        .map(|r| (r.start_block_num, r.stop_block_num))
+        .collect::<Vec<_>>();
+    ranges.sort_unstable();
+    let expected = (42..58).map(|slot| (slot, slot as u64)).collect::<Vec<_>>();
+    assert_eq!(ranges, expected);
+    assert_eq!(checkpoint(&root)["ordinal"], BLOCKS.len());
+    assert_eq!(checkpoint(&root)["completed_stop"], 58);
     assert_eq!(rows(&root).await.len(), BLOCKS.len());
 }
