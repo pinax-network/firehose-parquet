@@ -538,11 +538,15 @@ impl<'a> IngestionSession<'a> {
         self.controller.delta_tables()
     }
     pub fn resume_cursor(&self) -> Option<&str> {
+        self.resume_position().map(|(_, cursor)| cursor)
+    }
+    /// Read the slot and cursor together after pending transaction recovery.
+    pub fn resume_position(&self) -> Option<(u64, &str)> {
         self.authority()
             .checkpoint
             .event
             .as_ref()
-            .map(|event| event.cursor.as_str())
+            .map(|event| (event.block_num, event.cursor.as_str()))
     }
     pub fn routing_timestamp_hint(&self) -> Option<i64> {
         self.frontier

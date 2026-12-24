@@ -1435,6 +1435,55 @@ fn resolve_detected_extended(
     }
 }
 
+/// Check explicit options before contacting Firehose. The endpoint's
+/// canonical chain name is checked separately once Info is available.
+fn validate_solana_reader_request(
+    args: &BuildArgs,
+    requested: Option<ChainKind>,
+    build: bool,
+) -> Result<()> {
+    if args.solana_readers == 1 {
+        return Ok(());
+    }
+    if !build {
+        bail!("--solana-readers requires build and cannot be used with backfill open");
+    }
+    let common = &args.common;
+    if common.dry_run || args.cursor_override || !common.final_blocks_only {
+        bail!("multiple Solana readers require --final-blocks-only=true and cannot use --dry-run or --cursor-override");
+    }
+    if requested.is_some_and(|kind| kind != ChainKind::Solana)
+        || (common.endpoint.is_none()
+            && args
+                .network
+                .as_deref()
+                .is_some_and(|name| name != "solana-mainnet-beta"))
+    {
+        bail!(
+            "multiple Solana readers require solana-mainnet-beta with --block-type solana or auto"
+        );
+    }
+    let (Some(start), Some(stop)) = (common.start_block, common.stop_block) else {
+        bail!("multiple Solana readers require explicit --start-block and --stop-block");
+    };
+    firehose_parquet::cli::validate_stop_block_after_start(Some(start), Some(stop))?;
+    // Any requested slot can start an internal Firehose request, whose
+    // start_block_num is signed. Never wrap a large slot to a relative start.
+    if i64::try_from(stop - 1).is_err() {
+        bail!("the last slot for multiple Solana readers must fit a signed Firehose start block");
+    }
+    Ok(())
+}
+
+fn validate_solana_reader_endpoint(args: &BuildArgs, info: &Option<EndpointInfo>) -> Result<()> {
+    if args.solana_readers > 1
+        && info.as_ref().map(|endpoint| endpoint.chain_name.as_str()) != Some("solana-mainnet-beta")
+    {
+        bail!("multiple Solana readers require a solana-mainnet-beta endpoint");
+    }
+    Ok(())
+}
+
 /// Refuse incompatible requests before taking ownership. An unresolved
 /// dry-run mapper repeats this check when its first payload identifies it.
 fn validate_evm_build(args: &BuildArgs, kind: Option<ChainKind>) -> Result<()> {

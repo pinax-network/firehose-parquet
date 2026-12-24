@@ -42,6 +42,12 @@ number of the range: chains that skip block numbers (NEAR, Beacon) are not
 supported, and `--start-block` must not be below the chain's first block. An
 existing dataset cannot be backfilled below its start.
 
+### Solana
+
+For finalized Solana history use [ordered readers](chains/solana.md#bounded-historical-ingestion)
+on one `build`. It supports skipped slots and can resume an existing Raw
+dataset. It does not open a lane plan or require a seal.
+
 ## How it works
 
 - `open` writes `.fireparq-ingest/backfill.json` (the dataset's stream

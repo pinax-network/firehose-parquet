@@ -23,6 +23,34 @@ Non-final output (`--final-blocks-only=false`) is described in [Non-final stream
 | Runtime | `--final-blocks-only[=true\|false]` (default `true`), `--dry-run` (decode and map without writing), `--flush-bytes <FLUSH_BYTES>` (compressed file target, `0` disables), `--flush-memory-bytes <FLUSH_MEMORY_BYTES>` (summed mapper estimate), optional `--flush-rows` / `--flush-blocks` / `--flush-interval-secs` / `--flush-idle-secs` (`0` disables rows, interval and idle; the interval applies at the chain head only, [details](#flush-interval-and-catch-up)) |
 | Flush concurrency | `--flush-encode-concurrency` (`FLUSH_ENCODE_CONCURRENCY`, default `2`), `--flush-publish-concurrency` (`FLUSH_PUBLISH_CONCURRENCY`, default `4`, also the local I/O threads), `--flush-inflight-bytes` (`FLUSH_INFLIGHT_BYTES`, default 256 MiB): bounded table work inside each flush ([details](#flush-concurrency)) |
 | Parallel backfill | `--lane-commit-flushes` (`LANE_COMMIT_FLUSHES`, default `64`, 1-256): flushes a [backfill lane](parallel-backfill.md#how-it-works) commits to the Delta logs together; every other `build` commits each flush |
+| Solana readers | `--solana-readers` (`SOLANA_READERS`, default `1`, range 1–16) and `--solana-reader-slots` (`SOLANA_READER_SLOTS`, default `512`, range 1–65,536) control concurrent Firehose reads for [bounded history](#solana-readers). |
+
+## Solana readers
+
+Use `--solana-readers 2` to fetch adjacent slot ranges concurrently during a
+finalized `build` on `solana-mainnet-beta`. One writer accepts blocks in slot
+order, checks parent slots and hashes across ranges and owns the checkpoint.
+The range size counts slots, including skipped slots. Only produced blocks
+contribute rows. Keep the exclusive stop one past a known produced slot.
+
+Multiple readers require explicit `--start-block` and `--stop-block` and
+the endpoint must identify itself as `solana-mainnet-beta`. Use
+`--block-type solana` or the default `auto`. The mode excludes `--dry-run`,
+`--cursor-override`, non-final streams and `backfill open`. Leave the reader
+count at one for live ingestion. With one reader the slot setting has no effect.
+
+The count is an upper bound on simultaneous requests. Each reader queues
+at most 128 blocks and has an equal share of a 256 MiB queue budget. Its
+gRPC message limit is the smaller of that share and `--grpc-max-message-bytes`.
+At 16 readers the per-message limit is 16 MiB. Reduce the reader count
+if a response is too large. Decoding, HTTP/2 windows, mapper state and
+flushes require additional memory.
+
+Start with two readers and measure elapsed time, peak memory, retry counts
+and durable progress for the same finalized slots. Larger ranges amortize
+request overhead. A range with too few windows cannot use every reader.
+Respect the provider's concurrent stream allowance. See the
+[bounded example and resume rules](chains/solana.md#bounded-historical-ingestion).
 
 ## Network aliases
 
