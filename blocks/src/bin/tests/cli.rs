@@ -312,6 +312,94 @@ fn only_evm_forbids_reduced_detail_or_filtering_failures() {
 }
 
 #[test]
+fn solana_reader_cli_defaults_limits_and_environment() {
+    let Some(Commands::Build(defaults)) = Cli::parse_from(["fireparq", "build"]).command else {
+        panic!("expected build");
+    };
+    assert_eq!(defaults.solana_readers, 1);
+    assert_eq!(defaults.solana_reader_slots, 512);
+    validate_solana_reader_request(&defaults, Some(ChainKind::Evm), false).unwrap();
+    validate_solana_reader_endpoint(&defaults, &None).unwrap();
+
+    let command = Cli::command();
+    let build = command.find_subcommand("build").unwrap();
+    for (flag, env, max) in [
+        ("solana-readers", "SOLANA_READERS", 16),
+        ("solana-reader-slots", "SOLANA_READER_SLOTS", 65_536),
+    ] {
+        let arg = build
+            .get_arguments()
+            .find(|arg| arg.get_long() == Some(flag))
+            .unwrap();
+        assert_eq!(arg.get_env().unwrap(), std::ffi::OsStr::new(env));
+        for n in [0, 1, max, max + 1] {
+            let option = format!("--{flag}={n}");
+            assert_eq!(
+                Cli::try_parse_from(["fireparq", "build", &option]).is_ok(),
+                (1..=max).contains(&n),
+                "{option}"
+            );
+        }
+    }
+}
+
+#[test]
+fn multiple_solana_readers_require_a_bounded_finalized_build_on_mainnet() {
+    let Some(Commands::Build(build)) = Cli::parse_from([
+        "fireparq",
+        "build",
+        "--network",
+        "solana-mainnet-beta",
+        "--solana-readers",
+        "2",
+        "--solana-reader-slots",
+        "16",
+        "--start-block",
+        "100",
+        "--stop-block",
+        "200",
+        "--without-votes",
+        "--include-failed-transactions",
+    ])
+    .command
+    else {
+        panic!("expected build");
+    };
+    assert_eq!((build.solana_readers, build.solana_reader_slots), (2, 16));
+    validate_solana_reader_request(&build, None, true).unwrap();
+    validate_solana_reader_request(&build, Some(ChainKind::Solana), true).unwrap();
+    assert!(validate_solana_reader_request(&build, Some(ChainKind::Evm), true).is_err());
+    assert!(validate_solana_reader_request(&build, None, false).is_err());
+    let endpoint = endpoint_info_named("solana-mainnet-beta");
+    validate_solana_reader_endpoint(&build, &endpoint).unwrap();
+    let mut other = endpoint_info_named("solana-devnet");
+    other
+        .as_mut()
+        .unwrap()
+        .chain_name_aliases
+        .push("solana-mainnet-beta".into());
+    assert!(validate_solana_reader_endpoint(&build, &other).is_err());
+    assert!(validate_solana_reader_endpoint(&build, &None).is_err());
+
+    let reject = |change: fn(&mut BuildArgs)| {
+        let mut args = build.clone();
+        change(&mut args);
+        assert!(validate_solana_reader_request(&args, None, true).is_err());
+    };
+    reject(|args| args.common.start_block = None);
+    reject(|args| args.common.stop_block = None);
+    reject(|args| args.common.stop_block = Some(100));
+    reject(|args| args.common.stop_block = Some(u64::MAX));
+    reject(|args| args.common.final_blocks_only = false);
+    reject(|args| args.common.dry_run = true);
+    reject(|args| args.cursor_override = true);
+    reject(|args| {
+        args.network = Some("mainnet".into());
+        args.common.endpoint = None;
+    });
+}
+
+#[test]
 fn test_build_subcommand_parses_with_votes_for_solana() {
     let cli = Cli::parse_from([
         "fireparq",

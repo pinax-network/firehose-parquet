@@ -15,6 +15,12 @@ monotonic time since the last valid message, so historical backfills can be
 ready even when block timestamps are old. Disconnects and stream completion
 make readiness false. Liveness stays true through final file publication and
 cursor persistence.
+With [parallel Solana reads](cli.md#solana-readers), readiness and block
+timestamps follow delivery to the ordered writer. Fetching a later range
+cannot refresh readiness. An individual reconnect counts in the gRPC
+metrics. The logical stream can stay ready during that retry until the
+freshness timeout expires. Check the durable cursor for progress.
+
 Readiness establishes recent stream activity; it does not prove forward block
 progress, chain-head agreement or crash/replay safety.
 

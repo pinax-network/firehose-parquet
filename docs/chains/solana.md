@@ -56,7 +56,8 @@ before choosing a source root.
 
 ### Bounded historical ingestion
 
-Use a single protected writer. Parallel backfill lanes require every height.
+Use one protected writer. It can fetch multiple slot ranges concurrently.
+The independent writers in `backfill open` require every height.
 For finalized `solana-mainnet-beta`, ingestion checks the parent slot and ID
 against the last accepted event, including after a restart. The first
 produced slot may follow the requested start if its parent predates that
@@ -72,6 +73,32 @@ fireparq build --network solana-mainnet-beta --block-type solana \
   --start-block 0 --stop-block 2048 --final-blocks-only=true \
   --without-votes --include-failed-transactions --output /data/solana-raw
 ```
+
+To run two readers against a small historical range with skipped slots,
+use a fresh local output directory. Slot 58,459,712 is produced.
+
+```sh
+fireparq build --network solana-mainnet-beta --block-type solana \
+  --start-block 58456801 --stop-block 58459713 --final-blocks-only=true \
+  --without-votes --include-failed-transactions --flush-blocks 512 \
+  --solana-readers 2 --solana-reader-slots 512 --output ./solana-sample
+```
+
+The [reader controls](../cli.md#solana-readers) affect transport only.
+Each request covers a half-open slot range. Later ranges can arrive first.
+The writer processes them in order and checks the next produced block against
+the last accepted slot and hash, even across wholly empty ranges. A clean
+interior close cannot prove coverage on its own. If a produced block was
+lost, the next parent check or the final stop check fails. The writer keeps
+one last-known-time anchor across these boundaries, so a missing timestamp
+stays null and a reversal across UTC midnight preserves the source date.
+
+Reader retries use that request's last cursor. A restart discards fetched
+but uncommitted data and starts with the recovered writer cursor. Change
+reader count or range size between runs without changing the original start,
+root, endpoint or filters. A bounded run needs a known produced last slot.
+Return to one reader and omit the stop to follow the live chain. Always stop
+the previous writer and verify ownership release before starting another.
 
 Repeating the same completed bound is a no-op. A missing final slot leaves a
 durable prefix and an unsuccessful command. See [resume semantics](../cursor-and-resume.md#start-and-stop-blocks).

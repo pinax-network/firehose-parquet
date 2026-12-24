@@ -21,6 +21,7 @@ impl ResolvedEndpoint {
         lanes: bool,
     ) -> Result<Option<Self>> {
         let mut block_type = parse_requested_block_type(&args.block_type)?;
+        validate_solana_reader_request(args, block_type, lanes)?;
         validate_evm_build(args, block_type)?;
         // Refuse before any endpoint or storage access, so a new root behaves
         // like every later run instead of silently ignoring the flag once.
@@ -84,6 +85,7 @@ impl ResolvedEndpoint {
             Err(error) => return Err(error),
         };
         debug!(endpoint_info = ?endpoint_info, "fetched endpoint metadata");
+        validate_solana_reader_endpoint(args, &endpoint_info)?;
 
         // --output is the dataset root, with any {chain} expanded to the
         // endpoint's chain_name. The cursor mirror, authority, ownership and

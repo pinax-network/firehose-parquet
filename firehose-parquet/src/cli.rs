@@ -527,6 +527,30 @@ pub struct BuildArgs {
     )]
     pub block_type: String,
 
+    /// Concurrent Firehose readers for a bounded, finalized Solana mainnet
+    /// build (1-16). One writer commits the blocks in slot order.
+    #[arg(
+        long,
+        env = "SOLANA_READERS",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u8).range(1..=16),
+        hide_env_values = true,
+        help_heading = "Block Range"
+    )]
+    pub solana_readers: u8,
+
+    /// Slots per Firehose request with multiple Solana readers (1-65536).
+    /// The range includes skipped slots.
+    #[arg(
+        long,
+        env = "SOLANA_READER_SLOTS",
+        default_value_t = 512,
+        value_parser = clap::value_parser!(u64).range(1..=65_536),
+        hide_env_values = true,
+        help_heading = "Block Range"
+    )]
+    pub solana_reader_slots: u64,
+
     /// Disable extended detail where supported. EVM requires Extended blocks.
     #[arg(
         long,

@@ -15,6 +15,8 @@ pub use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 mod auth_tests;
 mod backoff;
+mod ordered;
+pub use ordered::SolanaReaders;
 #[cfg(test)]
 mod transport_tests;
 
@@ -316,6 +318,27 @@ impl FirehoseClient {
         handler: &mut H,
     ) -> Result<()> {
         let _activity = self.metrics.as_ref().map(PipelineMetrics::begin_stream);
+        self.stream_range(
+            initial_cursor,
+            shutdown,
+            quiet_after,
+            handler,
+            ReadMode::Direct,
+            None,
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn stream_range<H: StreamHandler>(
+        &self,
+        initial_cursor: Option<String>,
+        shutdown: &CancellationToken,
+        quiet_after: Option<Duration>,
+        handler: &mut H,
+        mode: ReadMode,
+        mut reusable: Option<Channel>,
+    ) -> Result<Channel> {
         let mut cursor = initial_cursor;
         // A timeout of 0 means disabled.
         let stream_idle_timeout = self
@@ -342,7 +365,14 @@ impl FirehoseClient {
             }
             let mut blocks_this_connection = 0u64;
             let mut received_message = false;
-            let connected = quiet.await_unless_shutdown(shutdown, handler, self.connect());
+            // Reuse the HTTP/2 connection of a completed range once. A
+            // failed request still reconnects with a fresh channel.
+            let connected = quiet.await_unless_shutdown(shutdown, handler, async {
+                match reusable.take() {
+                    Some(channel) => Ok(channel),
+                    None => self.connect().await,
+                }
+            });
             let channel = match connected.await? {
                 Ok(ch) => ch,
                 Err(e) => {
@@ -353,7 +383,7 @@ impl FirehoseClient {
                         retry_in = ?wait,
                         "connection failed, retrying"
                     );
-                    self.record_reconnect_metric();
+                    self.record_reconnect_metric(mode);
                     let backoff = tokio::time::sleep(wait);
                     quiet
                         .await_unless_shutdown(shutdown, handler, backoff)
@@ -362,7 +392,7 @@ impl FirehoseClient {
                 }
             };
 
-            let mut client = self.stream_client(channel);
+            let mut client = self.stream_client(channel.clone());
 
             let start_block_num = match &cursor {
                 Some(_) => self.config.start_block.unwrap_or(0) as i64,
@@ -393,7 +423,7 @@ impl FirehoseClient {
                         retry_in = ?wait,
                         "Blocks RPC failed, will retry"
                     );
-                    self.record_reconnect_metric();
+                    self.record_reconnect_metric(mode);
                     let backoff = tokio::time::sleep(wait);
                     quiet
                         .await_unless_shutdown(shutdown, handler, backoff)
@@ -431,7 +461,7 @@ impl FirehoseClient {
                             reconnect.record_progress();
                         }
                         let new_cursor = resp.cursor.clone();
-                        debug!(cursor = %new_cursor, step = ?resp.step, "received response");
+                        debug!(step = ?resp.step, "received response");
 
                         let fork_step = if self.config.final_blocks_only {
                             None
@@ -447,7 +477,9 @@ impl FirehoseClient {
                         let metadata = resp.metadata.as_ref().ok_or_else(|| anyhow::anyhow!(
                             "Firehose response is missing block metadata; cannot safely identify or checkpoint this block"))?;
                         let identity = checked_block_identity(metadata, fork_step)?;
-                        if let Some(metrics) = &self.metrics {
+                        if let Some(metrics) =
+                            self.metrics.as_ref().filter(|_| mode == ReadMode::Direct)
+                        {
                             metrics.record_stream_message(metadata.time.as_ref().map(|time| {
                                 time.seconds as f64 + f64::from(time.nanos) / 1_000_000_000.0
                             }));
@@ -487,6 +519,10 @@ impl FirehoseClient {
                         cursor = Some(new_cursor.clone());
                         quiet.restart();
                     }
+                    // An interior Solana range may end in skipped slots or be
+                    // entirely empty. The next produced block must extend the
+                    // ordered prefix. Only the outer stop needs an end probe.
+                    Ok(None) if mode == ReadMode::Interior => return Ok(channel),
                     Ok(None) => {
                         let stop_block = self.config.stop_block;
                         match clean_end_action(
@@ -497,7 +533,7 @@ impl FirehoseClient {
                         ) {
                             CleanEndAction::Complete => {
                                 info!("stream ended (stop block reached)");
-                                return Ok(());
+                                return Ok(channel);
                             }
                             CleanEndAction::Exhausted => {
                                 // The caller checks whether the range is complete.
@@ -506,7 +542,7 @@ impl FirehoseClient {
                                     stop_block = ?stop_block,
                                     "resumed stream ended without new blocks; the server has no more blocks before the stop block"
                                 );
-                                return Ok(());
+                                return Ok(channel);
                             }
                             CleanEndAction::Reconnect => {
                                 if stop_block.is_some() {
@@ -546,7 +582,7 @@ impl FirehoseClient {
                 }
             };
 
-            self.record_reconnect_metric();
+            self.record_reconnect_metric(mode);
             let wait = match session_end {
                 // A quiet stream is not a failure (e.g. slow block times).
                 SessionEnd::Idle => reconnect.next_delay(),
@@ -564,9 +600,11 @@ impl FirehoseClient {
         }
     }
 
-    fn record_reconnect_metric(&self) {
+    fn record_reconnect_metric(&self, mode: ReadMode) {
         if let Some(ref m) = self.metrics {
-            m.stream_disconnected();
+            if mode == ReadMode::Direct {
+                m.stream_disconnected();
+            }
             m.grpc_reconnects_total.inc();
             m.errors_total
                 .get_or_create(&crate::metrics::ErrorLabels {
@@ -709,6 +747,13 @@ impl QuietPeriod {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Direct,
+    Interior,
+    Last,
 }
 
 /// How a streaming session ended without finishing the run.

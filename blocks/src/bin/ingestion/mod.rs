@@ -212,6 +212,14 @@ async fn run_owned(
         return Ok(());
     }
 
+    let position = if args.solana_readers > 1 {
+        session
+            .as_ref()
+            .and_then(|s| s.resume_position())
+            .map(|(slot, cursor)| (slot, cursor.to_owned()))
+    } else {
+        None
+    };
     let mut runtime = runtime::IngestionRuntime::new(
         args,
         &setup,
@@ -220,16 +228,31 @@ async fn run_owned(
         &pipeline_metrics,
         shutdown,
     )?;
-    let resume_cursor = runtime.resume_cursor();
     let quiet_after = setup.config.flush_idle_secs.map(Duration::from_secs);
-    let stream_result = client
-        .stream_blocks_with_quiet(
-            resume_cursor,
-            shutdown,
-            quiet_after,
-            &mut RuntimeHandler(&mut runtime),
-        )
-        .await;
+    let stream_result = if args.solana_readers > 1 {
+        let readers = firehose_parquet::grpc::SolanaReaders {
+            count: args.solana_readers,
+            slots: args.solana_reader_slots,
+        };
+        client
+            .stream_solana_ranges(
+                readers,
+                position,
+                shutdown,
+                quiet_after,
+                &mut RuntimeHandler(&mut runtime),
+            )
+            .await
+    } else {
+        client
+            .stream_blocks_with_quiet(
+                runtime.resume_cursor(),
+                shutdown,
+                quiet_after,
+                &mut RuntimeHandler(&mut runtime),
+            )
+            .await
+    };
     // All synchronous writes have resolved when `finish` returns; the caller
     // decides what happens to ownership.
     let result = runtime.finish(stream_result).await;
