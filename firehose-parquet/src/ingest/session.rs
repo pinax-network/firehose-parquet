@@ -303,8 +303,10 @@ pub struct IngestionSession<'a> {
     delta_types: DeltaTypes,
     failed: bool,
     metrics: Option<&'a PipelineMetrics>,
-    /// A backfill lane (#725), which takes every height of its range.
-    lane: bool,
+    /// Dense backfills require a row for every height. Sparse ones bind
+    /// both boundaries, then verify every parent during receive and seal.
+    dense_lane: bool,
+    solana_boundary: Option<super::backfill::solana::Boundary>,
 }
 
 impl<'a> IngestionSession<'a> {
@@ -436,7 +438,10 @@ impl<'a> IngestionSession<'a> {
             delta_store(&expected.output, ownership)?,
             identity,
             delta_columns,
-            authority.checkpoint.ordinal == 0,
+            authority.checkpoint.ordinal == 0
+                && !backfill
+                    .as_ref()
+                    .is_some_and(|p| p.descriptor.family == BlockFamily::Solana),
             config.flush_concurrency.publications,
             &created,
         )
@@ -498,7 +503,13 @@ impl<'a> IngestionSession<'a> {
             delta_types,
             failed: false,
             metrics,
-            lane: config.backfill_lane.is_some(),
+            dense_lane: config.backfill_lane.is_some()
+                && backfill
+                    .as_ref()
+                    .is_some_and(|p| p.descriptor.family != BlockFamily::Solana),
+            solana_boundary: backfill
+                .as_ref()
+                .and_then(|p| p.boundary(config.stop_block?)),
         })
     }
 
@@ -595,6 +606,28 @@ impl<'a> IngestionSession<'a> {
                 .last_accepted()
                 .filter(|p| p.block_num >= start);
             ensure!(step == 3, "expected a finalized Solana block");
+            if let Some(b) = &self.solana_boundary {
+                ensure!(
+                    (start..b.stop).contains(&identity.block_num),
+                    "Solana block outside planned slot range"
+                );
+                if previous.is_none() {
+                    ensure!(
+                        identity.block_num == b.first
+                            && identity.block_id == b.first_id
+                            && identity.parent_num == b.parent_slot
+                            && identity.parent_id == b.parent_id
+                            && (!b.require_time || identity.timestamp != 0),
+                        "wrong Solana lane start or missing routing time"
+                    );
+                }
+                if identity.block_num == b.stop - 1 {
+                    ensure!(
+                        identity.block_id == b.last_id,
+                        "wrong Solana lane final hash"
+                    );
+                }
+            }
             ensure!(
                 self.frontier.unresolved_events() == 0,
                 "unresolved prior Solana slot"
@@ -660,7 +693,7 @@ impl<'a> IngestionSession<'a> {
             "mapping must resolve received envelopes in order"
         );
         let event = self.frontier.received(ordinal)?.clone();
-        if self.lane {
+        if self.dense_lane {
             // Mapping resolves in order, so the frontier's last event is this
             // one's predecessor. A later first block or a skipped height
             // could not be told from lost blocks when the lanes are sealed.

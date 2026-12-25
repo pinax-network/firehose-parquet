@@ -75,20 +75,45 @@ impl<'a> TransactionStateStore<'a> {
     pub async fn create_backfill_plan(&self, plan: &BackfillPlan) -> Result<()> {
         plan.validate()?;
         let observed = self.load().await?;
-        if observed.authority.is_some() || observed.pending.is_some() {
+        if observed.pending.is_some()
+            || plan.sealed(observed.authority.as_ref().map(|s| &s.payload))?
+        {
             bail!("ingestion state already exists; a backfill cannot be opened over it");
         }
         self.create(ControlKey::Backfill, plan).await?;
         Ok(())
     }
 
-    /// Whether the dataset root has an authority: an ordinary dataset, or a
-    /// backfill that was sealed.
-    pub async fn has_authority(&self) -> Result<bool> {
-        Ok(self
-            .read::<serde_json::Value>(ControlKey::State)
-            .await?
-            .is_some())
+    /// Publish a verified sparse seal exactly once. A frozen prefix stays
+    /// authoritative until its version is conditionally replaced here.
+    pub(super) async fn install_solana_seal(
+        &self,
+        plan: &BackfillPlan,
+        next: AuthorityState,
+    ) -> Result<()> {
+        next.validate()?;
+        let observed = self.load().await?;
+        let current = observed.authority.as_ref().map(|s| &s.payload);
+        if plan.descriptor != next.descriptor
+            || next.checkpoint.completed_stop != Some(plan.stop)
+            || next.checkpoint.event.as_ref().map(|e| e.block_num) != Some(plan.stop - 1)
+            || observed.pending.is_some()
+            || plan.sealed(current)?
+            || self.backfill_plan().await?.as_ref() != Some(plan)
+        {
+            bail!("Solana plan or frozen authority changed before sealing")
+        }
+        if let Some(old) = observed.authority {
+            if next.checkpoint.previous.as_ref() != Some(&old.payload.checkpoint.id)
+                || next.checkpoint.ordinal <= old.payload.checkpoint.ordinal
+            {
+                bail!("Solana seal does not extend the frozen prefix");
+            }
+            self.replace(ControlKey::State, &old.version, &next).await?;
+        } else {
+            self.install_sealed(next).await?;
+        }
+        Ok(())
     }
 
     /// Seals a parallel backfill: the dataset's first authority, already

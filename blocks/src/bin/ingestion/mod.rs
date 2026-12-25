@@ -109,7 +109,7 @@ pub(super) async fn run_ingestion(args: &BuildArgs, global: &GlobalArgs) -> Resu
 
 /// `fireparq backfill open`: the `build` setup up to the mapper's table
 /// inventory, then the backfill plan and the empty tables instead of a
-/// session. Nothing is streamed.
+/// session. Solana plans probe finalized block boundaries before opening.
 pub(super) async fn run_backfill_open(
     args: &firehose_parquet::backfill::BackfillOpenArgs,
     global: &GlobalArgs,
@@ -135,6 +135,16 @@ pub(super) async fn run_backfill_open(
         let setup = setup::IngestionSetup::resolve(build, endpoint, Some(&ownership)).await?;
         let mut state = runtime::MapperState::new(build, &setup)?;
         let semantics = state.semantics(&setup)?;
+        if args.solana_slot_lanes {
+            return firehose_parquet::ingest::open_solana_backfill(
+                &setup.config,
+                semantics,
+                &ownership,
+                args.lane_blocks,
+                args.solana_resume_after,
+            )
+            .await;
+        }
         firehose_parquet::ingest::open_backfill(
             &setup.config,
             semantics,

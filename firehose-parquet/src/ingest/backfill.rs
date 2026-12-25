@@ -1,4 +1,4 @@
-//! Parallel backfill of a new dataset (#725).
+//! Parallel backfill of a new dataset (#725) or an existing Solana prefix.
 //!
 //! A dataset has one ingestion lane, so its history is otherwise written by
 //! one sequential `build`. A backfill splits a bounded range into fixed,
@@ -18,8 +18,11 @@
 //!    authority: the whole range accepted, ending at the last lane's final
 //!    event. From then on the root is an ordinary single-stream dataset.
 //!
-//! Lanes are S3 only, final-only, and for families whose rows are routed by
-//! their own block time (not Solana's last-known time).
+//! Dense lanes require per-block routing. Solana slot lanes pin actual
+//! produced boundaries and may freeze an existing, settled Raw v1 prefix.
+//! Both modes require S3 and final blocks.
+
+pub(crate) mod solana;
 
 use anyhow::{bail, ensure, Context, Result};
 use futures::StreamExt;
@@ -67,6 +70,8 @@ pub struct BackfillPlan {
     pub stop: u64,
     /// Blocks per lane; the last lane may be shorter.
     pub lane_blocks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solana: Option<solana::SolanaPlan>,
 }
 
 impl BackfillPlan {
@@ -76,6 +81,7 @@ impl BackfillPlan {
             descriptor,
             stop,
             lane_blocks,
+            solana: None,
         };
         plan.validate()?;
         Ok(plan)
@@ -83,7 +89,7 @@ impl BackfillPlan {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.format_version == FORMAT_VERSION,
+            self.format_version == FORMAT_VERSION || self.solana.is_some(),
             "unsupported backfill plan version"
         );
         self.descriptor.validate()?;
@@ -95,8 +101,13 @@ impl BackfillPlan {
             self.descriptor.final_blocks_only,
             "a parallel backfill requires a final-only stream (--final-blocks-only)"
         );
+        if let Some(plan) = &self.solana {
+            ensure!(self.lane_blocks > 0, "invalid target lane width");
+            return plan.validate(self);
+        }
         ensure!(
-            self.descriptor.routing_policy == RoutingPolicy::GenesisLookaheadV1,
+            self.descriptor.routing_policy == RoutingPolicy::GenesisLookaheadV1
+                && self.descriptor.family != super::state::BlockFamily::Solana,
             "a parallel backfill is not supported for this block family: its rows are routed \
              by the previous block's time, which a lane starting mid-chain does not have"
         );
@@ -113,17 +124,32 @@ impl BackfillPlan {
     }
 
     pub fn start(&self) -> u64 {
-        self.descriptor.origin_start
+        self.solana
+            .as_ref()
+            .and_then(|p| p.base.as_ref())
+            .map_or(self.descriptor.origin_start, |b| b.slot.saturating_add(1))
     }
 
     pub fn lane_count(&self) -> u64 {
-        (self.stop - self.start()).div_ceil(self.lane_blocks)
+        self.solana.as_ref().map_or_else(
+            || (self.stop - self.start()).div_ceil(self.lane_blocks),
+            |p| p.lanes.len() as u64,
+        )
     }
 
     /// Every lane as `[start, stop)`, in block order: adjacent, disjoint and
     /// covering the whole range.
     pub fn lanes(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         (0..self.lane_count()).map(|index| {
+            if let Some(plan) = &self.solana {
+                let i = index as usize;
+                let start = if i == 0 {
+                    self.start()
+                } else {
+                    plan.lanes[i - 1].stop
+                };
+                return (start, plan.lanes[i].stop);
+            }
             let start = self.start() + index * self.lane_blocks;
             (start, self.stop.min(start.saturating_add(self.lane_blocks)))
         })
@@ -131,6 +157,9 @@ impl BackfillPlan {
 
     /// Whether `[start, stop)` is exactly one planned lane.
     pub fn has_lane(&self, start: u64, stop: u64) -> bool {
+        if self.solana.is_some() {
+            return self.lanes().any(|pair| pair == (start, stop));
+        }
         start >= self.start()
             && start < self.stop
             && (start - self.start()).is_multiple_of(self.lane_blocks)
@@ -138,6 +167,14 @@ impl BackfillPlan {
     }
 
     fn require_lane(&self, start: u64, stop: u64) -> Result<()> {
+        if self.solana.is_some() {
+            ensure!(
+                self.has_lane(start, stop),
+                "slots {start}..{stop} do not match a planned Solana lane. \
+                 Use the exact ranges from backfill slot-ranges"
+            );
+            return Ok(());
+        }
         ensure!(
             self.has_lane(start, stop),
             "blocks {start}..{stop} are not a lane of this dataset's backfill, which covers \
@@ -230,7 +267,13 @@ async fn read_plan(store: &dyn ObjectStore, prefix: &str) -> Result<Option<Backf
     Ok(plan)
 }
 
-async fn root_has_authority(store: &dyn ObjectStore, prefix: &str) -> Result<bool> {
+async fn is_sealed(store: &dyn ObjectStore, prefix: &str, plan: &BackfillPlan) -> Result<bool> {
+    if plan.solana.is_some() {
+        let authority =
+            read_control::<AuthorityState>(store, &control_directory(prefix), ControlKey::State)
+                .await?;
+        return plan.sealed(authority.as_ref());
+    }
     Ok(
         read_control::<serde_json::Value>(store, &control_directory(prefix), ControlKey::State)
             .await?
@@ -241,7 +284,7 @@ async fn root_has_authority(store: &dyn ObjectStore, prefix: &str) -> Result<boo
 /// Before ownership: whether this `build` fills a lane of an open backfill.
 ///
 /// Reads the root's plan and authority without an owner. With a plan and no
-/// authority the backfill is not sealed: the request must be exactly one
+/// authority (or with a frozen Solana prefix) the backfill is not sealed: the request must be exactly one
 /// planned lane, which is then recorded in `config` (a lane has no cursor
 /// mirror), and any other `build` is refused. Without a plan, or once
 /// sealed, the root is an ordinary dataset and nothing changes.
@@ -258,7 +301,7 @@ pub async fn enter_backfill_lane(config: &mut Config) -> Result<Option<(u64, u64
     let Some(plan) = read_plan(&store, &prefix).await? else {
         return Ok(None);
     };
-    if root_has_authority(&store, &prefix).await? {
+    if is_sealed(&store, &prefix, &plan).await? {
         return Ok(None);
     }
     let (Some(start), Some(stop)) = (config.start_block, config.stop_block) else {
@@ -295,9 +338,18 @@ pub(super) async fn session_plan(
     let root = TransactionStateStore::s3_dataset_root(prefix, owner)?;
     match (config.backfill_lane, owner.lane()) {
         (None, None) => {
-            // Only a dataset being created can sit on an unsealed backfill.
-            if creating && root.backfill_plan().await?.is_some() {
-                bail!("{UNSEALED}");
+            // Recheck under ownership. A slot plan can freeze existing state
+            // between the initial unowned read and acquiring the root.
+            if creating || expected.family == super::state::BlockFamily::Solana {
+                if let Some(plan) = root.backfill_plan().await? {
+                    ensure!(
+                        !creating
+                            && plan.sealed(
+                                root.load().await?.authority.as_ref().map(|s| &s.payload)
+                            )?,
+                        "{UNSEALED}"
+                    );
+                }
             }
             Ok(None)
         }
@@ -315,7 +367,7 @@ pub(super) async fn session_plan(
                 .await?
                 .context("no parallel backfill is open at this dataset root")?;
             ensure!(
-                !root.has_authority().await?,
+                !plan.sealed(root.load().await?.authority.as_ref().map(|s| &s.payload))?,
                 "this dataset's backfill is sealed; its lanes are complete"
             );
             plan.require_lane(start, stop)?;
@@ -356,6 +408,40 @@ pub async fn open_backfill(
     ownership: &DatasetOwnership,
     lane_blocks: u64,
 ) -> Result<BackfillOpened> {
+    open_planned(config, mapper, ownership, lane_blocks, Layout::Dense).await
+}
+
+/// Discover sparse cuts on finalized mainnet, optionally freezing an existing
+/// prefix at the supplied durable slot. The dataset keeps its original start.
+pub async fn open_solana_backfill(
+    config: &Config,
+    mapper: MapperSemantics,
+    ownership: &DatasetOwnership,
+    lane_blocks: u64,
+    after: Option<u64>,
+) -> Result<BackfillOpened> {
+    open_planned(
+        config,
+        mapper,
+        ownership,
+        lane_blocks,
+        Layout::Solana { after },
+    )
+    .await
+}
+
+enum Layout {
+    Dense,
+    Solana { after: Option<u64> },
+}
+
+async fn open_planned(
+    config: &Config,
+    mapper: MapperSemantics,
+    ownership: &DatasetOwnership,
+    lane_blocks: u64,
+    layout: Layout,
+) -> Result<BackfillOpened> {
     ensure!(!config.dry_run, "a backfill cannot be opened in a dry run");
     ensure!(
         config.backfill_lane.is_none(),
@@ -366,10 +452,47 @@ pub async fn open_backfill(
         .context("a backfill needs --stop-block: the exclusive end of the range to fill")?;
     let delta_columns = super::session::delta_columns(&mapper.tables, &mapper.data_schemas)?;
     let expected = super::session::descriptor(config, mapper)?;
-    let plan = BackfillPlan::new(expected.clone(), stop, lane_blocks)?;
+
     let aws = super::session::aws_config(config);
     let _permit = super::session::reserve(&expected.output, ownership)?;
     let states = super::session::states(&expected.output, ownership)?;
+    let existing = states.backfill_plan().await?;
+    let snapshot = states.load().await?;
+    let authority = snapshot.authority.as_ref().map(|a| &a.payload);
+    let plan = match layout {
+        Layout::Dense => BackfillPlan::new(expected.clone(), stop, lane_blocks)?,
+        Layout::Solana { after } => {
+            ensure!(
+                snapshot.pending.is_none(),
+                "finish the pending root flush before planning Solana lanes"
+            );
+            match &existing {
+                Some(saved) => {
+                    ensure!(
+                        saved.descriptor == expected
+                            && saved.lane_blocks == lane_blocks
+                            && saved.stop == stop
+                            && saved.solana.as_ref().is_some_and(|plan| {
+                                plan.base.as_ref().map(|base| base.slot) == after
+                            }),
+                        "a different backfill plan is already installed"
+                    );
+                    saved.clone()
+                }
+                None => {
+                    solana::discover(
+                        config,
+                        expected.clone(),
+                        stop,
+                        lane_blocks,
+                        after,
+                        authority,
+                    )
+                    .await?
+                }
+            }
+        }
+    };
     let opened = |created| BackfillOpened {
         created,
         start: plan.start(),
@@ -377,8 +500,8 @@ pub async fn open_backfill(
         lane_blocks: plan.lane_blocks,
         lanes: plan.lane_count(),
     };
-    let sealed = states.has_authority().await?;
-    let created = match states.backfill_plan().await? {
+    let sealed = plan.sealed(authority)?;
+    let created = match existing {
         Some(existing) => {
             ensure!(
                 existing == plan,
@@ -386,6 +509,43 @@ pub async fn open_backfill(
                  range, lane size or settings; it cannot be changed"
             );
             false
+        }
+        None if plan.solana.is_some() && authority.is_some() => {
+            ensure!(!sealed, "the checkpoint already covers this stop");
+            super::maintenance::validate_ingestion_target(
+                &expected.output,
+                ownership,
+                IngestionTarget::Resume,
+                &ListingStats::default(),
+            )
+            .await?;
+            // Verify the existing tables before freezing. Never initialize
+            // missing tables on top of a partially lost prefix.
+            let tables = crate::delta::commit::DeltaTables::open(
+                super::session::delta_store(&expected.output, ownership)?,
+                crate::delta::DeltaIdentity::of(&expected)?,
+                &delta_columns,
+                false,
+                config.flush_concurrency.publications,
+            )
+            .await?;
+            let service = mirror_service(&expected.mirror, &aws)?;
+            let mirror = ProtectedMirror::new(ownership, &expected.mirror, service.as_ref())?;
+            let base = authority.context("missing resume checkpoint")?;
+            solana::check_progress(&tables, Some(base)).await?;
+            solana::check_prefix(
+                config
+                    .output
+                    .to_str()
+                    .context("output must be UTF-8")?
+                    .trim_end_matches('/'),
+                &aws,
+                base,
+            )
+            .await?;
+            mirror.reconcile(base).await?;
+            states.create_backfill_plan(&plan).await?;
+            return Ok(opened(true));
         }
         None => {
             ensure!(
@@ -412,12 +572,27 @@ pub async fn open_backfill(
     };
     // The plan first, then the tables, with the dataset's identity. An open
     // interrupted between them is completed by opening again, or by the
-    // first lanes, which create a missing table the same way.
+    // first dense lanes. A sparse lane never initializes tables. On a fresh
+    // sparse root an interrupted open may initialize them only before any
+    // lane has been attempted. Later, missing tables mean data loss.
+    let mut can_create = !sealed && authority.is_none();
+    if can_create && !created && plan.solana.is_some() {
+        let StorageIdentity::S3 { bucket, prefix, .. } = &expected.output else {
+            bail!("Solana lanes require S3");
+        };
+        let owner = ownership
+            .remote(bucket)
+            .context("dataset bucket is not owned")?;
+        can_create = inspect_lanes(owner.object_store(), &plan, prefix)
+            .await?
+            .iter()
+            .all(|lane| lane.owner == "absent" && lane.state == LaneState::NotStarted);
+    }
     crate::delta::commit::DeltaTables::open(
         super::session::delta_store(&expected.output, ownership)?,
         crate::delta::DeltaIdentity::of(&expected)?,
         &delta_columns,
-        !sealed,
+        can_create,
         config.flush_concurrency.publications,
     )
     .await?;
@@ -457,7 +632,7 @@ pub struct LaneReport {
     #[serde(skip)]
     last_event: Option<EventIdentity>,
     #[serde(skip)]
-    unanchored: bool,
+    routing: Option<super::state::TimestampAnchor>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -510,7 +685,7 @@ async fn inspect_lane(
             uncommitted_flushes: 0,
             ordinal: 0,
             last_event: None,
-            unanchored: true,
+            routing: None,
         });
     };
     authority.validate()?;
@@ -528,6 +703,12 @@ async fn inspect_lane(
         && last_block == Some(stop - 1)
         && !pending
         && uncommitted_flushes == 0;
+    if complete {
+        ensure!(
+            checkpoint.routing.anchor.is_some() == plan.solana.is_some(),
+            "unexpected routing anchor for completed lane"
+        );
+    }
     Ok(LaneReport {
         start,
         stop,
@@ -540,7 +721,7 @@ async fn inspect_lane(
         last_block,
         uncommitted_flushes,
         ordinal: checkpoint.ordinal,
-        unanchored: checkpoint.routing.anchor.is_none(),
+        routing: checkpoint.routing.anchor,
         last_event: checkpoint.event,
     })
 }
@@ -571,6 +752,9 @@ pub struct BackfillStatus {
     pub stop: u64,
     pub lane_blocks: u64,
     pub lanes: u64,
+    /// Sparse ranges are selected by the planner, never by width arithmetic.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slot_ranges: Vec<(u64, u64)>,
     pub complete: u64,
     pub running: u64,
     pub stopped: u64,
@@ -589,13 +773,34 @@ pub fn parse_lane(prefix: &str, lane: &str) -> Result<LaneScope> {
     LaneScope::new(prefix, start, stop)
 }
 
+/// Argo dispatch needs just the immutable cuts, independently of how many
+/// workers have started. This path reads two control records even for 4096
+/// ranges. Replayed workers check completion under their own lane owner.
+pub(crate) async fn slot_ranges(path: &str, aws: &AwsConfig) -> Result<Vec<(u64, u64)>> {
+    let path = path.trim_end_matches('/');
+    let (bucket, prefix) = remote(path)?;
+    let store = aws.build_read_client(&bucket)?;
+    let plan = read_plan(&store, &prefix)
+        .await?
+        .context("no parallel backfill was opened at this dataset root")?;
+    ensure!(
+        plan.solana.is_some() && plan.descriptor.output == resolve_output_identity(path, aws)?,
+        "expected a Solana slot plan for this root"
+    );
+    ensure!(
+        !is_sealed(&store, &prefix, &plan).await?,
+        "Solana slot plan is already sealed"
+    );
+    Ok(plan.lanes().collect())
+}
+
 pub async fn backfill_status(path: &str, aws: &AwsConfig) -> Result<BackfillStatus> {
     let (bucket, prefix) = remote(path)?;
     let store: Arc<dyn ObjectStore> = Arc::new(aws.build_read_client(&bucket)?);
     let plan = read_plan(store.as_ref(), &prefix)
         .await?
         .context("no parallel backfill was opened at this dataset root")?;
-    let sealed = root_has_authority(store.as_ref(), &prefix).await?;
+    let sealed = is_sealed(store.as_ref(), &prefix, &plan).await?;
     let reports = inspect_lanes(&store, &plan, &prefix).await?;
     let count = |state| {
         reports
@@ -609,6 +814,11 @@ pub async fn backfill_status(path: &str, aws: &AwsConfig) -> Result<BackfillStat
         stop: plan.stop,
         lane_blocks: plan.lane_blocks,
         lanes: plan.lane_count(),
+        slot_ranges: if plan.solana.is_some() {
+            plan.lanes().collect()
+        } else {
+            vec![]
+        },
         complete: count(LaneState::Complete),
         running: count(LaneState::Running),
         stopped: count(LaneState::Stopped),
@@ -632,20 +842,22 @@ pub struct BackfillSealed {
     pub last_block: u64,
 }
 
-/// Read-only: a refusal unless every lane can be sealed, then the plan's
-/// `[start, stop)`, or `None` when the dataset is already sealed. `seal`
-/// runs it before checking `blocks` and again under the owner.
+/// Refuse incomplete lanes and return the dense range for optional CLI
+/// validation. Already sealed roots and sparse plans return `None`. Sparse
+/// validation always runs under ownership in `seal_owned` before sealing.
 pub async fn seal_preflight(path: &str, aws: &AwsConfig) -> Result<Option<(u64, u64)>> {
     let (bucket, prefix) = remote(path)?;
     let store: Arc<dyn ObjectStore> = Arc::new(aws.build_read_client(&bucket)?);
     let plan = read_plan(store.as_ref(), &prefix)
         .await?
         .context("no parallel backfill was opened at this dataset root")?;
-    if root_has_authority(store.as_ref(), &prefix).await? {
+    if is_sealed(store.as_ref(), &prefix, &plan).await? {
         return Ok(None);
     }
     sealable(&inspect_lanes(&store, &plan, &prefix).await?)?;
-    Ok(Some((plan.start(), plan.stop)))
+    // Only dense plans use the optional CLI height check. Sparse plans
+    // always validate their Delta snapshot under ownership in seal_owned.
+    Ok(plan.solana.is_none().then_some((plan.start(), plan.stop)))
 }
 
 /// The lanes' accepted events in total and the last lane's final event, or a
@@ -654,7 +866,12 @@ fn sealable(reports: &[LaneReport]) -> Result<(u64, EventIdentity)> {
     let blocking: Vec<String> = reports
         .iter()
         .filter(|report| {
-            report.state != LaneState::Complete || report.owner != "released" || !report.unanchored
+            report.state != LaneState::Complete
+                || report.owner != "released"
+                || report
+                    .routing
+                    .as_ref()
+                    .is_some_and(|a| a.provenance == super::state::AnchorProvenance::Lookahead)
         })
         .take(LISTED_LANES)
         .map(|report| {
@@ -686,15 +903,10 @@ fn sealable(reports: &[LaneReport]) -> Result<(u64, EventIdentity)> {
     Ok((ordinal, last))
 }
 
-/// Seals a complete backfill under the bucket's owner: the root gets its
-/// first authority and becomes an ordinary dataset.
-///
-/// Refuses unless every lane is complete with nothing pending and its owner
-/// released, and every table exists with the dataset's identity. It changes
-/// one record, the root's authority, by conditional create. That `blocks`
-/// holds exactly the plan's range, parent-linked across lanes, is
-/// `validate_block_range`'s to check, which the `backfill seal` command runs
-/// first.
+/// Require released, complete lanes and all tables under the bucket owner.
+/// A dense plan has an optional CLI height check. A sparse plan always
+/// verifies its produced chain here, then creates the root authority or
+/// conditionally replaces its exact frozen predecessor.
 pub async fn seal_backfill(path: &str, aws: &AwsConfig) -> Result<BackfillSealed> {
     let (bucket, prefix) = remote(path)?;
     let ownership = DatasetOwnership::acquire(
@@ -735,9 +947,10 @@ pub(super) async fn seal_owned(
         last_block,
     };
     let snapshot = states.load().await?;
-    if let Some(authority) = snapshot.authority {
+    let prior = snapshot.authority.as_ref().map(|a| &a.payload);
+    if plan.sealed(prior)? {
         ensure!(
-            authority.payload.descriptor == plan.descriptor,
+            prior.is_some_and(|s| s.descriptor == plan.descriptor),
             "this dataset root holds another stream than its backfill plan"
         );
         return Ok(report(false, plan.stop - 1));
@@ -761,7 +974,7 @@ pub(super) async fn seal_owned(
         Some(client) => Arc::clone(client),
         None => crate::delta::store::s3_log_client(aws, bucket)?,
     };
-    crate::delta::commit::DeltaTables::open_existing(
+    let tables = crate::delta::commit::DeltaTables::open_existing(
         crate::delta::store::DeltaStore::s3(bucket, prefix, client)?,
         crate::delta::DeltaIdentity::of(&plan.descriptor)?,
         plan.descriptor.tables.keys().map(String::as_str),
@@ -770,9 +983,21 @@ pub(super) async fn seal_owned(
     .await
     .context("checking the dataset's Delta tables before sealing")?;
     let last_block = last_event.block_num;
-    let authority =
-        AuthorityState::sealed(plan.descriptor.clone(), ordinal, last_event, plan.stop)?;
-    states.install_sealed(authority).await?;
+    if plan.solana.is_some() {
+        ensure!(
+            snapshot.pending.is_none(),
+            "frozen root has unfinished work"
+        );
+        solana::check_progress(&tables, prior).await?;
+        let authority =
+            solana::validate_and_join(&plan, path, aws, prior, &reports, ordinal, last_event)
+                .await?;
+        states.install_solana_seal(&plan, authority).await?;
+    } else {
+        let authority =
+            AuthorityState::sealed(plan.descriptor.clone(), ordinal, last_event, plan.stop)?;
+        states.install_sealed(authority).await?;
+    }
     Ok(report(true, last_block))
 }
 

@@ -14,8 +14,9 @@ pub(crate) mod state;
 pub(crate) mod store;
 
 pub use backfill::{
-    backfill_status, enter_backfill_lane, open_backfill, parse_lane, seal_backfill, seal_preflight,
-    BackfillOpened, BackfillPlan, BackfillSealed, BackfillStatus, LaneReport, LaneState,
+    backfill_status, enter_backfill_lane, open_backfill, open_solana_backfill, parse_lane,
+    seal_backfill, seal_preflight, BackfillOpened, BackfillPlan, BackfillSealed, BackfillStatus,
+    LaneReport, LaneState,
 };
 pub use controller::{CommittedFlush, FlushWorkStats};
 pub use session::{
