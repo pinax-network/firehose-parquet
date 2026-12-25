@@ -613,11 +613,12 @@ pub enum Commands {
     /// Inspect recovery state or explicitly release a provider-quiescent S3 owner.
     #[command(subcommand)]
     Recovery(crate::recovery::RecoveryCommands),
-    /// Fill a new dataset's history with parallel writers, then seal it.
+    /// Backfill S3 history with parallel writers, then seal it.
     ///
-    /// `open` plans fixed block ranges (lanes) in an empty S3 root, one
-    /// `build` per lane fills them side by side, and `seal` turns the
-    /// result into an ordinary dataset that `build` continues live.
+    /// Use `open` to plan lanes in an empty root. Solana slot lanes can
+    /// also extend an existing prefix with --solana-resume-after. Run one
+    /// `build` per planned range. After all lanes finish, use `seal` to
+    /// verify the history and return to a single writer.
     #[command(
         subcommand,
         after_long_help = "\

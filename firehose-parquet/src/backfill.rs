@@ -1,4 +1,4 @@
-//! `fireparq backfill`: fill a new dataset's history with parallel writers
+//! `fireparq backfill`: fill S3 history with parallel writers
 //! (#725, [`crate::ingest::backfill`]). `open` runs through the `build`
 //! setup, since it binds the dataset's stream; `seal` and `status` need only
 //! the dataset root and its S3 settings.
@@ -38,7 +38,7 @@ pub enum BackfillCommands {
 pub struct BackfillOpenArgs {
     #[command(flatten)]
     pub build: BuildArgs,
-    /// Blocks per lane. The last lane may be shorter.
+    /// Blocks per lane, or target slot width with --solana-slot-lanes.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help_heading = "Block Range")]
     pub lane_blocks: u64,
     /// Plan finalized Solana Raw v1 lanes near each target slot width.
