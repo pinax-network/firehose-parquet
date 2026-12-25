@@ -128,6 +128,33 @@ The root's own Delta transaction may still refer to the prefix until the
 next ordinary flush. Each lane has a distinct transaction ID. Check the next parent link and fresh progress
 before restoring consumers.
 
+## S3 log reads during a backfill
+
+Opening a long Delta history can create a short burst of requests. The
+kernel prefetches up to 1,000 JSON files per scan, and a worker can open
+several tables at once. Fireparq shares **16 concurrent S3 log object
+reads per process** across all tables and buckets opened through
+[`DeltaStore`](../firehose-parquet/src/delta/store.rs). This applies to
+planning, lane startup, snapshot refresh, validation and seal. Each GET,
+HEAD or checkpoint byte range under `_delta_log/` uses one slot through
+retries and body consumption. A cancelled read returns its slot.
+
+Eight single-process workers allow up to 128 of these reads in flight.
+Listings, Parquet data reads outside the log, writes, local files and
+the separate maintenance client are outside this limit. Idle connections
+can outlive reads. Conditional commit writes still have one attempt.
+Changing the worker count leaves the plan, lane bounds and checkpoints
+unchanged.
+
+Before increasing concurrency, verify the running workers use a build
+with this limit. Measure shared gateway connections, connection and
+pending-request overflows, HTTP 503s and retries during simultaneous
+starts and worker replacement. Check that other jobs remain healthy.
+Compare accepted blocks and transactions per second over equal windows,
+along with startup duration, memory and Delta conflicts. Hold the current
+worker count if the gateway saturates. Adding lanes cannot reduce the
+number of log objects each worker must read.
+
 ## How it works
 
 - `open` writes `.fireparq-ingest/backfill.json` (the dataset's stream
