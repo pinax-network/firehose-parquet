@@ -54,6 +54,20 @@ position before forming any key or comparing creations with trades.
 See [transaction replay](#transaction-replay)
 before choosing a source root.
 
+### Delta writes to S3
+
+The single-owner Solana writer checks each table's Delta log tip before a
+blind append. On an unchanged tip it sends one conditional create and
+remembers the acknowledged version and transaction. This avoids reloading
+the table after each flush. A competing commit goes through delta-rs's
+conflict checks. A lost response stops the write for recovery from the
+log. Child tables still commit before `blocks`.
+
+This is automatic for both bounded and continuous writes. Existing
+checkpoints, filters and table schemas are unchanged. Local files,
+backfill lanes and recovery keep the full Delta commit path. See the
+[append and conflict rules](../design/delta-lake.md#36-solana-s3-appends).
+
 ### Bounded historical ingestion
 
 Use one protected writer. It can fetch multiple slot ranges concurrently.

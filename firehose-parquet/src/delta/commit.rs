@@ -37,6 +37,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use deltalake_core::kernel::transaction::{
@@ -138,16 +139,47 @@ impl CommitHooks<'static> {
 
 struct OpenTable {
     table: DeltaTable,
+    /// Contiguous blind appends acknowledged by this handle since its last
+    /// snapshot. Only the tip matters. A reopen always reads the real log.
+    appended: Option<AppendTip>,
     /// Version of the last checkpoint `_last_checkpoint` names, if any.
     checkpoint: Option<u64>,
     checkpoint_read: Instant,
 }
 
+#[derive(Clone, Copy)]
+struct AppendTip {
+    version: u64,
+    txn: i64,
+}
+
 impl OpenTable {
     fn version(&self) -> Result<u64> {
+        if let Some(tip) = self.appended {
+            return Ok(tip.version);
+        }
         self.table
             .version()
             .context("an opened Delta table has no version")
+    }
+
+    /// If a competing version appears, delta-rs must check it against the
+    /// version we actually own. Loading the latest would skip that check.
+    async fn materialize_appends(&mut self, app_id: &str) -> Result<()> {
+        if let Some(tip) = self.appended {
+            self.table.update_incremental(Some(tip.version)).await?;
+            let snapshot = self.table.snapshot()?;
+            ensure!(
+                snapshot.version() == tip.version
+                    && snapshot
+                        .transaction_version(self.table.log_store().as_ref(), app_id)
+                        .await?
+                        == Some(tip.txn),
+                "the refreshed Delta snapshot does not match the acknowledged append"
+            );
+            self.appended = None;
+        }
+        Ok(())
     }
 
     fn tail_commits(&self) -> Result<u64> {
@@ -380,10 +412,13 @@ impl DeltaTables {
         self.open_table(table)?.tail_commits()
     }
 
-    /// The last `txn` version this stream committed to `table`, read from the
-    /// table's log.
+    /// The last `txn` version this stream committed to `table`, from the
+    /// opened log or this handle's own acknowledged appends.
     pub async fn txn_version(&self, table: &str) -> Result<Option<i64>> {
         let open = self.open_table(table)?;
+        if let Some(tip) = open.appended {
+            return Ok(Some(tip.txn));
+        }
         Ok(open
             .table
             .snapshot()?
@@ -697,6 +732,10 @@ impl DeltaTables {
             metadata: &metadata,
             hooks,
             resolve_from_log,
+            fast_append: self.identity.block_type == "solana"
+                && self.identity.lane.is_none()
+                && !resolve_from_log
+                && matches!(self.store, DeltaStore::Remote { .. }),
         };
         let mut committed = Vec::new();
         for (group, limit) in [(others, concurrency.max(1)), (last, 1)] {
@@ -806,6 +845,7 @@ impl DeltaRebind {
             let checkpoint = read_checkpoint_hint(&table, name).await;
             let open = OpenTable {
                 table,
+                appended: None,
                 checkpoint,
                 checkpoint_read: Instant::now(),
             };
@@ -997,6 +1037,9 @@ struct CommitContext<'c> {
     hooks: &'c CommitHooks<'c>,
     /// Resolve a same-`appId` conflict from the log (roll-forward only).
     resolve_from_log: bool,
+    /// The normal single-owner Solana S3 writer only. Shared backfill
+    /// tables and recovery always use delta-rs's full conflict loop.
+    fast_append: bool,
 }
 
 /// The `txn` version of a transaction whose last accepted ordinal is
@@ -1099,61 +1142,14 @@ async fn commit_table(
         .with_application_transaction(Transaction::new(context.app_id, context.version))
         .with_create_checkpoint(false)
         .with_cleanup_expired_logs(Some(false))
-        .with_max_retries(MAX_COMMIT_ATTEMPTS)
         .with_metadata(context.metadata.clone());
     let operation = DeltaOperation::Write {
         mode: SaveMode::Append,
         partition_by: Some(vec![PARTITION_COLUMN.to_string()]),
         predicate: None,
     };
-    let snapshot = open.table.snapshot().map_err(|error| {
-        definite(anyhow::Error::new(error).context(format!("Delta table `{table}` is not loaded")))
-    })?;
-    let committed = CommitBuilder::from(properties)
-        .with_actions(adds.into_iter().map(Action::Add).collect())
-        .build(Some(snapshot), open.table.log_store(), operation)
-        .await;
-    let (version, retries, found_in_log) = match committed {
-        Ok(finalized) => {
-            let version = finalized.version();
-            let retries = finalized.metrics.num_retries;
-            open.table.state = Some(finalized.snapshot());
-            // The commit landed. A failure to make it durable (local disk) is
-            // not an unresolved remote write.
-            sync_commit(context.store, &table, version, false)
-                .await
-                .map_err(definite)?;
-            (version, retries, false)
-        }
-        Err(error) if context.resolve_from_log && is_same_app(&error) => {
-            // A winning commit of this stream: an earlier commit of this
-            // transaction whose outcome was unknown landed after all. Its
-            // `txn` decides, never a second copy of the part.
-            let version = resolve_from_log(context, open, &table)
-                .await
-                .map_err(|resolution| {
-                    definite(
-                        anyhow::Error::new(error)
-                            .context(format!("committing to the Delta log of table `{table}`"))
-                            .context(format!("{resolution:#}")),
-                    )
-                })?;
-            tracing::info!(
-                table = %table,
-                version,
-                txn = context.version,
-                "a winning commit of this stream already holds the transaction; its outcome was resolved from the Delta log"
-            );
-            (version, 0, true)
-        }
-        Err(error) => {
-            return Err(CommitFailure {
-                unresolved: !is_definite(&error),
-                error: anyhow::Error::new(error)
-                    .context(format!("committing to the Delta log of table `{table}`")),
-            })
-        }
-    };
+    let (version, retries, found_in_log) =
+        append(context, open, &table, adds, properties, operation).await?;
     if open.checkpoint_read.elapsed() >= CHECKPOINT_HINT_REFRESH {
         open.checkpoint = read_checkpoint_hint(&open.table, &table).await;
         open.checkpoint_read = Instant::now();
@@ -1171,6 +1167,124 @@ async fn commit_table(
         error,
     })?;
     Ok(commit)
+}
+
+/// An uncontended, blind S3 append needs the validated table metadata, the
+/// log tip and delta-rs's prepared bytes. Replaying the log to rebuild the
+/// active file set after every successful PUT is unnecessary: our own
+/// add/txn actions cannot change the metadata or the protocol. Keep only
+/// the last acknowledged version and txn until another writer intervenes.
+async fn append(
+    context: &CommitContext<'_>,
+    open: &mut OpenTable,
+    table: &str,
+    adds: Vec<Add>,
+    properties: CommitProperties,
+    operation: DeltaOperation,
+) -> std::result::Result<(u64, u64, bool), CommitFailure> {
+    let definite = |error: anyhow::Error| CommitFailure {
+        error: error.context(format!("committing to the Delta log of table `{table}`")),
+        unresolved: false,
+    };
+    let log = open.table.log_store();
+    let mut lost = 0;
+    if context.fast_append && log.name() == "DefaultLogStore" {
+        let current = open.version().map_err(definite)?;
+        // Discover the tip even with cached appends. In particular an old
+        // handle must never fill a gap left by checkpoint log cleanup.
+        let latest = log
+            .get_latest_version(current)
+            .await
+            .map_err(|e| definite(e.into()))?;
+        if latest < current {
+            return Err(definite(anyhow!(
+                "the Delta log regressed from version {current} to {latest}"
+            )));
+        }
+        if latest == current {
+            let next = current
+                .checked_add(1)
+                .ok_or_else(|| definite(anyhow!("Delta version exhausted")))?;
+            let snapshot = open.table.snapshot().map_err(|e| definite(e.into()))?;
+            let id = Uuid::new_v4();
+            let prepared = CommitBuilder::from(properties.clone())
+                .with_operation_id(id)
+                .with_actions(adds.iter().cloned().map(Action::Add).collect())
+                .build(Some(snapshot), log.clone(), operation.clone())
+                .into_prepared_commit_future()
+                .await
+                .map_err(|e| definite(e.into()))?;
+            match log
+                .write_commit_entry(next, prepared.commit_or_bytes().clone(), id)
+                .await
+            {
+                Ok(()) => {
+                    open.appended = Some(AppendTip {
+                        version: next,
+                        txn: context.version,
+                    });
+                    return Ok((next, 0, false));
+                }
+                // The only retryable outcome is a lost conditional create.
+                // Rebuild exactly through our own tip and let the normal
+                // conflict checker inspect the winner, including its appId.
+                Err(TransactionError::VersionAlreadyExists(_)) => lost = 1,
+                Err(error) => {
+                    return Err(CommitFailure {
+                        unresolved: true,
+                        error: anyhow::Error::new(error)
+                            .context(format!("committing to the Delta log of table `{table}`")),
+                    })
+                }
+            }
+        }
+    }
+    open.materialize_appends(context.app_id)
+        .await
+        .map_err(definite)?;
+    let snapshot = open.table.snapshot().map_err(|error| {
+        definite(anyhow::Error::new(error).context(format!("Delta table `{table}` is not loaded")))
+    })?;
+    let committed = CommitBuilder::from(properties)
+        .with_max_retries(MAX_COMMIT_ATTEMPTS - lost)
+        .with_actions(adds.into_iter().map(Action::Add).collect())
+        .build(Some(snapshot), log, operation)
+        .await;
+    match committed {
+        Ok(finalized) => {
+            let version = finalized.version();
+            let retries = finalized.metrics.num_retries;
+            open.table.state = Some(finalized.snapshot());
+            // The commit landed. A failure to make it durable (local disk) is
+            // not an unresolved remote write.
+            sync_commit(context.store, table, version, false)
+                .await
+                .map_err(definite)?;
+            Ok((version, retries + lost as u64, false))
+        }
+        Err(error) if context.resolve_from_log && is_same_app(&error) => {
+            // A winning commit of this stream: an earlier commit of this
+            // transaction whose outcome was unknown landed after all. Its
+            // `txn` decides, never a second copy of the part.
+            let version = resolve_from_log(context, open, table)
+                .await
+                .map_err(|resolution| {
+                    definite(anyhow::Error::new(error).context(format!("{resolution:#}")))
+                })?;
+            tracing::info!(
+                table = %table,
+                version,
+                txn = context.version,
+                "a winning commit of this stream already holds the transaction; its outcome was resolved from the Delta log"
+            );
+            Ok((version, 0, true))
+        }
+        Err(error) => Err(CommitFailure {
+            unresolved: !is_definite(&error),
+            error: anyhow::Error::new(error)
+                .context(format!("committing to the Delta log of table `{table}`")),
+        }),
+    }
 }
 
 /// After a same-`appId` conflict: reloads `open` and returns its version when
@@ -1300,6 +1414,7 @@ async fn open_or_create(
     let checkpoint = read_checkpoint_hint(&table, name).await;
     Ok(OpenTable {
         table,
+        appended: None,
         checkpoint,
         checkpoint_read: Instant::now(),
     })

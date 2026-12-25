@@ -31,6 +31,7 @@ use crate::delta::store::DeltaStore;
 use crate::delta::{delta_columns, DeltaIdentity};
 
 pub(crate) mod loopback_s3;
+mod solana;
 
 /// 2026-09-25T12:00:00Z in microseconds.
 const NOON: i64 = 1_790_337_600_000_000;

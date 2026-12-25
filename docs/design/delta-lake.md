@@ -586,6 +586,34 @@ a crash in step 4 that lasts until recovery runs. Two guarantees hold:
   OPTIMIZE already removed would, which is why roll-forward is gated by `txn`
   and never by checking whether the path is live.
 
+### 3.6 Solana S3 appends
+
+For single-owner Solana tables on S3, rebuilding a snapshot after every
+blind append adds remote reads to every flush. Fireparq keeps the
+validated snapshot and the last pair of acknowledged log and transaction
+versions in memory. Only successful `add` and `txn` writes by this handle
+can extend the pair. They leave protocol, table metadata and schema
+unchanged. A new process always opens the tables from their logs.
+
+1. Read the latest log version from the known tip through delta-rs. Stop on
+   an unreadable or regressed tip. Keeping this check prevents extending an
+   old in-memory version after log cleanup.
+2. At an unchanged tip, use delta-rs's protocol checks and prepared bytes
+   with the S3 `DefaultLogStore`. Conditionally create exactly the next
+   version. Only a successful response advances the remembered pair.
+3. If another writer has advanced the tip, or wins that conditional create,
+   reload **through the last acknowledged version** and check its `txn`.
+   Loading a later version here could silently skip a competing transaction
+   or metadata change. Let delta-rs check all newer commits and retry safe
+   conflicts within the original attempt budget.
+4. Treat any ambiguous write as unresolved. Use the existing journal and
+   log-based recovery in §3.5. Lanes, recovery, other block families and
+   local disk always use the full commit path.
+
+The [loopback S3 tests](../../firehose-parquet/src/delta/commit/tests/solana.rs)
+cover read counts, reopened rows, metadata and application conflicts, lost
+responses, missing tips and lane isolation.
+
 ## 4. Crash matrix
 
 `L` is the pending transaction's last ordinal. Readers see a table's rows only
