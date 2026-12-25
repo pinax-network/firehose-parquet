@@ -131,7 +131,7 @@ fn sealing_names_the_lanes_that_block_it() {
         uncommitted_flushes: 0,
         ordinal: 4,
         last_event: Some(event(start + 3, 3)),
-        unanchored: true,
+        routing: None,
     };
     let complete = [
         lane(100, LaneState::Complete, "released"),
@@ -186,4 +186,49 @@ fn lanes_are_named_start_dash_stop() {
     for bad in ["104", "108-104", "104-104", "a-b", "104-108-112", "-1-4"] {
         assert!(parse_lane("mainnet", bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn sparse_ranges_bind_parent_hashes_timing_and_the_plan_version() {
+    use super::solana::{Boundary, SolanaPlan};
+    let boundary = |first: u64, parent: u64| Boundary {
+        first,
+        first_id: format!("hash-{first}"),
+        parent_slot: parent,
+        parent_id: format!("hash-{parent}"),
+        stop: first + 1,
+        last_id: format!("hash-{first}"),
+        require_time: first != 100,
+    };
+    let mut plan = BackfillPlan {
+        format_version: solana::VERSION,
+        descriptor: StreamDescriptor {
+            chain: "solana-mainnet-beta".into(),
+            family: crate::ingest::BlockFamily::Solana,
+            routing_policy: RoutingPolicy::SolanaLastKnownV1,
+            bytes_encoding: "base58".into(),
+            ..dataset()
+        },
+        stop: 113,
+        lane_blocks: 4,
+        solana: Some(SolanaPlan {
+            base: None,
+            lanes: vec![boundary(100, 98), boundary(112, 100)],
+        }),
+    };
+    plan.validate().unwrap();
+    assert!(plan.has_lane(101, 113));
+    assert!(!plan.has_lane(112, 113));
+    assert!(!plan.sealed(None).unwrap());
+    let saved = serde_json::to_vec(&plan).unwrap();
+    let restored: BackfillPlan = serde_json::from_slice(&saved).unwrap();
+    assert!(restored == plan);
+    plan.solana.as_mut().unwrap().lanes[1].parent_id = "unlinked".into();
+    assert!(plan.validate().is_err());
+    let mut plan = restored;
+    plan.solana.as_mut().unwrap().lanes[1].require_time = false;
+    assert!(plan.validate().is_err());
+    plan.solana.as_mut().unwrap().lanes[1].require_time = true;
+    plan.format_version = FORMAT_VERSION;
+    assert!(plan.validate().is_err());
 }

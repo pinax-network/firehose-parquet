@@ -547,6 +547,47 @@ impl AuthorityState {
         }
         Ok(())
     }
+    /// Join sparse lanes onto the original prefix, preserving the true
+    /// event count and last-known routing time across the first live flush.
+    pub(crate) fn solana_seal(
+        descriptor: StreamDescriptor,
+        base: Option<&Self>,
+        ordinal: u64,
+        event: EventIdentity,
+        anchor: TimestampAnchor,
+        stop: u64,
+    ) -> Result<Self> {
+        ensure!(
+            descriptor.routing_policy == RoutingPolicy::SolanaLastKnownV1
+                && stop > descriptor.origin_start
+                && event.block_num == stop - 1
+                && event.fork_step == 3,
+            "invalid Solana seal boundary"
+        );
+        let mut next = match base {
+            Some(state) => {
+                ensure!(
+                    state.descriptor == descriptor && state.deferred.is_empty(),
+                    "wrong frozen prefix"
+                );
+                state.clone()
+            }
+            None => Self::initial(descriptor)?,
+        };
+        let head = &mut next.checkpoint;
+        ensure!(
+            ordinal > head.ordinal && head.completed_stop.is_none_or(|s| s < stop),
+            "seal must advance the checkpoint"
+        );
+        head.previous = Some(head.id.clone());
+        head.ordinal = ordinal;
+        head.event = Some(event);
+        head.routing.anchor = Some(anchor);
+        head.completed_stop = Some(stop);
+        head.id = head.identity(&next.descriptor.id()?)?;
+        next.validate()?;
+        Ok(next)
+    }
     /// The authority of a dataset sealed from a complete parallel backfill
     /// ([`super::backfill`]): everything from the stream's start up to `stop`
     /// is accepted and complete, ending at the last lane's final `event`,

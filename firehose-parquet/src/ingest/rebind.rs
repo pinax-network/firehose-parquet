@@ -295,6 +295,14 @@ pub(crate) async fn rebind_owned(
          recover {from}`, then copy the dataset again"
     );
     let current = &authority.payload;
+    if current.descriptor.family == super::state::BlockFamily::Solana {
+        if let Some(plan) = states.backfill_plan().await? {
+            ensure!(
+                plan.sealed(Some(current))?,
+                "seal the Solana plan before rebind"
+            );
+        }
+    }
     let ordinal = current.checkpoint.ordinal;
     let rebound_now = current.descriptor.output != target.identity;
     let (previous, next) = if rebound_now {

@@ -70,8 +70,8 @@ backfill lanes and recovery keep the full Delta commit path. See the
 
 ### Bounded historical ingestion
 
-Use one protected writer. It can fetch multiple slot ranges concurrently.
-The independent writers in `backfill open` require every height.
+One protected writer can fetch multiple slot ranges concurrently.
+For independent writers on private S3 see [Solana slot lanes](../parallel-backfill.md#solana-slot-lanes).
 For finalized `solana-mainnet-beta`, ingestion checks the parent slot and ID
 against the last accepted event, including after a restart. The first
 produced slot may follow the requested start if its parent predates that

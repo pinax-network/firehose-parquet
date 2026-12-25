@@ -1,6 +1,9 @@
 //! Ordered Solana readers through the CLI, a sparse loopback Firehose and local Delta.
 
 mod common;
+#[path = "../examples/bench_live_flush/s3.rs"]
+#[allow(dead_code)]
+mod s3;
 
 use arrow::array::RecordBatch;
 use common::{delta_batches, delta_read, int64, open_local};
@@ -85,6 +88,7 @@ struct Stream {
     mode: Mode,
     requests: Arc<Mutex<Vec<firehose::Request>>>,
     second_started: Arc<Notify>,
+    lane_gate: Arc<Mutex<Option<Arc<tokio::sync::Barrier>>>>,
 }
 
 impl tonic::server::ServerStreamingService<firehose::Request> for Stream {
@@ -119,6 +123,32 @@ impl tonic::server::ServerStreamingService<firehose::Request> for Stream {
                     .unwrap()
                     + 1
             };
+            if matches!(stream.mode, Mode::Lanes) {
+                let gate = stream.lane_gate.lock().unwrap().clone();
+                if let Some(gate) = gate {
+                    tokio::time::timeout(Duration::from_secs(40), gate.wait())
+                        .await
+                        .map_err(|_| {
+                            tonic::Status::failed_precondition("16 workers did not overlap")
+                        })?;
+                }
+                let rows = (100..=170)
+                    .step_by(2)
+                    .filter(|slot| (start..=req.stop_block_num).contains(slot))
+                    .map(|slot| {
+                        // Every lane ends on a missing time. Slot 168 exercises
+                        // carry across the seal, before any new clock arrives.
+                        let time = (slot % 4 == 0 && slot != 168)
+                            .then_some(JAN_1 + if slot == 108 { -1 } else { 1 });
+                        let mut row = response(slot, slot - 2, time, false);
+                        let metadata = row.metadata.as_mut().unwrap();
+                        metadata.id = encode_base58(&[slot as u8; 32]);
+                        metadata.parent_id = encode_base58(&[(slot - 2) as u8; 32]);
+                        Ok(row)
+                    })
+                    .collect::<Vec<_>>();
+                return Ok(tonic::Response::new(futures::stream::iter(rows)));
+            }
             // Firehose's wire stop is inclusive, unlike the CLI stop.
             let mut rows = BLOCKS
                 .into_iter()
@@ -180,6 +210,7 @@ service!(Stream, "sf.firehose.v2.Stream", server_streaming);
 enum Mode {
     #[default]
     Single,
+    Lanes,
     Parallel,
     Sixteen,
     ParallelBadParent,
@@ -187,7 +218,7 @@ enum Mode {
     Disconnect,
 }
 
-async fn build(root: &Path, stop: u64, mode: Mode) -> Result<Vec<firehose::Request>, String> {
+async fn serve(mode: Mode) -> (String, Stream, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let incoming = futures::stream::unfold(listener, |listener| async {
@@ -197,7 +228,7 @@ async fn build(root: &Path, stop: u64, mode: Mode) -> Result<Vec<firehose::Reque
         mode,
         ..Default::default()
     };
-    let requests = stream.requests.clone();
+    let shared = stream.clone();
     let server = tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_service(Info)
@@ -206,6 +237,12 @@ async fn build(root: &Path, stop: u64, mode: Mode) -> Result<Vec<firehose::Reque
             .await
             .unwrap();
     });
+    (endpoint, shared, server)
+}
+
+async fn build(root: &Path, stop: u64, mode: Mode) -> Result<Vec<firehose::Request>, String> {
+    let (endpoint, stream, server) = serve(mode).await;
+    let requests = stream.requests;
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fireparq"));
     cmd.kill_on_drop(true)
         .current_dir(root.parent().unwrap())
@@ -402,4 +439,190 @@ async fn sixteen_single_slot_requests_commit_only_produced_blocks() {
     assert_eq!(checkpoint(&root)["ordinal"], BLOCKS.len());
     assert_eq!(checkpoint(&root)["completed_stop"], 58);
     assert_eq!(rows(&root).await.len(), BLOCKS.len());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sixteen_sparse_lanes_extend_a_frozen_prefix_then_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let (endpoint, stream, server) = serve(Mode::Lanes).await;
+    let store = s3::Server::start(
+        &dir.path().join("tls"),
+        "solana-lake",
+        s3::Latency {
+            base_ms: 0,
+            slow_every: 0,
+            slow_ms: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let root = "s3://solana-lake/history";
+    let cmd = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_fireparq"));
+        c.kill_on_drop(true)
+            .env_clear()
+            .current_dir(dir.path())
+            .env("AWS_ACCESS_KEY_ID", "loopback-access-key")
+            .env("AWS_SECRET_ACCESS_KEY", "loopback-secret-key")
+            .env("AWS_REGION", "us-east-1")
+            .env("AWS_ENDPOINT_URL_S3", &store.endpoint)
+            .env("SSL_CERT_FILE", &store.ca_file)
+            .env("TOKIO_WORKER_THREADS", "2")
+            .env("RAYON_NUM_THREADS", "1")
+            .args(args);
+        c
+    };
+    let at_root = |root: &str, args: &[&str], start: u64, stop: u64| {
+        let mut c = cmd(args);
+        c.args([
+            "--endpoint",
+            &endpoint,
+            "--network",
+            CHAIN,
+            "--block-type",
+            "solana",
+            "--final-blocks-only=true",
+            "--without-votes",
+            "--include-failed-transactions",
+            "--start-block",
+            &start.to_string(),
+            "--stop-block",
+            &stop.to_string(),
+            "--flush-blocks",
+            "1",
+            "--output",
+            root,
+        ]);
+        c
+    };
+    let ingest = |args: &[&str], start, stop| at_root(root, args, start, stop);
+    let run = |mut c: Command, success: bool| async move {
+        let out = tokio::time::timeout(Duration::from_secs(90), c.output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.status.success(), success, "{out:?}");
+        out.stdout
+    };
+    let head = || {
+        let (_, bytes) = store
+            .objects("history/.fireparq-ingest/state.json")
+            .pop()
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()["payload"]["checkpoint"].clone()
+    };
+    let open = |slot: u64, stop: u64| {
+        let mut c = ingest(&["backfill", "open"], 100, stop);
+        c.args([
+            "--solana-slot-lanes",
+            "--lane-blocks",
+            "4",
+            "--solana-resume-after",
+            &slot.to_string(),
+        ]);
+        c
+    };
+    run(ingest(&["build"], 100, 103), true).await;
+    let base = head();
+    assert_eq!(base["ordinal"], 2);
+    run(open(101, 167), false).await; // stale prefix
+    run(open(102, 166), false).await; // slot 165 is skipped
+    run(open(102, 167), true).await;
+    run(open(102, 167), true).await;
+    let status =
+        serde_json::from_slice::<Value>(&run(cmd(&["backfill", "status", root]), true).await)
+            .unwrap();
+    assert_eq!(status["sealed"], false);
+    let ranges: Vec<(u64, u64)> = serde_json::from_value(status["slot_ranges"].clone()).unwrap();
+    assert_eq!(ranges.len(), 16);
+    assert_eq!(ranges[0], (103, 107));
+    let dispatch = || cmd(&["backfill", "slot-ranges", root]);
+    let before = store.log().len();
+    let stdout = run(dispatch(), true).await;
+    assert_eq!(store.log().len() - before, 2);
+    let items: Vec<Value> = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(items.len(), ranges.len());
+    for (item, &(start, stop)) in items.iter().zip(&ranges) {
+        assert_eq!(*item, serde_json::json!({"start":start, "stop":stop}));
+    }
+    run(ingest(&["build"], 100, 169), false).await;
+    run(ingest(&["build"], 104, 107), false).await;
+    run(cmd(&["backfill", "seal", root, "--no-validate"]), false).await;
+    run(ingest(&["build", "--solana-readers", "2"], 103, 107), false).await;
+    // No worker can receive a block until every independent build is reading.
+    *stream.lane_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(16)));
+    assert_eq!(head(), base);
+    let jobs = ranges
+        .iter()
+        .rev()
+        .map(|&(a, b)| run(ingest(&["build"], a, b), true));
+    futures::future::join_all(jobs).await;
+    *stream.lane_gate.lock().unwrap() = None;
+    run(ingest(&["build"], 163, 167), true).await; // completed lane replay
+    run(open(102, 167), true).await;
+    assert_eq!(head(), base);
+    // An unreadable active file must prevent the conditional root handoff,
+    // even when the optional dense check was explicitly turned off.
+    let (key, bytes) = store.objects("history/blocks/date=").pop().unwrap();
+    store.put(&key, "damaged".into());
+    run(cmd(&["backfill", "seal", root, "--no-validate"]), false).await;
+    assert_eq!(head(), base);
+    store.put(&key, bytes);
+    run(cmd(&["backfill", "seal", root]), true).await;
+    let sealed = head();
+    assert_eq!(sealed["ordinal"], 34);
+    assert_eq!(sealed["event"]["block_num"], 166);
+    assert_eq!(sealed["completed_stop"], 167);
+    assert_eq!(sealed["previous"], base["id"]);
+    assert_eq!(sealed["routing"]["anchor"]["source_ordinal"], 33);
+    assert_eq!(sealed["routing"]["anchor"]["source_block_num"], 164);
+    run(cmd(&["backfill", "seal", root]), true).await;
+    assert_eq!(head(), sealed);
+    run(dispatch(), false).await;
+    run(ingest(&["build"], 100, 167), true).await;
+    assert_eq!(head(), sealed);
+    run(ingest(&["build"], 100, 169), true).await;
+    let resumed = head();
+    assert_eq!(resumed["ordinal"], 35);
+    assert_eq!(resumed["event"]["block_num"], 168);
+    assert_eq!(resumed["routing"]["anchor"], sealed["routing"]["anchor"]);
+    // A fresh root can place cuts after skipped and untimed targets.
+    let fresh = "s3://solana-lake/fresh";
+    let open_fresh = || {
+        at_root(
+            fresh,
+            &[
+                "backfill",
+                "open",
+                "--solana-slot-lanes",
+                "--lane-blocks",
+                "5",
+            ],
+            100,
+            115,
+        )
+    };
+    run(open_fresh(), true).await;
+    let status =
+        serde_json::from_slice::<Value>(&run(cmd(&["backfill", "status", fresh]), true).await)
+            .unwrap();
+    assert_eq!(
+        status["slot_ranges"],
+        serde_json::json!([[100, 107], [107, 111], [111, 115]])
+    );
+    for (a, b) in [(111, 115), (107, 111), (100, 107)] {
+        run(at_root(fresh, &["build"], a, b), true).await;
+    }
+    // A table with no rows still belongs to the original plan. Losing
+    // its creation log must never silently initialize a replacement.
+    let (key, bytes) = store
+        .objects("fresh/transactions/_delta_log/")
+        .pop()
+        .unwrap();
+    assert!(store.remove(&key));
+    run(open_fresh(), false).await;
+    assert!(store.objects(&key).is_empty());
+    store.put(&key, bytes);
+    run(cmd(&["backfill", "seal", fresh]), true).await;
+    server.abort();
 }

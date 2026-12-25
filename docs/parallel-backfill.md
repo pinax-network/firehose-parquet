@@ -1,10 +1,10 @@
 # Parallel backfill
 
 A dataset has one writer, so its history is normally written by one
-sequential `build`. A parallel backfill (#725) fills a bounded range of a
+sequential `build`. A dense parallel backfill (#725) fills a bounded range of a
 **new** dataset with one `build` per block range (lane), as many at a time as
 wanted, then seals the result into an ordinary dataset that `build` continues
-live.
+live. [Solana slot lanes](#solana-slot-lanes) can also extend an existing prefix.
 
 ```bash
 # 1. Plan 0..20,000,000 in lanes of 250,000 blocks (writes the plan and empty tables)
@@ -23,7 +23,7 @@ fireparq backfill seal s3://base
 fireparq build --network base --output s3://base
 ```
 
-## Rules
+## Dense range rules
 
 | Step | Rule |
 |---|---|
@@ -42,18 +42,98 @@ number of the range: chains that skip block numbers (NEAR, Beacon) are not
 supported, and `--start-block` must not be below the chain's first block. An
 existing dataset cannot be backfilled below its start.
 
-### Solana
+## Solana slot lanes
 
-For finalized Solana history use [ordered readers](chains/solana.md#bounded-historical-ingestion)
-on one `build`. It supports skipped slots and can resume an existing Raw
-dataset. It does not open a lane plan or require a seal.
+[Ordered readers](chains/solana.md#bounded-historical-ingestion) share one
+writer and checkpoint. For **parallel writers**, use a bounded, finalized
+Raw v1 slot plan on private S3. Each lane runs one reader, maps blocks,
+writes parts and commits its own batch independently. This works across
+skips and missing times using parent links. No calendar cutoff or separate
+workflow for older dates is needed.
+
+### Before opening
+
+- Use the same slot-aware binary for planning, workers, recovery, seal and
+  continuation. A plan is immutable and persists after seal. Use a disposable
+  private root for a short trial. A second plan on the same root is refused.
+- Stop the ordinary writer, any automation that restarts it, maintenance and
+  downstream consumers. Confirm released ownership, no pending flush and the
+  last durable **produced** slot. Keep the root private through verification.
+  Never run an older writer against a frozen root.
+- An existing ordinary root keeps its original start and stream settings.
+  Supply its exact checkpoint slot as `--solana-resume-after`. Opening checks
+  the table identities, Delta progress and the full prefix in `blocks` before
+  installing the plan. The first new produced block must link to the prefix
+  and carry a time. If it has no time, advance the ordinary writer to a
+  suitable boundary before planning. On a fresh root omit this flag and start
+  at a produced slot.
+- Set the exclusive stop one past a known finalized **produced** slot.
+  `--lane-blocks` is a target slot width, independent of concurrency. Allow
+  up to 4,096 target ranges. Each boundary probe has a 60-second timeout.
+  The planner finds a timed block at or beyond each interior target and
+  ends the preceding lane just after that block's actual parent. A trailing
+  untimed run can leave a target without a suitable cut. Choose a wider
+  range or another stop if planning fails before the plan is installed.
+
+### Example with an existing prefix
+
+Set `ROOT`, `ENDPOINT`, `ORIGIN`, `LAST` and `STOP` from the verified
+dataset and finalized archive. Use the original storage, cursor and encoding
+settings throughout. The example limits concurrency to two workers.
+
+```bash
+set -euo pipefail
+export ROOT ENDPOINT
+fireparq backfill open --network solana-mainnet-beta --block-type solana \
+  --endpoint "$ENDPOINT" --output "$ROOT" --final-blocks-only=true \
+  --without-votes --include-failed-transactions --solana-slot-lanes \
+  --start-block "$ORIGIN" --stop-block "$STOP" --lane-blocks 250000 \
+  --solana-resume-after "$LAST"
+fireparq backfill status "$ROOT" > plan.json
+jq -e '.sealed == false and (.slot_ranges | length > 0)' plan.json >/dev/null
+jq -er '.slot_ranges[] | @tsv' plan.json | xargs -n 2 -P 2 sh -c '
+  exec fireparq build --network solana-mainnet-beta --block-type solana \
+    --endpoint "$ENDPOINT" --output "$ROOT" --final-blocks-only=true \
+    --without-votes --include-failed-transactions \
+    --start-block "$1" --stop-block "$2"
+' _
+fireparq backfill status "$ROOT"
+fireparq backfill seal "$ROOT"
+fireparq backfill status "$ROOT" | jq -e '.sealed == true'
+```
+
+In Argo, run `fireparq backfill slot-ranges "$ROOT"` after a successful
+open. Its stdout is a compact array such as `[{"start":103,"stop":107}]`
+for `withParam`, with `{{item.start}}` and `{{item.stop}}` as worker bounds.
+This reads only the plan and root checkpoint. It includes completed lanes
+and fails on a sealed plan. Use `status` to check for a previous seal on a
+workflow retry. Limit concurrent pods independently of the number of ranges.
+Wait for all workers before one seal. Never generate a grid by
+division or use a dense height check. Retry a stopped worker with its
+original bounds. Recover a held owner by its exact lane. A completed lane
+can safely run again. A skipped slot produces no row. Progress counts
+accepted blocks, which can be fewer than the slot span.
+
+The prefix stays frozen throughout. Seal requires every lane to be complete
+and released with no pending work. It always reads the active `blocks`
+Delta snapshot, even with `--no-validate`, checking the full chain, counts,
+parents, hashes, time carry and partition dates across all boundaries. Plan
+for this read at full history scale. Seal conditionally replaces the frozen
+checkpoint (or creates the first checkpoint) and translates the final lane's
+time anchor to the global block count. Verify the sealed state and all seven
+tables. Run one ordinary `build` at the **original** start with the same
+exclusive stop and settings to reconcile the cursor mirror without advancing.
+Then remove the stop to continue from the final produced block's cursor.
+The root's own Delta transaction may still refer to the prefix until the
+next ordinary flush. Each lane has a distinct transaction ID. Check the next parent link and fresh progress
+before restoring consumers.
 
 ## How it works
 
 - `open` writes `.fireparq-ingest/backfill.json` (the dataset's stream
   descriptor, the stop block and the lane size), then creates the empty
-  tables. The root has no authority until the seal, which is what refuses
-  every other writer, older releases included. An interrupted `open` is
+  tables. A new root has no authority until the seal. An existing Solana root
+  keeps its frozen checkpoint. An interrupted `open` is
   completed by running it again.
 - A lane is the ordinary [transaction machine](cursor-and-resume.md) for its
   range. Its owner record, checkpoint and pending journal are under
@@ -80,6 +160,8 @@ dataset. It does not open a lane plan or require a seal.
   `block_num` of `blocks` says nothing about the blocks below it. A running
   lane's newest flushes are in no table yet. Keep the bucket out of readers'
   hands until it is sealed.
+- For the initial Solana rollout keep maintenance paused until the seal and
+  handoff are verified. The concurrency guidance below applies to dense lanes.
 - The [maintenance job](delta-maintenance.md) may run. It treats days a lane
   is still filling as closed and compacts them again as parts arrive, as
   `OPTIMIZE_DATES=all` does. Lanes commit in batches, which keeps the logs
@@ -140,3 +222,9 @@ flush and a batch at every step.
 Lanes written by v1.4.0, which committed every flush, are resumed by later
 releases. The reverse is refused: v1.4.0 cannot read the state of a lane
 that owes files, so it never drops them.
+
+
+`blocks/tests/solana_readers.rs` runs 16 concurrent worker processes against
+a sparse finalized source and HTTPS S3. It exercises a frozen prefix, a
+fresh root, timed cuts, missing clocks, a UTC reversal, corrupt-file refusal,
+out-of-order completion and a single-writer restart.

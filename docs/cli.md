@@ -583,7 +583,7 @@ Lookup order matches `inspect`: explicit `s3://...` URIs win, existing local pat
 | `--cross-partition` | `false` | Check continuity between adjacent partitions |
 | `--allow-gaps` | `false` | Suppress gap reporting (useful for Solana skipped slots) |
 
-### `backfill` — parallel backfill of a new dataset
+### `backfill` — parallel backfill on S3
 
 ```bash
 fireparq backfill open --network base --output s3://base \
@@ -596,7 +596,15 @@ fireparq backfill seal s3://base
 |---|---|
 | `open` | Takes the options of `build` plus `--lane-blocks`, and writes the backfill plan and the empty tables into an empty S3 root. `--stop-block` is required |
 | `status` | Read-only: the range, the lanes by state (`not_started`, `running`, `stopped`, `complete`) and the first incomplete ones |
-| `seal` | Requires every lane complete, checks that `blocks` holds exactly the backfill's range, each block once and linked to its parent (`--no-validate` skips it), and writes the dataset's authority |
+| `seal` | Requires every lane complete, checks that `blocks` holds exactly the backfill's range, each block once and linked to its parent (`--no-validate` skips dense validation only), and writes the dataset's authority |
+
+For [Solana slot lanes](parallel-backfill.md#solana-slot-lanes), pass
+`--solana-slot-lanes` to `open` and use the exact pairs in `status`
+field `slot_ranges`. The command `backfill slot-ranges <root>` reads only
+the open plan and root checkpoint and emits all `{start,stop}` objects as
+a compact JSON array for Argo. To extend an ordinary settled root, also pass
+`--solana-resume-after` with the exact last durable slot and keep the
+original start. The slot width is a target. Seal always verifies the chain.
 
 Each lane is an ordinary `build` with the lane's `--start-block` and
 `--stop-block`. See [Parallel backfill](parallel-backfill.md).

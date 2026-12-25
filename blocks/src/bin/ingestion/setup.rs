@@ -115,6 +115,10 @@ impl ResolvedEndpoint {
             false => None,
         };
         if let Some((start, stop)) = lane {
+            anyhow::ensure!(
+                args.solana_readers == 1,
+                "each backfill lane requires a single reader"
+            );
             info!(
                 lane_start = start,
                 lane_stop = stop,

@@ -8,6 +8,9 @@
 use super::*;
 use crate::delta::store::{s3_read_client, DeltaStore};
 
+mod solana;
+pub(crate) use solana::{validate_solana_ranges, SolanaRange};
+
 // ---------------------------------------------------------------------------
 // Validate
 // ---------------------------------------------------------------------------

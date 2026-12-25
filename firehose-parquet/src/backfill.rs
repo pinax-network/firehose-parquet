@@ -11,14 +11,14 @@ use crate::recovery::RecoveryStorageArgs;
 
 #[derive(Subcommand, Debug)]
 pub enum BackfillCommands {
-    /// Open a parallel backfill of a new, empty S3 dataset root.
+    /// Open a parallel S3 backfill. Solana can also extend a frozen prefix.
     ///
-    /// Takes the options of `build`, with --start-block and --stop-block as
-    /// the range to fill, and writes the plan and the empty tables: the dataset's settings
-    /// and its lanes of --lane-blocks blocks. Then run one `build` per lane,
-    /// with exactly the lane's --start-block and --stop-block and the same
-    /// settings, as many at a time as wanted. Until `backfill seal`, every
-    /// other `build` into the root is refused.
+    /// Takes the settings of `build` and creates tables at a new root.
+    /// With --solana-resume-after, keep the original --start-block and
+    /// supply the exact durable slot. Get the Solana bounds from
+    /// `backfill slot-ranges`. Run one `build` per lane with the same
+    /// settings and its exact --start-block and --stop-block. Until
+    /// `backfill seal`, every other `build` into the root is refused.
     Open(Box<BackfillOpenArgs>),
     /// Seal a complete backfill into an ordinary dataset.
     ///
@@ -29,6 +29,9 @@ pub enum BackfillCommands {
     Seal(BackfillSealArgs),
     /// Report a backfill's lanes without changing anything.
     Status(RecoveryStorageArgs),
+    /// Print compact JSON start/stop objects for an unsealed Solana plan.
+    /// Reads the plan and root checkpoint only. Includes completed lanes.
+    SlotRanges(RecoveryStorageArgs),
 }
 
 #[derive(Args, Debug)]
@@ -38,13 +41,21 @@ pub struct BackfillOpenArgs {
     /// Blocks per lane. The last lane may be shorter.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help_heading = "Block Range")]
     pub lane_blocks: u64,
+    /// Plan finalized Solana Raw v1 lanes near each target slot width.
+    /// Read exact ranges from backfill status before dispatching workers.
+    #[arg(long, help_heading = "Block Range")]
+    pub solana_slot_lanes: bool,
+    /// Freeze an existing settled Solana prefix at this exact durable slot.
+    /// Retain the original --start-block. Omit for a fresh root.
+    #[arg(long, requires = "solana_slot_lanes", help_heading = "Block Range")]
+    pub solana_resume_after: Option<u64>,
 }
 
 #[derive(Args, Debug)]
 pub struct BackfillSealArgs {
     #[command(flatten)]
     pub storage: RecoveryStorageArgs,
-    /// Skip the check of `blocks` (first and last block, gaps, duplicates and
+    /// Dense plans only. Skip the check of `blocks` (first and last block, gaps, duplicates and
     /// parent links across lanes).
     #[arg(long, default_value = "false")]
     pub no_validate: bool,
@@ -55,6 +66,20 @@ pub async fn run_backfill(command: &BackfillCommands) -> Result<()> {
     match command {
         BackfillCommands::Open(_) => {
             anyhow::bail!("`backfill open` needs the block mapper; run it through fireparq")
+        }
+        BackfillCommands::SlotRanges(storage) => {
+            let ranges =
+                crate::ingest::backfill::slot_ranges(&storage.path, &storage.aws()).await?;
+            #[derive(serde::Serialize)]
+            struct Range {
+                start: u64,
+                stop: u64,
+            }
+            let items: Vec<_> = ranges
+                .into_iter()
+                .map(|(start, stop)| Range { start, stop })
+                .collect();
+            println!("{}", serde_json::to_string(&items)?);
         }
         BackfillCommands::Status(storage) => {
             let status = crate::ingest::backfill_status(&storage.path, &storage.aws()).await?;
