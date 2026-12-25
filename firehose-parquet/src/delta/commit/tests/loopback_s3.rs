@@ -25,6 +25,9 @@ struct Object {
 struct State {
     objects: Mutex<(BTreeMap<String, Object>, u64)>,
     lost_puts: AtomicU64,
+    reads: AtomicU64,
+    /// Simulate a delayed identical request winning a conditional create.
+    preempt: Mutex<Option<String>>,
     /// PUTs of keys ending with this are stored, then left unanswered.
     lose_responses: Mutex<Option<String>>,
 }
@@ -71,6 +74,14 @@ impl Server {
     /// Conditional PUTs that found their key taken.
     pub fn lost_puts(&self) -> u64 {
         self.state.lost_puts.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn reads(&self) -> u64 {
+        self.state.reads.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn preempt(&self, suffix: &str) {
+        *self.state.preempt.lock().unwrap() = Some(suffix.to_string());
     }
 
     /// The exact bytes of an object.
@@ -220,6 +231,9 @@ fn handle(
     if bucket != BUCKET {
         return error(404, "NoSuchBucket");
     }
+    if matches!(method, "GET" | "HEAD") {
+        state.reads.fetch_add(1, Ordering::SeqCst);
+    }
     if key.is_empty() {
         return if method == "GET" && query.get("list-type").map(String::as_str) == Some("2") {
             list(state, &query)
@@ -306,6 +320,17 @@ fn handle(
                     etag: etag.clone(),
                 },
             );
+            if headers.get("if-none-match").is_some_and(|v| v == "*")
+                && state
+                    .preempt
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|suffix| key.ends_with(suffix))
+            {
+                state.lost_puts.fetch_add(1, Ordering::SeqCst);
+                return error(412, "PreconditionFailed");
+            }
             (200, vec![("etag".to_string(), etag)], Vec::new())
         }
         "DELETE" => {
