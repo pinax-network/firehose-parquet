@@ -45,6 +45,7 @@ use url::Url;
 
 use crate::s3::AwsConfig;
 
+mod read_limit;
 mod read_retry;
 
 pub use read_retry::READ_ATTEMPTS;
@@ -126,7 +127,7 @@ impl DeltaStore {
             Self::Local { .. } => Arc::new(LocalFileSystem::new()),
             Self::Remote { store, .. } => {
                 register_s3_log_store();
-                Arc::clone(store)
+                read_limit::shared(Arc::clone(store))
             }
         };
         logstore_with(root, &url, StorageConfig::default())
