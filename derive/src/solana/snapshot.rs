@@ -230,7 +230,12 @@ pub(crate) async fn execute(
         config.tier.label()
     };
     log.emit("start", json!({"mode":"solana","tier":label}));
-    match snapshot(job, settings, config, env, log).await {
+    let result = if job.incremental {
+        super::output::incremental::run(job, settings, config, log).await
+    } else {
+        snapshot(job, settings, config, env, log).await
+    };
+    match result {
         Ok(summary) => {
             log.emit("done", summary);
             0

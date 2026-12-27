@@ -546,6 +546,123 @@ fn roots_that_only_share_a_spelling_or_a_name_are_apart() {
     }
 }
 
+fn incremental_solana() -> solana::Job {
+    solana::Job {
+        incremental: true,
+        max_blocks: std::num::NonZeroU64::new(128),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn solana_incremental_requires_one_bounded_continuous_source() {
+    let job = Job::new();
+    let settings = Settings {
+        solana: Some(incremental_solana()),
+        ..job.local()
+    };
+    check(&settings).unwrap();
+    for invalid in [
+        solana::Job {
+            max_blocks: None,
+            ..incremental_solana()
+        },
+        solana::Job {
+            allow_gaps: true,
+            ..incremental_solana()
+        },
+        solana::Job {
+            source_list: Some("/captures".into()),
+            ..incremental_solana()
+        },
+        solana::Job {
+            additional: vec!["/earlier".into()],
+            ..incremental_solana()
+        },
+        solana::Job {
+            pool_index: Some("/index".into()),
+            ..incremental_solana()
+        },
+    ] {
+        refusal(&Settings {
+            solana: Some(invalid),
+            ..settings.clone()
+        });
+    }
+    refusal(&Settings {
+        adopt_source: true,
+        ..settings.clone()
+    });
+    let message = refusal(&Settings {
+        tier: Tier::Protocols,
+        solana: Some(solana::Job {
+            build_index: true,
+            ..incremental_solana()
+        }),
+        ..settings
+    });
+    assert!(message.contains("requires solana core or protocols"));
+    job.assert_nothing_requested();
+}
+
+#[test]
+fn solana_incremental_protocols_need_a_separate_local_index() {
+    let job = Job::new();
+    let mut settings = Settings {
+        tier: Tier::Protocols,
+        solana: Some(incremental_solana()),
+        ..job.local()
+    };
+    assert!(refusal(&settings).contains("--pool-index"));
+    for invalid in [
+        "s3://bucket/index".into(),
+        "relative".into(),
+        job.path("lake"),
+        job.path("core"),
+        job.path("child/../lake/index"),
+        job.path("core/index"),
+        job.path(""),
+    ] {
+        settings.solana.as_mut().unwrap().pool_index = Some(invalid.into());
+        assert!(refusal(&settings).contains("--pool-index"));
+    }
+    settings.solana.as_mut().unwrap().pool_index = Some(job.root.join("index"));
+    check(&settings).unwrap();
+    job.assert_nothing_requested();
+}
+
+#[test]
+fn solana_only_incremental_writes_to_s3_and_requires_signed_requests() {
+    let job = Job::new();
+    for tier in [Tier::Core, Tier::Protocols] {
+        let mut settings = Settings {
+            tier,
+            solana: Some(solana::Job {
+                pool_index: (tier == Tier::Protocols).then(|| job.root.join("index")),
+                ..incremental_solana()
+            }),
+            ..job.s3()
+        };
+        assert!(check(&settings).unwrap().output_data.is_some());
+        settings.aws = job.aws(None, None);
+        assert!(refusal(&settings).contains("AWS_ACCESS_KEY_ID"));
+        settings.output = Some(job.path("local"));
+        assert!(client(&check(&settings).unwrap().source_store).contains("skip_signature: true"));
+    }
+    for build_index in [false, true] {
+        let settings = Settings {
+            tier: Tier::Protocols,
+            solana: Some(solana::Job {
+                build_index,
+                ..Default::default()
+            }),
+            ..job.s3()
+        };
+        assert!(refusal(&settings).contains("local output"));
+    }
+    job.assert_nothing_requested();
+}
+
 #[tokio::test]
 async fn an_s3_output_needs_both_keys() {
     let job = Job::new();

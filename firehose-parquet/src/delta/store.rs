@@ -139,7 +139,7 @@ impl DeltaStore {
     /// table. Remote tables answer `false`: their absence is found by opening.
     /// Like every path `build` touches, the table directory and its log must
     /// not be symlinks.
-    pub(crate) fn lacks_local_log(&self, table: &str) -> Result<bool> {
+    pub fn lacks_local_log(&self, table: &str) -> Result<bool> {
         let Self::Local { root } = self else {
             return Ok(false);
         };

@@ -14,6 +14,12 @@ empty when the release is cut.
 
 ## New features
 
+- [Incremental Solana Core and Protocols](../chains/solana.md#incremental-core-and-protocols)
+  can append bounded intervals from one finalized Raw v1 root to local or
+  S3 Delta tables. Start each tier in a fresh root with `--incremental
+  --max-blocks N`. Give Protocols a dedicated local `--pool-index`.
+  Existing snapshot and standalone indexing commands remain available.
+
 ## Fixes
 
 ## Performance

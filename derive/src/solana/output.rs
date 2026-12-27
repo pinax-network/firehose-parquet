@@ -1,5 +1,6 @@
-//! Write typed, date-partitioned Delta tables inside a private staging root.
-//! All the tables, including empty ones, are complete before publication.
+//! Typed, date-partitioned Delta writes shared by complete snapshots and
+//! incremental publication.
+pub(super) mod incremental;
 use super::{Rows, Table, Tier};
 use crate::{table, tables::ColumnType};
 use anyhow::{bail, ensure, Context, Result};
@@ -99,12 +100,33 @@ fn batch(spec: &Table, rows: &[Value]) -> Result<RecordBatch> {
 struct Sink {
     spec: Table,
     table: DeltaTable,
+    data: deltalake_core::logstore::ObjectStoreRef,
+    committed: bool,
     open: Option<(String, PartitionWriter)>,
     files: Vec<Action>,
     count: u64,
 }
 
 impl Sink {
+    fn check_count(&self) -> Result<()> {
+        let name = self.spec.name;
+        let recorded = self
+            .files
+            .iter()
+            .try_fold(0u64, |count, action| -> Result<u64> {
+                let Action::Add(add) = action else {
+                    bail!("unexpected action for {name}")
+                };
+                let stats: Value =
+                    serde_json::from_str(add.stats.as_deref().context("missing file stats")?)?;
+                count
+                    .checked_add(stats["numRecords"].as_u64().context("missing file count")?)
+                    .context("row count overflow")
+            })?;
+        ensure!(recorded == self.count, "inconsistent {name} row count");
+        Ok(())
+    }
+
     async fn close(&mut self) -> Result<()> {
         if let Some((date, writer)) = self.open.take() {
             let files = writer.close().await?;
@@ -117,6 +139,11 @@ impl Sink {
         Ok(())
     }
     async fn write(&mut self, date: &str, rows: &[Value]) -> Result<()> {
+        if self.committed {
+            // Reconstruct counts but don't upload duplicates during recovery.
+            self.count += rows.len() as u64;
+            return Ok(());
+        }
         if rows.is_empty() {
             return Ok(());
         }
@@ -136,7 +163,7 @@ impl Sink {
                 Some(object_store::path::Path::parse(format!("date={date}"))?),
             )?;
             let writer = PartitionWriter::try_with_config(
-                self.table.object_store(),
+                self.data.clone(),
                 config,
                 self.table.snapshot()?.table_config().num_indexed_cols(),
                 Some(vec!["block_num".into(), "timestamp".into()]),
@@ -152,6 +179,48 @@ impl Sink {
     }
 }
 
+fn identity<'a>(
+    spec: &Table,
+    digest: &'a str,
+    incremental: bool,
+) -> impl Iterator<Item = (&'static str, &'a str)> {
+    [
+        (table::TABLE_PROPERTY, spec.name),
+        (table::TIER_PROPERTY, spec.tier.label()),
+        (table::SOURCE_CHAIN_PROPERTY, "solana-mainnet-beta"),
+        (table::SOURCE_BLOCK_TYPE_PROPERTY, "solana"),
+        (
+            table::MAINTENANCE_OPTIMIZE_PROPERTY,
+            table::MAINTENANCE_OPTIMIZE_OFF,
+        ),
+        ("fireparq.solana.version", "1"),
+        ("fireparq.solana.sourcesSha256", digest),
+        ("fireparq.solana.svm", super::snapshot::SVM),
+    ]
+    .into_iter()
+    .chain(incremental.then_some(("fireparq.solana.incremental", "1")))
+}
+
+async fn create(
+    store: &DeltaStore,
+    spec: &Table,
+    digest: &str,
+    incremental: bool,
+) -> Result<DeltaTable> {
+    let name = spec.name;
+    let properties = identity(spec, digest, incremental);
+    Ok(CreateBuilder::new()
+        .with_log_store(store.log_store(name)?)
+        .with_table_name(name)
+        .with_columns(spec.delta_fields())
+        .with_partition_columns(["date"])
+        .with_save_mode(SaveMode::ErrorIfExists)
+        .with_commit_properties(table::one_attempt())
+        .with_raise_if_key_not_exists(false)
+        .with_configuration(properties.map(|(k, v)| (k, Some(v.to_owned()))))
+        .await?)
+}
+
 pub(super) struct Output(BTreeMap<&'static str, Sink>);
 
 impl Output {
@@ -160,33 +229,13 @@ impl Output {
         let mut result = BTreeMap::new();
         for spec in super::tables().filter(|s| s.tier == tier) {
             let name = spec.name;
-            let properties = [
-                (table::TABLE_PROPERTY, name),
-                (table::TIER_PROPERTY, tier.label()),
-                (table::SOURCE_CHAIN_PROPERTY, "solana-mainnet-beta"),
-                (table::SOURCE_BLOCK_TYPE_PROPERTY, "solana"),
-                (
-                    table::MAINTENANCE_OPTIMIZE_PROPERTY,
-                    table::MAINTENANCE_OPTIMIZE_OFF,
-                ),
-                ("fireparq.solana.version", "1"),
-                ("fireparq.solana.sourcesSha256", digest),
-                ("fireparq.solana.svm", super::snapshot::SVM),
-            ];
-            let table = CreateBuilder::new()
-                .with_log_store(store.log_store(name)?)
-                .with_table_name(name)
-                .with_columns(spec.delta_fields())
-                .with_partition_columns(["date"])
-                .with_save_mode(SaveMode::ErrorIfExists)
-                .with_commit_properties(table::one_attempt())
-                .with_raise_if_key_not_exists(false)
-                .with_configuration(properties.into_iter().map(|(k, v)| (k, Some(v.to_owned()))))
-                .await?;
+            let table = create(&store, &spec, digest, false).await?;
             result.insert(
                 name,
                 Sink {
                     spec,
+                    data: table.object_store(),
+                    committed: false,
                     table,
                     open: None,
                     files: Vec::new(),
@@ -215,20 +264,7 @@ impl Output {
                 ensure!(sink.count == 0, "missing {name} output");
                 continue;
             }
-            let recorded = sink
-                .files
-                .iter()
-                .try_fold(0u64, |count, action| -> Result<u64> {
-                    let Action::Add(add) = action else {
-                        bail!("unexpected action for {name}")
-                    };
-                    let stats: Value =
-                        serde_json::from_str(add.stats.as_deref().context("missing file stats")?)?;
-                    count
-                        .checked_add(stats["numRecords"].as_u64().context("missing file count")?)
-                        .context("row count overflow")
-                })?;
-            ensure!(recorded == sink.count, "inconsistent {name} row count");
+            sink.check_count()?;
             let op = DeltaOperation::Write {
                 mode: SaveMode::Append,
                 partition_by: Some(vec!["date".into()]),

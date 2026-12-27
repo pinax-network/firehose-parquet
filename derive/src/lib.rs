@@ -97,7 +97,7 @@ const OUTPUT: &str = "--output or DERIVE_OUTPUT";
 /// it holds the AWS credentials.
 #[derive(Clone)]
 pub struct Settings {
-    /// Solana snapshots use the inventory declared by the shared Raw mapper.
+    /// Solana jobs use the inventory declared by the shared Raw mapper.
     pub solana: Option<solana::Job>,
     /// Roll up existing Core balances instead of decoding source blocks.
     pub daily: bool,
@@ -217,9 +217,28 @@ impl Settings {
         let output = Root::parse(settings.output.as_deref().unwrap_or_default(), OUTPUT)?;
         apart(&output, &source)?;
         if let Some(job) = &settings.solana {
-            if (job.max_blocks.is_some() || job.allow_gaps) && !job.build_index {
+            if job.incremental {
+                if job.build_index {
+                    return Err(ConfigError(
+                        "--incremental requires solana core or protocols".into(),
+                    ));
+                }
+                if job.max_blocks.is_none() {
+                    return Err(ConfigError("--incremental requires --max-blocks".into()));
+                }
+                if job.allow_gaps || !job.additional.is_empty() || job.source_list.is_some() {
+                    return Err(ConfigError(
+                        "--incremental requires one continuous Raw v1 source without --allow-gaps, --additional-source or --source-list".into(),
+                    ));
+                }
+                if settings.tier == Tier::Protocols && job.pool_index.is_none() {
+                    return Err(ConfigError(
+                        "solana protocols --incremental requires --pool-index".into(),
+                    ));
+                }
+            } else if (job.max_blocks.is_some() || job.allow_gaps) && !job.build_index {
                 return Err(ConfigError(
-                    "--max-blocks and --allow-gaps require solana pool-index".into(),
+                    "Solana snapshots do not accept --max-blocks or --allow-gaps".into(),
                 ));
             }
             if (job.pool_index.is_some() && job.build_index)
@@ -235,15 +254,20 @@ impl Settings {
                         "--pool-index must be an absolute local directory".into(),
                     ));
                 }
-                apart(&output, &root)?;
-                apart(&root, &source)?;
+                if root.overlap(&output).is_some() || root.overlap(&source).is_some() {
+                    return Err(ConfigError(
+                        "--pool-index must be separate from --source and --output".into(),
+                    ));
+                }
             }
-        }
-        if settings.solana.is_some()
-            && (settings.daily
+            if output.is_s3() && !job.incremental {
+                return Err(ConfigError(
+                    "Solana snapshots and pool-index require local output".into(),
+                ));
+            }
+            if settings.daily
                 || settings.qualification.is_some()
                 || settings.swaps.is_some()
-                || output.is_s3()
                 || settings.adopt_source
                 || settings.tables.is_some()
                 || settings.balances_endpoint.is_some()
@@ -251,9 +275,12 @@ impl Settings {
                 || settings.max_seconds != MAX_SECONDS
                 || settings.concurrency != CONCURRENCY as usize
                 || settings.commit_concurrency != COMMIT_CONCURRENCY
-                || settings.file_rows != FILE_ROWS)
-        {
-            return Err(ConfigError("Solana needs a fresh local output, Raw v1 source roots and optional S3 read settings only".into()));
+                || settings.file_rows != FILE_ROWS
+            {
+                return Err(ConfigError(
+                    "Solana accepts only Solana options, --source, --output and optional S3 settings".into(),
+                ));
+            }
         }
         if settings.swaps.is_some()
             && (settings.tier != Tier::Protocols
@@ -414,6 +441,7 @@ impl From<&DeriveArgs> for Settings {
         if let DeriveJob::Solana {
             tier,
             pool_index,
+            incremental,
             max_blocks,
             allow_gaps,
             additional_source,
@@ -424,6 +452,7 @@ impl From<&DeriveArgs> for Settings {
             settings.solana = Some(solana::Job {
                 build_index: matches!(tier, firehose_parquet::cli::derive::SolanaTier::PoolIndex),
                 pool_index: pool_index.clone(),
+                incremental: *incremental,
                 max_blocks: *max_blocks,
                 allow_gaps: *allow_gaps,
                 additional: additional_source.clone(),

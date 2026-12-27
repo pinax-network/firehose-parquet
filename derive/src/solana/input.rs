@@ -58,7 +58,7 @@ fn check_changes(entry: &[u8], through: i64) -> Result<()> {
         if let Some(remove) = action.get("remove") {
             ensure!(
                 remove["dataChange"] == false,
-                "Raw data removed, rebuild the pool index"
+                "Raw data removed, rebuild affected outputs from Raw"
             );
         }
         if let Some(add) = action.get("add") {
@@ -70,7 +70,7 @@ fn check_changes(entry: &[u8], through: i64) -> Result<()> {
                     stats["minValues"]["block_num"]
                         .as_i64()
                         .is_some_and(|n| n > through),
-                    "Raw history changed at or before slot {through}, rebuild the pool index"
+                    "Raw history changed at or before slot {through}, rebuild affected outputs from Raw"
                 );
             }
         }
@@ -85,7 +85,9 @@ impl Pin {
             .context("missing table pins")?
         {
             let old = &prior["tables"][name];
-            let start = old["version"].as_u64().context("missing index version")?;
+            let start = old["version"]
+                .as_u64()
+                .context("missing pinned Raw version")?;
             let end = table["version"].as_u64().context("missing Raw version")?;
             ensure!(
                 old["id"] == table["id"] && start <= end,
@@ -96,7 +98,7 @@ impl Pin {
                 let log = self.source.log_store(name)?;
                 for version in start + 1..=end {
                     let commit = log.read_commit_entry(version).await?.with_context(|| {
-                        format!("missing Raw {name} commit {version}, rebuild the pool index")
+                        format!("missing Raw {name} commit {version}, rebuild affected outputs from Raw")
                     })?;
                     check_changes(&commit, through)
                         .with_context(|| format!("checking Raw {name} commit {version}"))?;

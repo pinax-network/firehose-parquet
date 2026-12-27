@@ -281,6 +281,21 @@ async fn is_sealed(store: &dyn ObjectStore, prefix: &str, plan: &BackfillPlan) -
     )
 }
 
+/// Refuse to pin a prefix while independently committing lanes may still
+/// fill holes. An ordinary root has no plan. Check a Solana plan against
+/// the *sealed* authority, not merely the presence of its frozen prefix.
+pub async fn ensure_backfill_sealed(path: &str, aws: &AwsConfig) -> Result<()> {
+    let (bucket, prefix) = remote(path)?;
+    let store = aws.build_read_client(&bucket)?;
+    if let Some(plan) = read_plan(&store, &prefix).await? {
+        ensure!(
+            is_sealed(&store, &prefix, &plan).await?,
+            "Raw backfill is not sealed"
+        );
+    }
+    Ok(())
+}
+
 /// Before ownership: whether this `build` fills a lane of an open backfill.
 ///
 /// Reads the root's plan and authority without an owner. With a plan and no

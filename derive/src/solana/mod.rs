@@ -123,10 +123,11 @@ pub(crate) use snapshot::execute;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// Additional captured ranges and the schema fingerprints from the Raw mapper.
+/// Solana execution mode, captured ranges and schema fingerprints from the Raw mapper.
 #[derive(Clone, Default)]
 pub struct Job {
     pub build_index: bool,
+    pub incremental: bool,
     pub pool_index: Option<std::path::PathBuf>,
     pub max_blocks: Option<std::num::NonZeroU64>,
     pub allow_gaps: bool,
