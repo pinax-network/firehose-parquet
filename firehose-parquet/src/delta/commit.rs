@@ -1348,7 +1348,14 @@ fn is_same_app(error: &DeltaTableError) -> bool {
     )
 }
 
-async fn sync_commit(store: &DeltaStore, table: &str, version: u64, created: bool) -> Result<()> {
+/// Make a conditional Delta commit durable on disk before advancing a
+/// dependent table. Successful object store commits are already durable.
+pub async fn sync_commit(
+    store: &DeltaStore,
+    table: &str,
+    version: u64,
+    created: bool,
+) -> Result<()> {
     if !matches!(store, DeltaStore::Local { .. }) {
         return Ok(());
     }

@@ -420,6 +420,13 @@ Both read Raw directly. Set `--source` and a new absolute local `--output`.
 Include disjoint ranges with repeated `--additional-source` or `--source-list FILE`.
 Leave the EVM selection, balance, adoption and tuning options unset.
 
+For [incremental Solana tiers](chains/solana.md#incremental-core-and-protocols),
+add `--incremental --max-blocks N` to either tier command. Use one continuous
+Raw root and a separate local or S3 output root per tier. Protocols requires a
+dedicated local `--pool-index DIRECTORY`. Each run appends up to N new
+produced blocks and reports cumulative progress and committed Delta versions.
+Repeat the invocation after an interruption.
+
 [Solana pool indexing](chains/solana.md#maintaining-a-pool-index) uses
 `fireparq derive solana pool-index --source ROOT --output DIRECTORY`.
 Repeat to process new finalized blocks. Optional `--max-blocks N` bounds each

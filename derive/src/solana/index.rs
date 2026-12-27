@@ -3,9 +3,9 @@
 //! A sparse pilot has a different on-disk contract from a continuous scan.
 use super::{
     input::Pin,
-    output::Output,
     protocol_rows::{Record, Registry},
     snapshot::{publish, SVM},
+    writer::Output,
     Job, RawBlock, Rows,
 };
 use anyhow::{ensure, Context, Result};
@@ -172,19 +172,22 @@ struct Binding {
 
 impl Binding {
     async fn check(&self, pin: &Pin) -> Result<()> {
-        let prior = &self.pin;
-        ensure!(
-            prior["descriptor"] == pin.provenance["descriptor"]
-                && prior["first"] == pin.first
-                && prior["last"]
-                    .as_i64()
-                    .is_some_and(|last| last <= pin.last && last >= self.through)
-                && self.through >= pin.first,
-            "Raw source changed or rewound at {}",
-            pin.first
-        );
-        pin.check_versions(prior, self.through).await
+        check_pin(&self.pin, self.through, pin).await
     }
+}
+
+pub(super) async fn check_pin(prior: &Value, through: i64, pin: &Pin) -> Result<()> {
+    ensure!(
+        prior["descriptor"] == pin.provenance["descriptor"]
+            && prior["first"] == pin.first
+            && prior["last"]
+                .as_i64()
+                .is_some_and(|last| last <= pin.last && last >= through)
+            && through >= pin.first,
+        "Raw source changed or rewound at {}",
+        pin.first
+    );
+    pin.check_versions(prior, through).await
 }
 
 struct Addition<'a> {
@@ -345,11 +348,30 @@ async fn plan<'a>(tx: &ReadTransaction, state: &State, pins: &'a [Pin]) -> Resul
 }
 
 pub(super) async fn advance(target: &Path, job: &Job, pins: &[Pin], log: &Logger) -> Result<Value> {
+    let guard = lock(target, job.allow_gaps)?;
+    advance_within(target, job, pins, log, None, &guard).await
+}
+
+pub(super) fn lock(target: &Path, allow_gaps: bool) -> Result<LocalOwnership> {
     if !target.try_exists()? {
-        initialize(target, job.allow_gaps)?;
+        initialize(target, allow_gaps)?;
     }
-    check_directory(target)?;
     let guard = LocalOwnership::acquire_without_creation(&[target.to_owned()])?;
+    check_directory(target)?;
+    Ok(guard)
+}
+
+// An incremental invocation has a cumulative ceiling. A previous attempt
+// may already have indexed some or all of this interval before it failed.
+async fn advance_within(
+    target: &Path,
+    job: &Job,
+    pins: &[Pin],
+    log: &Logger,
+    bounds: Option<(u64, u64)>,
+    guard: &LocalOwnership,
+) -> Result<Value> {
+    guard.revalidate()?;
     let db = Database::open(target.join(FILE))?;
     let (mut state, work) = {
         let tx = db.begin_read()?;
@@ -358,11 +380,24 @@ pub(super) async fn advance(target: &Path, job: &Job, pins: &[Pin], log: &Logger
             state.allow_gaps == job.allow_gaps,
             "cannot change pool index gap policy"
         );
+        if let Some((start, end)) = bounds {
+            ensure!((start..=end).contains(&state.blocks),
+                "pool index outside this interval, check --max-blocks or rebuild to the published block count");
+            let sources = tx.open_table(SOURCES)?;
+            ensure!(
+                sources.len()? == u64::from(state.blocks != 0)
+                    && (state.blocks == 0 || sources.get(pins[0].first)?.is_some()),
+                "expected a dedicated incremental pool index"
+            );
+        }
         let work = plan(&tx, &state, pins).await?;
         (state, work)
     };
     let before = state.blocks;
-    let limit = job.max_blocks.map_or(u64::MAX, |n| n.get());
+    let limit = match bounds {
+        Some((_, end)) => end - before,
+        None => job.max_blocks.map_or(u64::MAX, |n| n.get()),
+    };
     let mut batch = Vec::with_capacity(BATCH);
     let mut more = false;
     'sources: for Work { pin, anchor } in work {
@@ -405,7 +440,7 @@ pub(super) async fn advance(target: &Path, job: &Job, pins: &[Pin], log: &Logger
                     .with_context(|| format!("indexing slot {}", input.block_num))?,
             );
             if batch.len() == BATCH {
-                commit(&db, &guard, &mut state, &batch)?;
+                commit(&db, guard, &mut state, &batch)?;
                 batch.clear();
                 log.emit(
                     "checkpoint",
@@ -423,7 +458,7 @@ pub(super) async fn advance(target: &Path, job: &Job, pins: &[Pin], log: &Logger
         }
     }
     if !batch.is_empty() {
-        commit(&db, &guard, &mut state, &batch)?;
+        commit(&db, guard, &mut state, &batch)?;
     }
     guard.revalidate()?;
     let mut result = serde_json::to_value(&state)?;
@@ -444,17 +479,62 @@ pub(super) struct View {
     _db: ReadOnlyDatabase,
 }
 
+/// Only these counts affect the next registry export. A cache rebuilt
+/// from a newer compacted pin may have a different local generation.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Counts {
+    observations: u64,
+    pools: u64,
+    conflicts: u64,
+}
+
+impl Counts {
+    pub fn check_rows(&self, rows: &std::collections::BTreeMap<String, u64>) -> Result<()> {
+        ensure!(
+            rows.get("pools") == Some(&self.pools)
+                && rows.get("pool_creations") == Some(&self.observations),
+            "pool index and published registry counts differ"
+        );
+        Ok(())
+    }
+}
+
 impl View {
     pub async fn open(target: &Path, pins: &[Pin]) -> Result<Self> {
+        Self::open_at(target, pins, None).await
+    }
+
+    pub async fn incremental(
+        target: &Path,
+        pin: &Pin,
+        job: &Job,
+        log: &Logger,
+        start: u64,
+        end: u64,
+        guard: &LocalOwnership,
+    ) -> Result<Self> {
+        let pins = std::slice::from_ref(pin);
+        advance_within(target, job, pins, log, Some((start, end)), guard).await?;
+        Self::open_at(target, pins, Some((start, end))).await
+    }
+
+    async fn open_at(target: &Path, pins: &[Pin], bounds: Option<(u64, u64)>) -> Result<Self> {
         check_directory(target)?;
         let db = ReadOnlyDatabase::open(target.join(FILE))?;
         let tx = db.begin_read()?;
         let state = State::load(&tx)?;
         ensure!(
-            state.incomplete.is_none(),
+            bounds.is_some() || state.incomplete.is_none(),
             "unfinished pool index, resume the current Raw source first"
         );
         let sources = tx.open_table(SOURCES)?;
+        if let Some((start, end)) = bounds {
+            ensure!(
+                !state.allow_gaps && sources.len()? == 1 && (start..=end).contains(&state.blocks),
+                "unexpected incremental pool index frontier"
+            );
+        }
         for pin in pins {
             let bytes = sources
                 .get(pin.first)?
@@ -462,7 +542,11 @@ impl View {
             let saved: Binding = serde_json::from_slice(bytes.value())?;
             saved.check(pin).await?;
             ensure!(
-                saved.through == pin.last,
+                if bounds.is_some() {
+                    Some(u64::try_from(saved.through)?) == state.last_slot
+                } else {
+                    saved.through == pin.last
+                },
                 "pool index behind Raw, advance it first"
             );
         }
@@ -479,7 +563,25 @@ impl View {
         Ok(serde_json::to_value(&self.state)?)
     }
 
-    fn verify(&self, slot: u64, hash: &str) -> Result<()> {
+    pub fn counts(&self) -> Counts {
+        Counts {
+            observations: self.state.observations,
+            pools: self.state.pools,
+            conflicts: self.state.conflicts,
+        }
+    }
+
+    pub fn check_frontier(&self, blocks: u64, slot: i64, hash: &str) -> Result<()> {
+        ensure!(
+            self.state.blocks == blocks
+                && self.state.last_slot == Some(slot.try_into()?)
+                && self.state.last_hash == hash,
+            "pool index does not end at this output frontier"
+        );
+        Ok(())
+    }
+
+    pub fn verify(&self, slot: u64, hash: &str) -> Result<()> {
         ensure!(
             self.blocks.get(slot)?.is_some_and(|h| h.value() == hash),
             "block absent from pool index or hash mismatch at {slot}"
@@ -507,8 +609,21 @@ impl View {
     }
 
     pub async fn export(&self, output: &mut Output) -> Result<()> {
-        let mut accepted = 0;
-        for entry in self.claims.iter()? {
+        self.export_since(output, Counts::default()).await
+    }
+
+    pub async fn export_since(&self, output: &mut Output, previous: Counts) -> Result<()> {
+        ensure!(
+            previous.observations <= self.state.observations
+                && previous.conflicts <= self.state.conflicts,
+            "pool index rewound"
+        );
+        let mut accepted = previous.pools;
+        let start = previous
+            .observations
+            .checked_add(1)
+            .context("pool ordinal overflow")?;
+        for entry in self.claims.range(start..)? {
             let (id, bytes) = entry?;
             let record = Record::decode(bytes.value())?;
             self.verify(record.slot(), record.blockhash())?;
@@ -522,7 +637,10 @@ impl View {
         }
         ensure!(
             accepted == self.state.pools,
-            "inconsistent canonical pool count"
+            // Winners can disappear only when a new claim contradicts a
+            // published identity. Never silently leave that pool or its
+            // already published swaps in an append-only output.
+            "canonical pool count changed by a late conflict, rebuild Protocols from Raw"
         );
         Ok(())
     }

@@ -2639,6 +2639,7 @@ fn solana_snapshots_require_a_tier_and_preserve_all_raw_sources() {
         assert_eq!(job.args().output.as_deref(), Some("/snapshot"));
         let derive::DeriveJob::Solana {
             tier: parsed,
+            incremental,
             additional_source,
             source_list,
             ..
@@ -2650,11 +2651,51 @@ fn solana_snapshots_require_a_tier_and_preserve_all_raw_sources() {
             (tier, parsed),
             ("core", derive::SolanaTier::Core) | ("protocols", derive::SolanaTier::Protocols)
         ));
+        assert!(!incremental);
         assert_eq!(additional_source, ["/first", "/second"]);
         assert_eq!(source_list.unwrap(), std::path::Path::new("/windows.txt"));
     }
     assert!(try_parse(&["test-cli", "derive", "solana"]).is_err());
     assert!(try_parse(&["test-cli", "derive", "solana", "daily"]).is_err());
+}
+
+#[test]
+#[serial]
+fn solana_incremental_parses_a_positive_produced_block_limit() {
+    let _env = without_derive_env();
+    let parse = |limit| {
+        try_parse(&[
+            "test-cli",
+            "derive",
+            "solana",
+            "protocols",
+            "--incremental",
+            "--source",
+            "s3://raw",
+            "--output",
+            "s3://protocols",
+            "--pool-index",
+            "/index",
+            "--max-blocks",
+            limit,
+        ])
+    };
+    assert!(parse("0").is_err());
+    let Some(Commands::Derive(derive::DeriveArgs {
+        job:
+            derive::DeriveJob::Solana {
+                incremental,
+                max_blocks,
+                pool_index,
+                ..
+            },
+    })) = parse("128").unwrap().command
+    else {
+        panic!("expected derive solana");
+    };
+    assert!(incremental);
+    assert_eq!(max_blocks.unwrap().get(), 128);
+    assert_eq!(pool_index.unwrap(), std::path::Path::new("/index"));
 }
 
 /// Daily and protocols accept the same CLI options as the Core job.

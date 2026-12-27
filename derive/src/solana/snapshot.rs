@@ -1,6 +1,6 @@
 //! A complete, independently rebuildable tier. Both passes use the same Delta
 //! Add actions. If VACUUM removes a pinned file, abandon the staged snapshot.
-use super::{core_rows, index, input::Pin, output::Output, protocol_rows::Registry, Job, Tier};
+use super::{core_rows, index, input::Pin, protocol_rows::Registry, writer::Output, Job, Tier};
 use crate::{Config, Env, Settings};
 use anyhow::{bail, ensure, Context, Result};
 use firehose_parquet::job::{log::Logger, root::Root};
@@ -230,7 +230,12 @@ pub(crate) async fn execute(
         config.tier.label()
     };
     log.emit("start", json!({"mode":"solana","tier":label}));
-    match snapshot(job, settings, config, env, log).await {
+    let result = if job.incremental {
+        super::writer::incremental::run(job, settings, config, log).await
+    } else {
+        snapshot(job, settings, config, env, log).await
+    };
+    match result {
         Ok(summary) => {
             log.emit("done", summary);
             0

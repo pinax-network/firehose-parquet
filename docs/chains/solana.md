@@ -14,11 +14,11 @@ stable across reader cutovers.
 | Tier | Planned bucket | Namespace | Status |
 |---|---|---|---|
 | [Raw (base)](../schemas/solana.md) | `solana-v1-datasets` | `solana` | Existing mapper, seven tables with standalone votes excluded |
-| [Core](../schemas/solana-core.md) | `solana-core-v1-datasets` | `solana_core` | Local snapshot of transfers and transaction balance observations |
-| [Protocols](../schemas/solana-protocols.md) | `solana-protocols-v1-datasets` | `solana_protocols` | Local snapshot of venue observations, pool assets, accepted pools and swap legs |
+| [Core](../schemas/solana-core.md) | `solana-core-v1-datasets` | `solana_core` | Transfers and transaction balance observations, snapshot or incremental |
+| [Protocols](../schemas/solana-protocols.md) | `solana-protocols-v1-datasets` | `solana_protocols` | Venue observations, pool assets, accepted pools and swap legs, snapshot or incremental |
 
-The bucket and namespace names describe the intended layout. Running a
-snapshot creates no buckets, grants no access and publishes no catalog entries.
+The bucket and namespace names describe the intended layout. Deriving
+a tier creates no buckets, grants no access and publishes no catalog entries.
 
 Use Firehose only for Raw. Set `--final-blocks-only=true --without-votes
 --include-failed-transactions` from the first write to a fresh root. Keep
@@ -153,6 +153,75 @@ the output parent and renames the directory only after all commits succeed.
 Read the published tables through Delta. For a changed decoder or longer
 history, write a fresh snapshot. These jobs do not append to or resume an
 existing output.
+
+### Incremental Core and Protocols
+
+Use one writer per tier and one growing, contiguous, finalized Raw v1 root.
+Set a positive bound in **produced blocks**. Skipped slots do not count
+toward the bound and must preserve parent links. Standalone votes may leave a block with no
+derived rows. Give each tier a separate empty local directory or private S3
+root. Protocols also needs a dedicated local redb directory on persistent
+storage. Supply a new path under an existing parent on first use.
+
+```sh
+fireparq derive solana core --incremental --max-blocks 10000 \
+  --source /data/solana-raw --output /data/solana-core-incremental
+fireparq derive solana protocols --incremental --max-blocks 10000 \
+  --source /data/solana-raw --output /data/solana-protocols-incremental \
+  --pool-index /cache/solana-pools-incremental
+```
+
+For S3 use `s3://<bucket>[/<prefix>]` for either dataset root and supply the
+usual [derive AWS settings](../cli.md). The writer checks the Raw backfill
+plan and its seal under `.fireparq-ingest/` with read-only GETs. A missing
+plan means ordinary ingestion. An active plan, unreadable control record
+or broken parent chain stops the job. Wait for sealing before scheduling
+derivation on a parallel backfill. Keep control records private.
+
+When a timestamp crosses midnight and then goes backwards, compacted
+date partitions can overlap in slot range. The Raw reader merges up to
+four simultaneously active dates per table in slot order. It rejects a
+slot found in two dates, contradictory file bounds and unordered rows.
+Keep compaction within the writer's ordering contract.
+
+* Repeat the same command on a schedule. The final JSON event reports
+  `processed_blocks` for this interval, cumulative `blocks` and `rows`,
+  `last_slot`, `last_hash`, pinned `sources` and output `versions`.
+  `more` means the pinned Raw head has additional blocks. A caught-up
+  invocation reports zero processed blocks and makes no Delta commit.
+  The limit bounds new blocks after metadata checks and a replay of the
+  checkpoint block. It does not cap file reads, memory or wall time.
+* Protocols indexes and projects the same pinned interval. Only new
+  observations enter the registry tables. An earlier swap stays excluded
+  if a pool is first observed later. Exclusion reasons reflect the history
+  known when that interval was published. A conflict that would invalidate
+  a published pool stops publication. Rebuild a fresh Protocols root and
+  index with the conflict covered by the initial interval, or use a full
+  snapshot to quarantine the address across history.
+* Keep `_fireparq/solana-v1.json` and all Delta logs. The marker binds the
+  tier, location, decoder revision and Raw table identities. Each successful
+  interval advances every table one Delta version, including empty tables.
+  Publication proceeds in alphabetical order. For a consistent read, pin
+  the version of the last table (`spl_transfers` or `swaps`) first and
+  use that version for every table in that tier. Independent reads of the
+  latest versions can see a partially committed interval.
+* After a failed commit, repeat the command with the original block bound.
+  The first committed table fixes the outstanding interval. A retry checks
+  its provenance, ending block and row counts before finishing only the
+  missing commits. Uncommitted data files are invisible to Delta readers.
+  Keep output optimization and other writers off. Never move the root or
+  edit the logs to advance a cursor.
+* Give each Protocols output its own cache and a single writer. Fireparq
+  locks the cache before opening output tables and holds it through the
+  last commit. Independent caches on different hosts cannot share a lock.
+  If an index is missing or ahead of a partially committed interval,
+  rebuild it at a new local path with
+  `derive solana pool-index` against the same Raw root, using the last
+  fully published cumulative `blocks` as `--max-blocks`. With no published
+  blocks, start with a new path. Resume with that directory as `--pool-index`.
+  For a changed decoder, Raw repair, missing intervening Delta versions or
+  source replacement, use fresh outputs. Append-only Raw changes above the
+  frontier and pure Raw compactions are supported.
 
 ### Maintaining a pool index
 
