@@ -114,6 +114,22 @@ pub(in crate::solana) async fn run(
     check_paths(job, &config)?;
     let pin = open_pin(job, settings, &config).await?;
     let digest = binding(&pin, &config)?;
+    // A writer that loses the first Delta CAS must not advance another
+    // invocation's shared index beyond the already fixed recovery interval.
+    // Lock before reading heads, and retain ownership through publication.
+    let cache = if let Some(dir) = job.pool_index.as_deref() {
+        if !dir.try_exists()? {
+            // Only a first interval can safely start with a fresh cache.
+            // Reopen below under the lock even on this initialization path.
+            ensure!(
+                Journal::open(&config, &digest).await?.previous.is_none(),
+                "missing incremental pool index, rebuild to the published block count"
+            );
+        }
+        Some((dir, index::lock(dir, false)?))
+    } else {
+        None
+    };
     let mut journal = Journal::open(&config, &digest).await?;
     let previous = journal.previous.as_ref();
     let pending = journal.recovering.as_ref();
@@ -150,13 +166,28 @@ pub(in crate::solana) async fn run(
                 reader.next().await?.is_none(),
                 "unexpected blocks beyond Raw frontier"
             );
+            if let Some((dir, _)) = &cache {
+                let view = index::View::open(dir, std::slice::from_ref(&pin)).await?;
+                view.check_frontier(p.blocks, p.last_slot, &p.last_hash)?;
+                ensure!(
+                    Some(view.counts()) == p.pool_index,
+                    "pool index counts changed"
+                );
+            }
             return Ok(summary(config.tier, p, 0, &pin));
         }
     }
-    let index = if let Some(target) = &job.pool_index {
-        let view =
-            index::View::incremental(target, &pin, job, log, start, start.saturating_add(limit))
-                .await?;
+    let index = if let Some((target, guard)) = &cache {
+        let view = index::View::incremental(
+            target,
+            &pin,
+            job,
+            log,
+            start,
+            start.saturating_add(limit),
+            guard,
+        )
+        .await?;
         if let Some(p) = previous {
             view.verify(p.last_slot.try_into()?, &p.last_hash)?;
         }
@@ -220,6 +251,9 @@ pub(in crate::solana) async fn run(
         pool_index: index.as_ref().map(index::View::counts),
         tables: journal.tables.clone(),
     };
+    if let Some((_, guard)) = &cache {
+        guard.revalidate()?;
+    }
     let progress = journal.publish(next).await?;
     Ok(summary(config.tier, &progress, processed, &pin))
 }

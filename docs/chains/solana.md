@@ -178,6 +178,12 @@ plan means ordinary ingestion. An active plan, unreadable control record
 or broken parent chain stops the job. Wait for sealing before scheduling
 derivation on a parallel backfill. Keep control records private.
 
+When a timestamp crosses midnight and then goes backwards, compacted
+date partitions can overlap in slot range. The Raw reader merges up to
+four simultaneously active dates per table in slot order. It rejects a
+slot found in two dates, contradictory file bounds and unordered rows.
+Keep compaction within the writer's ordering contract.
+
 * Repeat the same command on a schedule. The final JSON event reports
   `processed_blocks` for this interval, cumulative `blocks` and `rows`,
   `last_slot`, `last_hash`, pinned `sources` and output `versions`.
@@ -205,7 +211,11 @@ derivation on a parallel backfill. Keep control records private.
   missing commits. Uncommitted data files are invisible to Delta readers.
   Keep output optimization and other writers off. Never move the root or
   edit the logs to advance a cursor.
-* If the Protocols cache is lost, rebuild it at a new local path with
+* Give each Protocols output its own cache and a single writer. Fireparq
+  locks the cache before opening output tables and holds it through the
+  last commit. Independent caches on different hosts cannot share a lock.
+  If an index is missing or ahead of a partially committed interval,
+  rebuild it at a new local path with
   `derive solana pool-index` against the same Raw root, using the last
   fully published cumulative `blocks` as `--max-blocks`. With no published
   blocks, start with a new path. Resume with that directory as `--pool-index`.

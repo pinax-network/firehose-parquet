@@ -348,7 +348,17 @@ async fn plan<'a>(tx: &ReadTransaction, state: &State, pins: &'a [Pin]) -> Resul
 }
 
 pub(super) async fn advance(target: &Path, job: &Job, pins: &[Pin], log: &Logger) -> Result<Value> {
-    advance_within(target, job, pins, log, None).await
+    let guard = lock(target, job.allow_gaps)?;
+    advance_within(target, job, pins, log, None, &guard).await
+}
+
+pub(super) fn lock(target: &Path, allow_gaps: bool) -> Result<LocalOwnership> {
+    if !target.try_exists()? {
+        initialize(target, allow_gaps)?;
+    }
+    let guard = LocalOwnership::acquire_without_creation(&[target.to_owned()])?;
+    check_directory(target)?;
+    Ok(guard)
 }
 
 // An incremental invocation has a cumulative ceiling. A previous attempt
@@ -359,16 +369,9 @@ async fn advance_within(
     pins: &[Pin],
     log: &Logger,
     bounds: Option<(u64, u64)>,
+    guard: &LocalOwnership,
 ) -> Result<Value> {
-    if !target.try_exists()? {
-        ensure!(
-            bounds.is_none_or(|(start, _)| start == 0),
-            "missing incremental pool index, rebuild to the published block count"
-        );
-        initialize(target, job.allow_gaps)?;
-    }
-    check_directory(target)?;
-    let guard = LocalOwnership::acquire_without_creation(&[target.to_owned()])?;
+    guard.revalidate()?;
     let db = Database::open(target.join(FILE))?;
     let (mut state, work) = {
         let tx = db.begin_read()?;
@@ -437,7 +440,7 @@ async fn advance_within(
                     .with_context(|| format!("indexing slot {}", input.block_num))?,
             );
             if batch.len() == BATCH {
-                commit(&db, &guard, &mut state, &batch)?;
+                commit(&db, guard, &mut state, &batch)?;
                 batch.clear();
                 log.emit(
                     "checkpoint",
@@ -455,7 +458,7 @@ async fn advance_within(
         }
     }
     if !batch.is_empty() {
-        commit(&db, &guard, &mut state, &batch)?;
+        commit(&db, guard, &mut state, &batch)?;
     }
     guard.revalidate()?;
     let mut result = serde_json::to_value(&state)?;
@@ -509,9 +512,10 @@ impl View {
         log: &Logger,
         start: u64,
         end: u64,
+        guard: &LocalOwnership,
     ) -> Result<Self> {
         let pins = std::slice::from_ref(pin);
-        advance_within(target, job, pins, log, Some((start, end))).await?;
+        advance_within(target, job, pins, log, Some((start, end)), guard).await?;
         Self::open_at(target, pins, Some((start, end))).await
     }
 

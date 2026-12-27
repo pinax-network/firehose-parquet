@@ -153,6 +153,21 @@ async fn resume_inside_one_flush_across_skips_empty_block_and_new_raw_head() {
     for tier in ["core", "protocols"] {
         let out = Root::local(&cwd.join(tier));
         let first = done(append(&cwd, &raw, &out, tier, "1").await, 1, 1, 42, 1, true);
+        if tier == "protocols" {
+            // A competing writer must be refused before it creates any
+            // output or advances this cache, even with an independent root.
+            let _held =
+                firehose_parquet::dataset_lock::LocalOwnership::acquire_without_creation(&[
+                    cwd.join("pool-index")
+                ])
+                .unwrap();
+            let other = Root::local(&cwd.join("competing"));
+            refused(
+                append(&cwd, &raw, &other, tier, "2").await,
+                "another mutation",
+            );
+            assert!(!other.dir().join("_fireparq/solana-v1.json").exists());
+        }
         let empty = done(
             append(&cwd, &raw, &out, tier, "1").await,
             1,
@@ -192,6 +207,19 @@ async fn resume_inside_one_flush_across_skips_empty_block_and_new_raw_head() {
         assert_eq!(head["rows"], idle["rows"]);
         compare(&cwd, &raw, &out, tier, &idle).await;
     }
+
+    // Even a caught-up writer must report cache loss. Leave the path
+    // available for a bounded rebuild from the same Raw source.
+    let cache = cwd.join("pool-index");
+    let moved = cwd.join("moved-cache");
+    std::fs::rename(&cache, &moved).unwrap();
+    let protocols = Root::local(&cwd.join("protocols"));
+    refused(
+        append(&cwd, &raw, &protocols, "protocols", "5").await,
+        "missing incremental pool index",
+    );
+    assert!(!cache.exists());
+    std::fs::rename(moved, cache).unwrap();
 
     // Identical slots and hashes cannot authorize a replacement Raw lake.
     std::fs::rename(raw.dir(), cwd.join("retired")).unwrap();
