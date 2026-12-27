@@ -3,9 +3,9 @@
 //! A sparse pilot has a different on-disk contract from a continuous scan.
 use super::{
     input::Pin,
-    output::Output,
     protocol_rows::{Record, Registry},
     snapshot::{publish, SVM},
+    writer::Output,
     Job, RawBlock, Rows,
 };
 use anyhow::{ensure, Context, Result};

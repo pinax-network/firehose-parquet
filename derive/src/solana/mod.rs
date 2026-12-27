@@ -114,10 +114,10 @@ fn transaction() -> Vec<Column> {
 mod core_rows;
 mod index;
 mod input;
-mod output;
 mod protocol_rows;
 mod replay;
 mod snapshot;
+mod writer;
 pub(crate) use snapshot::execute;
 
 use serde_json::Value;
