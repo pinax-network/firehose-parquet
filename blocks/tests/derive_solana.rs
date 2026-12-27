@@ -3,6 +3,9 @@
 
 mod common;
 
+#[path = "derive_solana/incremental.rs"]
+mod incremental;
+
 #[path = "derive_solana/pool_index.rs"]
 mod pool_index;
 
@@ -15,7 +18,7 @@ use arrow::array::{
 };
 use common::derive::{Bucket, Root};
 use common::{delta_batches, delta_counts, delta_read, delta_tables, int64, open_local};
-use firehose_parquet::encode::{decode_base58, encode_base58, encode_hex_no_prefix};
+use firehose_parquet::encode::{decode_base58, encode_base58};
 use firehose_protos::{firehose, solana as sol};
 use prost::Message;
 use serde_json::{json, Value};
@@ -206,8 +209,8 @@ fn response(block: &sol::Block) -> firehose::Response {
             num: block.slot,
             parent_num: block.parent_slot,
             lib_num: block.slot,
-            id: encode_hex_no_prefix(&decode_base58(&block.blockhash).unwrap()),
-            parent_id: encode_hex_no_prefix(&decode_base58(&block.previous_blockhash).unwrap()),
+            id: block.blockhash.clone(),
+            parent_id: block.previous_blockhash.clone(),
             time: Some(prost_types::Timestamp {
                 seconds: block.block_time.as_ref().unwrap().timestamp,
                 nanos: 0,
@@ -290,6 +293,16 @@ async fn build(cwd: &Path, raw: &Root) {
 }
 
 async fn build_range(cwd: &Path, raw: &Root, origin: u64, blocks: Vec<sol::Block>) {
+    ingest_range(cwd, raw, origin, blocks, &["build"]).await;
+}
+
+async fn ingest_range(
+    cwd: &Path,
+    raw: &Root,
+    origin: u64,
+    blocks: Vec<sol::Block>,
+    command: &[&str],
+) {
     let stop = blocks.last().unwrap().slot + 1;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -308,23 +321,26 @@ async fn build_range(cwd: &Path, raw: &Root, origin: u64, blocks: Vec<sol::Block
         cwd,
         raw,
         &[
-            "build",
-            "--endpoint",
-            &endpoint,
-            "--network",
-            CHAIN,
-            "--block-type",
-            "solana",
-            "--start-block",
-            &origin.to_string(),
-            "--stop-block",
-            &stop.to_string(),
-            "--without-votes",
-            "--include-failed-transactions",
-            "--final-blocks-only=true",
-            "--output",
-            &raw.url(),
-        ],
+            command,
+            &[
+                "--endpoint",
+                &endpoint,
+                "--network",
+                CHAIN,
+                "--block-type",
+                "solana",
+                "--start-block",
+                &origin.to_string(),
+                "--stop-block",
+                &stop.to_string(),
+                "--without-votes",
+                "--include-failed-transactions",
+                "--final-blocks-only=true",
+                "--output",
+                &raw.url(),
+            ],
+        ]
+        .concat(),
     )
     .await;
     server.abort();

@@ -4,7 +4,7 @@
 use super::*;
 use common::derive::roots::{ACCESS_KEY, SECRET_KEY};
 
-fn next_block(slot: u8, parent: u8) -> sol::Block {
+pub(super) fn next_block(slot: u8, parent: u8) -> sol::Block {
     let mut b = block();
     b.slot = slot.into();
     b.parent_slot = parent.into();
@@ -18,7 +18,7 @@ fn next_block(slot: u8, parent: u8) -> sol::Block {
     b
 }
 
-fn trade(slot: u8, parent: u8) -> sol::Block {
+pub(super) fn trade(slot: u8, parent: u8) -> sol::Block {
     let mut b = next_block(slot, parent);
     b.transactions.remove(3); // Keep the swap but remove initialization.
     b
