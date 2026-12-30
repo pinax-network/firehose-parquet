@@ -11,7 +11,7 @@ Each GitHub release attaches `fireparq` binaries for Linux and macOS
 (`x86_64` and `aarch64`), with build provenance attestations:
 
 ```bash
-curl -LO https://github.com/pinax-network/firehose-parquet/releases/download/v2.11.0/fireparq-linux-x86_64.tar.gz
+curl -LO https://github.com/pinax-network/firehose-parquet/releases/download/v2.11.1/fireparq-linux-x86_64.tar.gz
 tar xzf fireparq-linux-x86_64.tar.gz
 ./fireparq-linux-x86_64/fireparq --version
 ```
@@ -23,8 +23,9 @@ that `rust-toolchain.toml` pins. A [Docker image](#docker) is also published.
 
 ## Run
 
-For an existing raw EVM v1 dataset, keep using its pinned 1.x release. To
-upgrade, start a [new v2 root](chains/evm-v2.md) with a separate cursor.
+For an existing raw EVM v1 dataset, keep its writer and compaction on the
+pinned 1.x release. See the [daily lite VACUUM exception](delta-maintenance.md#s3-delete-batches).
+To upgrade ingestion, start a [new v2 root](chains/evm-v2.md) with a separate cursor.
 
 The examples assume `fireparq` is on your `PATH`. Each is a separate run: a
 dataset root keeps the start block, chain and options of its first run, so a
@@ -129,16 +130,16 @@ duckdb -c "INSTALL delta; LOAD delta;
 ## Docker
 
 The image `ghcr.io/pinax-network/firehose-parquet` is published to GitHub
-Container Registry for each release tag; this release is tagged `2.11.0`, `2.11`,
+Container Registry for each release tag; this release is tagged `2.11.1`, `2.11`,
 `2` and `latest`. Its entrypoint is `fireparq`.
 
 ```bash
-docker pull ghcr.io/pinax-network/firehose-parquet:2.11.0
+docker pull ghcr.io/pinax-network/firehose-parquet:2.11.1
 
 docker run --rm \
   -e PINAX_API_KEY=your-key \
   -v $(pwd)/output:/output \
-  ghcr.io/pinax-network/firehose-parquet:2.11.0 \
+  ghcr.io/pinax-network/firehose-parquet:2.11.1 \
   build \
   --endpoint https://eth.firehose.pinax.network:443 \
   --start-block 19000000 \
