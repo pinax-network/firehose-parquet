@@ -111,6 +111,7 @@
 pub mod compact;
 mod dates;
 pub mod row_order;
+mod s3_deletes;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -320,7 +321,7 @@ impl Lake {
                 bucket: bucket.to_string(),
                 prefix: prefix.trim_matches('/').to_string(),
             },
-            store: Arc::new(store),
+            store: Arc::new(s3_deletes::BoundedDeletes(Arc::new(store))),
         })
     }
 

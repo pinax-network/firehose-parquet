@@ -3,8 +3,9 @@
 fireparq only appends: each flush adds one file per table and day, and one
 Delta commit per table. Compacting those files, deleting replaced ones and
 checkpointing the logs is platform-side policy, run on a schedule beside a
-running `build` (#643): `fireparq maintenance`, the same binary and version as
-the writer (workspace crate [`maintenance/`](../maintenance/)). It uses delta-rs
+running `build` (#643). Use `fireparq maintenance` from the writer release
+except for the [v1 lite VACUUM case](#s3-delete-batches).
+The [maintenance crate](../maintenance/) uses delta-rs
 (`deltalake-core` 1.0.0) for VACUUM, `create_checkpoint` and
 `cleanup_metadata`, and compacts with its own planner over delta-rs's Parquet
 writer and commit, so that compacted files keep the rows in the order `build`
@@ -134,6 +135,22 @@ not apply to it. Requests use object_store's default retries.
 | `OPTIMIZE_CONCURRENT_DATES` | `1` | Days of a table compacted at once, each its own commit, 1 to 64 ([Several days at once](#several-days-at-once)); memory and CPUs grow with it |
 | `DRY_RUN` | `0` | `1` reports what would be compacted and deleted, and changes nothing |
 
+## S3 delete batches
+
+As of 2.11.1, the maintenance client sends at most 250 keys per S3
+`DeleteObjects` request and keeps up to four requests in flight per delete
+stream. Both lite and full VACUUM use this limit. Large batches could exceed
+the 30-second request timeout while reading the response body, even when
+the gateway had already sent HTTP 200. Check the per-table result and the
+final summary. If a response was incomplete, the next run must recompute
+eligible files from Delta. Never replay a captured list of object keys.
+
+On an existing EVM v1 Raw or Core root, 2.11.1 can run the daily lite VACUUM
+with `OPTIMIZE=0`, `FULL_VACUUM` unset and the existing table list,
+retention and maintenance identity. It also checkpoints the log and cleans
+up expired log entries. Keep all v1 writers, compaction, row-order repair
+and weekly full VACUUM on the existing 1.x versions.
+
 ## Row order
 
 For finalized raw EVM v2, `build` writes blocks in ascending order and
@@ -144,8 +161,8 @@ frame. System changes use `system_call_index` and `change_position`, with
 block-level changes first. Preimages are ordered by digest within a frame.
 See [EVM keys](chains/evm-v2.md#keys-and-order) for joins.
 
-Repair requires the complete position key. Keep maintenance for a v1
-root on its 1.x release. The v2 job preserves writer order as follows.
+Repair requires the complete position key. Keep compaction and repair for
+a v1 root on its 1.x release. The v2 job preserves writer order as follows.
 
 - It plans a day by the files' `block_num` ranges, from the log's stats: files
   whose ranges overlap form one unit, and units are packed, oldest first, into
@@ -311,7 +328,7 @@ In a container, the writer's image runs it, `fireparq` being its entrypoint:
 ```bash
 docker run --rm -e DRY_RUN=1 -e LAKE_BUCKET=eth-v2-datasets -e LAKE_TABLES=blocks \
   -e S3_ENDPOINT=https://rgw.example.internal -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
-  ghcr.io/pinax-network/firehose-parquet:2.11.0 maintenance
+  ghcr.io/pinax-network/firehose-parquet:2.11.1 maintenance
 ```
 
 Up to v1.0.7 the job was a separate binary, `fireparq-maintenance`, published

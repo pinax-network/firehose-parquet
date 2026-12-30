@@ -9,6 +9,7 @@ name = "fireparq_maintenance"
 path = "src/lib.rs"
 
 [dependencies]
+async-trait = "0.1"
 # delta-rs (#643 design §9): VACUUM, checkpoints, its Parquet file writer and
 # commits, as `firehose-parquet` builds it. No `datafusion`: the compaction is
 # this crate's own (src/compact.rs), and `fireparq`, which links this crate for

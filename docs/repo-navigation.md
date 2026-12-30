@@ -206,6 +206,7 @@ Related docs:
 - Change S3 behavior:
   - `firehose-parquet/src/s3.rs` (client policies), `s3/upload.rs` (ingestion uploads), `dataset_lock_s3.rs` (bucket owner), `cli/paths.rs` (destination rules).
 - Change the Delta maintenance job (settings, order, output):
+  - `maintenance/src/s3_deletes.rs` limits S3 bulk deletes. See `maintenance/tests/s3_deletes.rs` for the HTTP fixture and `maintenance/tests/v1_compatibility.rs` for the v1 lite VACUUM checks.
   - `maintenance/src/lib.rs` (settings, order, output), `compact.rs` and `row_order.rs` (compaction); the `Maintenance` help in `firehose-parquet/src/cli.rs` lists the settings. Keep `docs/delta-maintenance.md`, `deploy/examples/delta-maintenance-cronjob.yaml` and design §9 in step.
   - Tests: `maintenance/tests/compaction.rs` (row order, and a table that turns OPTIMIZE off with `fireparq.maintenance.optimize = false`), the unit tests of `maintenance/src/lib.rs` (a lite VACUUM that loses its commit to a replace is a conflict), `blocks/tests/maintenance_cli.rs` (the subcommand) and `blocks/tests/delta_maintenance.rs` (beside a real `build`).
   - Never enable `datafusion`, in `maintenance/` or anywhere else (a CI step checks it).
