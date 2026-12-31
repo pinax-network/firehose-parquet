@@ -118,7 +118,7 @@ use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use deltalake_core::checkpoints::{cleanup_metadata, create_checkpoint};
 use deltalake_core::kernel::transaction::{CommitProperties, TransactionError};
@@ -294,13 +294,13 @@ impl Lake {
     /// The tables below `s3://<bucket>/<prefix>`. TLS trusts the platform's
     /// roots, or only `SSL_CERT_FILE`'s when it is set (rustls-native-certs).
     pub fn s3(bucket: &str, prefix: &str, options: &S3Options) -> Result<Self, String> {
+        let client = ClientOptions::new().with_allow_http(options.allow_http);
         let mut builder = AmazonS3Builder::new()
             .with_bucket_name(bucket)
             .with_region(&options.region)
             // Log commits with `If-None-Match: *`; no DynamoDB lock.
             .with_conditional_put(S3ConditionalPut::ETagMatch)
-            .with_virtual_hosted_style_request(options.virtual_hosted_style_request)
-            .with_client_options(ClientOptions::new().with_allow_http(options.allow_http));
+            .with_virtual_hosted_style_request(options.virtual_hosted_style_request);
         if let Some(key) = &options.access_key_id {
             builder = builder.with_access_key_id(key);
         }
@@ -313,7 +313,15 @@ impl Lake {
         if let Some(endpoint) = &options.endpoint {
             builder = builder.with_endpoint(endpoint);
         }
+        // RGW can acknowledge a delete before it finishes the per-key results.
+        // Only the delete stream needs more time to consume the response.
+        let deletes = builder
+            .clone()
+            .with_client_options(client.clone().with_timeout(Duration::from_secs(120)))
+            .build()
+            .map_err(|error| format!("building the S3 delete client: {error}"))?;
         let store = builder
+            .with_client_options(client)
             .build()
             .map_err(|error| format!("building the S3 client: {error}"))?;
         Ok(Self {
@@ -321,7 +329,10 @@ impl Lake {
                 bucket: bucket.to_string(),
                 prefix: prefix.trim_matches('/').to_string(),
             },
-            store: Arc::new(s3_deletes::BoundedDeletes(Arc::new(store))),
+            store: Arc::new(s3_deletes::BoundedDeletes {
+                inner: Arc::new(store),
+                deletes: Arc::new(deletes),
+            }),
         })
     }
 

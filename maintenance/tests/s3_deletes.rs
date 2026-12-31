@@ -140,11 +140,11 @@ async fn finish(listener: TcpListener, client: JoinHandle<Results>) -> Results {
 async fn limits_batches_and_concurrency_and_preserves_input_order() {
     let (listener, client) = start(2003).await;
     let mut sent = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..5 {
         let mut wave = Vec::new();
         for _ in 0..4 {
             let mut request = receive(&listener).await;
-            assert_eq!(request.keys.len(), 250);
+            assert_eq!(request.keys.len(), 100);
             let body = request.send_headers(Reply::Success).await;
             wave.push((request, body));
         }
@@ -186,6 +186,49 @@ async fn reports_per_key_denial_in_place_without_replay() {
 async fn truncated_success_response_fails_the_batch_without_replay() {
     let (listener, client) = start(3).await;
     receive(&listener).await.respond(Reply::Truncated).await;
+    let results = finish(listener, client).await;
+    assert!(!results.is_empty() && results.iter().all(Result::is_err));
+    assert!(results[0]
+        .as_ref()
+        .unwrap_err()
+        .to_string()
+        .contains("DeleteObjects response body"));
+}
+
+async fn advance_body_deadline(seconds: u64) {
+    // Let the client start reading the body, then advance its timer.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn accepts_a_complete_body_after_the_default_deadline() {
+    let (listener, client) = start(3).await;
+    let mut request = receive(&listener).await;
+    let body = request.send_headers(Reply::Success).await;
+    request
+        .socket
+        .write_all(&body.as_bytes()[..10])
+        .await
+        .unwrap();
+    advance_body_deadline(45).await;
+    request.send_body(&body[10..]).await;
+    let results = finish(listener, client).await;
+    assert_eq!(
+        results.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
+        (0..3).map(part).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn stalled_delete_body_still_times_out_without_replay() {
+    let (listener, client) = start(3).await;
+    let mut request = receive(&listener).await;
+    request.send_headers(Reply::Success).await;
+    advance_body_deadline(121).await;
     let results = finish(listener, client).await;
     assert!(!results.is_empty() && results.iter().all(Result::is_err));
     assert!(results[0]
