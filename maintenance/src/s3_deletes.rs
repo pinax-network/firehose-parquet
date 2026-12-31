@@ -16,15 +16,18 @@ use object_store::{
 // object_store 0.13 sends up to 20 requests of 1,000 keys apiece. On RGW,
 // a 200 can arrive well before the XML body containing per-key results.
 // Bound both the work per response and the number of outstanding responses.
-const KEYS_PER_REQUEST: usize = 250;
+const KEYS_PER_REQUEST: usize = 100;
 const REQUESTS_PER_STREAM: usize = 4;
 
 #[derive(Debug)]
-pub(super) struct BoundedDeletes(pub(super) Arc<dyn ObjectStore>);
+pub(super) struct BoundedDeletes {
+    pub(super) inner: Arc<dyn ObjectStore>,
+    pub(super) deletes: Arc<dyn ObjectStore>,
+}
 
 impl std::fmt::Display for BoundedDeletes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        self.inner.fmt(f)
     }
 }
 
@@ -34,7 +37,7 @@ impl ObjectStore for BoundedDeletes {
         &self,
         paths: BoxStream<'static, Result<Path>>,
     ) -> BoxStream<'static, Result<Path>> {
-        let store = Arc::clone(&self.0);
+        let store = Arc::clone(&self.deletes);
         paths
             .chunks(KEYS_PER_REQUEST)
             // Give S3 a finite stream smaller than its bulk limit. Hold the
@@ -51,15 +54,15 @@ impl ObjectStore for BoundedDeletes {
     }
 
     async fn get_opts(&self, path: &Path, opts: GetOptions) -> Result<GetResult> {
-        self.0.get_opts(path, opts).await
+        self.inner.get_opts(path, opts).await
     }
 
     async fn get_ranges(&self, path: &Path, ranges: &[Range<u64>]) -> Result<Vec<Bytes>> {
-        self.0.get_ranges(path, ranges).await
+        self.inner.get_ranges(path, ranges).await
     }
 
     async fn put_opts(&self, path: &Path, data: PutPayload, opts: PutOptions) -> Result<PutResult> {
-        self.0.put_opts(path, data, opts).await
+        self.inner.put_opts(path, data, opts).await
     }
 
     async fn put_multipart_opts(
@@ -67,11 +70,11 @@ impl ObjectStore for BoundedDeletes {
         path: &Path,
         opts: PutMultipartOptions,
     ) -> Result<Box<dyn MultipartUpload>> {
-        self.0.put_multipart_opts(path, opts).await
+        self.inner.put_multipart_opts(path, opts).await
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
-        self.0.list(prefix)
+        self.inner.list(prefix)
     }
 
     fn list_with_offset(
@@ -79,18 +82,18 @@ impl ObjectStore for BoundedDeletes {
         prefix: Option<&Path>,
         offset: &Path,
     ) -> BoxStream<'static, Result<ObjectMeta>> {
-        self.0.list_with_offset(prefix, offset)
+        self.inner.list_with_offset(prefix, offset)
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
-        self.0.list_with_delimiter(prefix).await
+        self.inner.list_with_delimiter(prefix).await
     }
 
     async fn copy_opts(&self, from: &Path, to: &Path, opts: CopyOptions) -> Result<()> {
-        self.0.copy_opts(from, to, opts).await
+        self.inner.copy_opts(from, to, opts).await
     }
 
     async fn rename_opts(&self, from: &Path, to: &Path, opts: RenameOptions) -> Result<()> {
-        self.0.rename_opts(from, to, opts).await
+        self.inner.rename_opts(from, to, opts).await
     }
 }
